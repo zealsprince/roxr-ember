@@ -1,0 +1,241 @@
+//! Where the scene is seen from: an orbit around the origin that turns on
+//! its own with a gentle bob. A pressed pointer drags the orbit, and once
+//! it's let go the drag eases back to the idle turn. There's no zoom, since
+//! scroll doesn't reach a renderer.
+
+use std::f32::consts::{FRAC_PI_2, TAU};
+
+use glam::camera::rh::{proj, view};
+use glam::{Mat4, Vec2, Vec3};
+
+use crate::drive::Drive;
+
+/// How far the eye sits from the origin.
+const DISTANCE: f32 = 1.45;
+
+/// The idle turn, in radians a second: a full orbit in about two minutes.
+const IDLE_TURN: f32 = TAU / 120.0;
+
+/// The eye's height above the sphere's equator, in radians, and how far and
+/// how fast it bobs around that.
+const PITCH: f32 = 0.22;
+const BOB: f32 = 0.08;
+const BOB_RATE: f32 = 0.21;
+
+/// A drag across the whole target turns the orbit this far, in radians.
+const DRAG_YAW: f32 = TAU * 0.6;
+const DRAG_PITCH: f32 = FRAC_PI_2;
+
+/// The eye never passes over a pole, where the up vector flips.
+const PITCH_LIMIT: f32 = 1.25;
+
+/// Seconds for a released drag to fall to about a third of itself.
+const EASE: f32 = 1.1;
+
+/// Where a drag started: the pointer, and the offset the orbit had then.
+#[derive(Clone, Copy, Debug)]
+struct Grab {
+    pointer: Vec2,
+    offset: Vec2,
+}
+
+pub struct Camera {
+    pub eye: Vec3,
+    pub target: Vec3,
+    pub up: Vec3,
+    /// Vertical field of view, in radians.
+    pub fov_y: f32,
+    /// Width over height of the output.
+    pub aspect: f32,
+    /// The camera's own clock, in seconds.
+    clock: f32,
+    /// The idle turn so far, in radians.
+    turn: f32,
+    /// What the pointer has added to the yaw (x) and pitch (y).
+    offset: Vec2,
+    grab: Option<Grab>,
+}
+
+impl Camera {
+    pub fn new(aspect: f32) -> Camera {
+        let mut camera = Camera {
+            eye: Vec3::ZERO,
+            target: Vec3::ZERO,
+            up: Vec3::Y,
+            fov_y: 40f32.to_radians(),
+            aspect,
+            clock: 0.0,
+            turn: 0.0,
+            offset: Vec2::ZERO,
+            grab: None,
+        };
+        camera.place();
+        camera
+    }
+
+    /// Moves the orbit on by `dt` seconds and follows the pointer: while it
+    /// is pressed over the target the orbit turns with it, and a press that
+    /// wanders off the target holds where it got to.
+    pub fn update(&mut self, drive: &Drive, dt: f32) {
+        self.clock += dt;
+        self.turn = (self.turn + IDLE_TURN * dt) % TAU;
+
+        match (drive.pressed, drive.pointer) {
+            (true, Some([x, y])) => {
+                let pointer = Vec2::new(x, y);
+                let grab = *self.grab.get_or_insert(Grab {
+                    pointer,
+                    offset: self.offset,
+                });
+                let moved = pointer - grab.pointer;
+                self.offset = grab.offset + Vec2::new(-moved.x * DRAG_YAW, moved.y * DRAG_PITCH);
+            }
+            (true, None) => {}
+            (false, _) => {
+                self.grab = None;
+                self.offset *= (-dt / EASE).exp();
+            }
+        }
+
+        self.place();
+    }
+
+    /// The eye's place on the orbit from the turn, the bob and the drag.
+    fn place(&mut self) {
+        let yaw = self.turn + self.offset.x;
+        let bob = BOB * (self.clock * BOB_RATE * TAU).sin();
+        let pitch = (PITCH + bob + self.offset.y).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+
+        self.eye = self.target
+            + DISTANCE
+                * Vec3::new(
+                    pitch.cos() * yaw.sin(),
+                    pitch.sin(),
+                    pitch.cos() * yaw.cos(),
+                );
+    }
+
+    pub fn view_projection(&self) -> Mat4 {
+        let view = view::look_at_mat4(self.eye, self.target, self.up);
+        // NDC y up and z from 0 to 1, as the march unprojects it.
+        let projection = proj::directx::perspective(self.fov_y, self.aspect, 0.01, 10.0);
+        projection * view
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::Vec4;
+
+    const DT: f32 = 1.0 / 60.0;
+
+    fn held(x: f32, y: f32) -> Drive {
+        Drive {
+            pointer: Some([x, y]),
+            pressed: true,
+            ..Drive::default()
+        }
+    }
+
+    #[test]
+    fn the_centre_of_the_frame_looks_at_the_target() {
+        let camera = Camera::new(16.0 / 9.0);
+        let near = camera.view_projection().inverse() * Vec4::new(0.0, 0.0, 0.0, 1.0);
+        let ray = (near.truncate() / near.w - camera.eye).normalize();
+        let to_target = (camera.target - camera.eye).normalize();
+
+        assert!(ray.dot(to_target) > 0.9999, "{ray} against {to_target}");
+    }
+
+    #[test]
+    fn the_target_projects_to_the_centre() {
+        let camera = Camera::new(1.0);
+        let clip = camera.view_projection() * camera.target.extend(1.0);
+
+        assert!((clip.x / clip.w).abs() < 1e-5);
+        assert!((clip.y / clip.w).abs() < 1e-5);
+    }
+
+    #[test]
+    fn the_idle_orbit_keeps_its_distance() {
+        let mut camera = Camera::new(16.0 / 9.0);
+        let start = camera.eye;
+
+        for _ in 0..60 * 30 {
+            camera.update(&Drive::default(), DT);
+            let distance = (camera.eye - camera.target).length();
+            assert!((distance - DISTANCE).abs() < 1e-4, "{distance}");
+        }
+
+        // Half a minute of the idle turn is a quarter orbit.
+        assert!(
+            camera.eye.distance(start) > 0.5,
+            "{} to {}",
+            start,
+            camera.eye
+        );
+    }
+
+    #[test]
+    fn a_drag_turns_and_release_eases_back() {
+        let mut dragged = Camera::new(1.0);
+        let mut idle = Camera::new(1.0);
+
+        // Press in the middle and drag a quarter of the way right and a
+        // little down over half a second.
+        for i in 0..=30 {
+            let t = i as f32 / 30.0;
+            dragged.update(&held(0.5 + 0.25 * t, 0.5 + 0.1 * t), DT);
+            idle.update(&Drive::default(), DT);
+        }
+        let apart = dragged.eye.distance(idle.eye);
+        assert!(apart > 0.5, "the drag moved the eye only {apart}");
+        assert!(
+            dragged.eye.y > idle.eye.y,
+            "dragging down should raise the eye"
+        );
+
+        // A press that leaves the target holds the drag.
+        dragged.update(
+            &Drive {
+                pressed: true,
+                ..Drive::default()
+            },
+            DT,
+        );
+        idle.update(&Drive::default(), DT);
+        assert!(dragged.eye.distance(idle.eye) > 0.5);
+
+        // Released, it heads back, and five seconds on it's with the idle
+        // turn again.
+        let mut last = dragged.eye.distance(idle.eye);
+        for _ in 0..60 * 5 {
+            dragged.update(&Drive::default(), DT);
+            idle.update(&Drive::default(), DT);
+            let now = dragged.eye.distance(idle.eye);
+            assert!(
+                now <= last + 1e-5,
+                "the ease went the wrong way: {last} to {now}"
+            );
+            last = now;
+        }
+        assert!(last < 0.02, "still {last} from the idle orbit");
+    }
+
+    #[test]
+    fn a_new_press_starts_from_where_the_last_drag_was() {
+        let mut camera = Camera::new(1.0);
+        camera.update(&held(0.2, 0.5), DT);
+        camera.update(&held(0.6, 0.5), DT);
+        let offset = camera.offset;
+
+        // Lifted and pressed again elsewhere in the same frame's worth: no
+        // jump, the new grab starts at the offset it had.
+        camera.update(&Drive::default(), DT);
+        let eased = camera.offset;
+        camera.update(&held(0.9, 0.1), DT);
+        assert!((camera.offset - eased).length() < 1e-6);
+        assert!(eased.length() < offset.length());
+    }
+}

@@ -1,0 +1,53 @@
+// The velocity's divergence, what the pressure solve cancels. Reads
+// velocity, writes the divergence into a scalar volume. The sphere is a
+// wall at rest, so a neighbour inside it counts as zero velocity. Past the
+// cube's faces the flow carries on as it is, so the faces are open.
+//
+// A bursting emitter takes some divergence away in the shell above its
+// spot, which the solve then keeps as an outward push: the gas expanding
+// as it lights.
+
+@group(0) @binding(1) var velocity_in: texture_3d<f32>;
+@group(0) @binding(2) var divergence_out: texture_storage_3d<r16float, write>;
+
+fn neighbour(id: vec3<i32>, own: vec3<f32>) -> vec3<f32> {
+    if (outside(id)) {
+        return own;
+    }
+    if (solid(id)) {
+        return vec3<f32>(0.0);
+    }
+    return textureLoad(velocity_in, id, 0).xyz;
+}
+
+@compute @workgroup_size(4, 4, 4)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (any(gid >= vec3<u32>(params.n))) {
+        return;
+    }
+
+    let id = vec3<i32>(gid);
+    if (solid(id)) {
+        textureStore(divergence_out, id, vec4<f32>(0.0));
+        return;
+    }
+
+    let own = textureLoad(velocity_in, id, 0).xyz;
+    let x = vec3<i32>(1, 0, 0);
+    let y = vec3<i32>(0, 1, 0);
+    let z = vec3<i32>(0, 0, 1);
+    var divergence = 0.5 * (
+        neighbour(id + x, own).x - neighbour(id - x, own).x
+        + neighbour(id + y, own).y - neighbour(id - y, own).y
+        + neighbour(id + z, own).z - neighbour(id - z, own).z
+    );
+
+    let p = centre(id);
+    let r = length(p);
+    let at = shell(r).y;
+    if (at > 0.0) {
+        divergence -= params.expansion * spots(p / r).y * at;
+    }
+
+    textureStore(divergence_out, id, tame(vec4<f32>(divergence), 1000.0));
+}

@@ -1,0 +1,36 @@
+[package]
+name = "ember"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+# The GPU: compute, 3D float textures and mapped readback on Vulkan, Metal
+# and DX12. GL and WebGPU are left out, nothing here runs on them.
+wgpu = { version = "30.0.2", default-features = false, features = [
+    "std",
+    "parking_lot",
+    "vulkan",
+    "metal",
+    "dx12",
+    "wgsl",
+] }
+# Blocks on wgpu's adapter and device requests, which are async.
+pollster = "1.0.3"
+# Uniform structs as bytes.
+bytemuck = { version = "1.25.2", features = ["derive"] }
+# Vectors and matrices for the camera.
+glam = "0.34.3"
+# rox's lines on stdin are JSON.
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+# wgpu reports through log; a few lines route it to stderr, which is rox's log.
+log = "0.4.35"
+
+# Mapping the frame block rox lends as fd 3.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
+# Mapping the section handle rox duplicates into the process.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Memory"] }

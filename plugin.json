@@ -1,0 +1,22 @@
+{
+  "id": "ember",
+  "name": "Ember",
+  "version": "0.1.0",
+  "api": 1,
+  "entry": {
+    "native": {
+      "linux-x86_64": "ember",
+      "linux-aarch64": "ember",
+      "macos-x86_64": "ember",
+      "macos-aarch64": "ember",
+      "windows-x86_64": "ember.exe"
+    }
+  },
+  "meta": {
+    "author": "zealsprince",
+    "description": "Smoke and flame around a glowing sphere, simulated and drawn on the GPU. The bass swells the smoke, onsets throw tongues of flame, the mids wind it and the highs stir it."
+  },
+  "capabilities": {
+    "renderer": { "label": "Ember" }
+  }
+}
