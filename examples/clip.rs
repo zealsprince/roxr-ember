@@ -16,37 +16,16 @@
 //! (the camera dragged across and up, then let go). A line a second goes to
 //! stderr with the drive the mapper made.
 
-#![allow(dead_code, reason = "the binary's modules, of which this uses a part")]
-
-#[path = "../src/camera.rs"]
-mod camera;
-#[path = "../src/drive.rs"]
-mod drive;
-#[path = "../src/fields.rs"]
-mod fields;
-#[path = "../src/frames.rs"]
-mod frames;
-#[path = "../src/gpu.rs"]
-mod gpu;
-#[path = "../src/readback.rs"]
-mod readback;
-#[path = "../src/render.rs"]
-mod render;
-#[path = "../src/sim.rs"]
-mod sim;
-#[path = "../src/wire.rs"]
-mod wire;
-
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use camera::Camera;
-use fields::Fields;
-use gpu::Gpu;
-use readback::padded_row;
-use render::Render;
-use sim::Sim;
-use wire::{Mapper, PoolEntry};
+use ember::camera::Camera;
+use ember::fields::Fields;
+use ember::gpu::Gpu;
+use ember::readback::padded_row;
+use ember::render::Render;
+use ember::sim::Sim;
+use ember::wire::{Mapper, PoolEntry};
 
 const DT: f32 = 1.0 / 60.0;
 

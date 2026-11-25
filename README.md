@@ -7,16 +7,46 @@ rox starts Ember once per render target, lends it a block of shared memory and w
 ## Requirements
 
 - A GPU with Vulkan on Linux, Metal on macOS or Direct3D 12 on Windows, that can bind `R16Float` 3D textures for storage. Each target takes about 470 MB of video memory.
-- Rust, stable. The flake's dev shell has it, and puts the Vulkan loader on the library path on Linux.
+- Nix with flakes, or stable Rust. The flake's dev shell has Rust, and on Linux puts the Vulkan loader on the library path and has ALSA for the preview.
 
 ## Building
 
+With Nix:
+
 ```sh
-nix develop
+nix build
+```
+
+`result/share/ember/` is the package: `plugin.json` and the `ember` binary it names. On Linux the binary carries the Vulkan loader's folder as its runpath, so it finds the loader wherever rox starts it, NixOS included. Use this one on NixOS.
+
+Without Nix, or inside the dev shell:
+
+```sh
 scripts/package.sh
 ```
 
-That builds in release and lays out `dist/ember/`: `plugin.json` and the `ember` binary it names.
+That builds in release and lays out the same package in `dist/ember/`. Run inside `nix develop`, it gives the binary the dev shell's loader as its runpath, which lasts as long as that shell is kept. On other Linux systems the binary finds the system's `libvulkan.so.1`.
+
+## Previewing it without rox
+
+```sh
+cargo run --release --features preview --bin ember-preview -- [audio file]
+```
+
+opens a window showing Ember at the window's size, driven by the audio file, which it plays and analyses itself, or by a built-in synthetic piece with no file. Drag to orbit, space pauses the audio, R resets the smoke and Escape quits. `--mute` plays silence and `--no-audio-device` runs on a clock of its own, for a machine with no sound card. It reads MP3, FLAC, WAV, Ogg Vorbis and AAC in MP4.
+
+To render a track to images without a window or a sound card:
+
+```sh
+cargo run --release --features preview --bin ember-preview -- track.flac --frames 1800 --every 2 --size 1280x720 --start 60 --out frames
+ffmpeg -framerate 30 -i frames/frame-%05d.ppm -c:v libx264 -pix_fmt yuv420p track.mp4
+```
+
+`--frames` counts 60 Hz steps from `--start` seconds, `--every 2` keeps every second one for 30 frames a second, and the scene runs for up to five seconds before the start so the smoke is there. A line a second shows the values the scene got, and the last line the range each covered and the sim, draw and readback costs.
+
+The preview works the five signals below out of the audio the way rox's guide describes them: the loudest bin of a 2048-point FFT in each band, in decibels from -66 to -12, smoothed at Response 30%, and an onset on the low band. They reach the scene through the same mapping as rox's lines. The guide gives Response's rates only at 0% and 100% and doesn't say how fast the onset's average moves or when it re-arms, so those are guesses, and a scene tuned here can differ a little in rox in how fast a band falls and how often a dense kick pattern fires a burst.
+
+The preview's code and its crates build only with `--features preview`, into its own binary. The renderer rox runs has none of it.
 
 Three examples run the scene without rox:
 
@@ -27,7 +57,7 @@ Three examples run the scene without rox:
 ## Installing it into rox
 
 1. Turn on Enable Plugins at the top of Settings > Plugins, and press Reveal Folder there.
-2. Copy `dist/ember` into that plugins folder and restart rox. Ember lists under Renderers, switched off.
+2. Copy the package into that plugins folder and restart rox. Ember lists under Renderers, switched off. From `nix build`, the files come out of the store read-only, so make the copy writable for rox to replace it later: `cp -r result/share/ember <plugins folder>/ && chmod -R u+w <plugins folder>/ember`. From `scripts/package.sh`, copy `dist/ember`.
 3. Switch it on and confirm the card.
 4. Add a Canvas panel. With Panels > Design Mode on, right-click the empty stage and pick Add Render Target > Ember.
 5. Add the signals below, leave design mode and play something.
@@ -50,7 +80,7 @@ Bands sort by their lower frequency into low, mid and high, whatever order they'
 
 Ember tells the kinds apart by the `kind`, `low` and `high` each pool entry carries, and by the name when an entry has no kind: `band 30-120 Hz`, `level`, `onset ...`, `trigger ...` and `total of ...` are the names rox gives a signal the user hasn't named. A pool of named signals with no kinds gives its first three as low, mid and high. A kind Ember doesn't know is a plain value. An empty pool leaves everything at rest.
 
-Each input eases on its way in, quick to rise and slower to fall, so one frame's reading never jumps the scene. An onset isn't eased: the first frame of a hit fires the burst. When rox stops sending signals, as it does a second after playback stops, the readings count as silence and the scene settles back to rest in about two seconds.
+A band in rox is a peak in decibels, and a loud master holds its bass at or near 1 for minutes. So half of each band and the level is its place between the lowest and highest it has been over the last few bars: a beat inside a loud passage still swings the scene, a quiet passage after a loud one reads quiet at once, and a steady loud passage settles to about half. Each input then eases on its way in, quick to rise and slower to fall, so one frame's reading never jumps the scene. An onset isn't eased: the first frame of a hit fires the burst. When rox stops sending signals, as it does a second after playback stops, the readings count as silence and the scene settles back to rest in about two seconds.
 
 The pointer drags the camera round the sphere while it's pressed over the target, and the camera eases back to its own slow turn once it's let go.
 
@@ -87,3 +117,12 @@ Ember logs a line to rox's log every ten seconds with these figures and the rang
 | `log` | wgpu's warnings, routed to stderr, which lands in rox's log. |
 | `libc` | Mapping the block rox lends as fd 3, on Unix. |
 | `windows-sys` | Mapping the section handle rox duplicates in, on Windows. |
+
+The preview's, with `--features preview` only:
+
+| Crate | For |
+|---|---|
+| `winit` | The window, its events and a handle wgpu makes a surface from. The usual window crate for wgpu, on Wayland, X11, macOS and Windows. |
+| `symphonia` | Decoding the audio file, in pure Rust with no system library, trimmed to MP3, FLAC, WAV, Ogg Vorbis and AAC. |
+| `cpal` | Playing it on the default output, so what's heard is what's drawn. Its clock is the samples the card has taken. ALSA on Linux. |
+| `realfft` | The 2048-point FFT of real samples the signals come from. A thin layer over `rustfft` that does a real transform in half the work. |

@@ -8,8 +8,10 @@
 //! `trigger ...`, `total of <id>`) give their kind, and a pool of names the
 //! user typed gives none, so its first three values stand in for the bands.
 //!
-//! Each value is eased on its way into the drive, quick to rise and slower
-//! to fall, so one frame's reading never pops the scene. The pulse isn't:
+//! Half of each band and the level is first its place in its own recent
+//! range, so a loud master that holds them near 1 still moves the scene.
+//! Each value is then eased on its way into the drive, quick to rise and
+//! slower to fall, so one frame's reading never pops the scene. The pulse isn't:
 //! it's an event, and easing would blunt it.
 
 use std::io::BufRead;
@@ -125,6 +127,59 @@ const LEVEL_EASE: (f32, f32) = (0.04, 0.4);
 /// would otherwise hold the scene up forever.
 const STALE: f32 = 1.0;
 
+/// How much of an input is its place in its own recent range rather than
+/// its value. rox's bands are peaks in decibels, and a loud master holds
+/// its bass at or near 1 for minutes, which would pin the scene at full.
+/// Half and half keeps a quiet passage quieter than a loud one, and lets a
+/// beat inside a loud one swing the scene again. Up, a steady loud passage
+/// settles further back and only the swings show; zero, the scene follows
+/// the raw values and saturates on a loud track.
+const ADAPT: f32 = 0.5;
+
+/// How fast the range's ceiling falls back after a peak, and its floor
+/// climbs after a dip, in seconds. Long enough that a range spans a few
+/// bars of music.
+const CEILING_FALL: f32 = 12.0;
+const FLOOR_RISE: f32 = 8.0;
+/// How fast the floor follows a drop, in seconds: quick, so a quiet
+/// passage after a loud one reads as quiet at once.
+const FLOOR_FALL: f32 = 0.5;
+
+/// The narrowest range an input is spread over, so the small wobble of a
+/// held note isn't blown up into the scene's whole range.
+const SPAN: f32 = 0.25;
+
+/// One input's recent range, the low and high it has moved between.
+#[derive(Clone, Copy, Debug, Default)]
+struct Range {
+    floor: f32,
+    ceiling: f32,
+}
+
+impl Range {
+    /// `value` with [`ADAPT`] of it replaced by its place in the range,
+    /// after the range takes it in.
+    fn adapt(&mut self, value: f32, dt: f32) -> f32 {
+        let toward = |from: f32, to: f32, tau: f32| from + (to - from) * (1.0 - (-dt / tau).exp());
+
+        self.ceiling = if value > self.ceiling {
+            value
+        } else {
+            toward(self.ceiling, value, CEILING_FALL)
+        };
+        let tau = if value < self.floor {
+            FLOOR_FALL
+        } else {
+            FLOOR_RISE
+        };
+        self.floor = toward(self.floor, value, tau);
+
+        let span = (self.ceiling - self.floor).max(SPAN);
+        let place = ((value - self.floor) / span).clamp(0.0, 1.0);
+        value + (place - value) * ADAPT
+    }
+}
+
 /// One input on its way to the drive.
 #[derive(Clone, Copy, Debug, Default)]
 struct Eased {
@@ -170,6 +225,8 @@ pub struct Mapper {
     mid: Eased,
     high: Eased,
     level: Eased,
+    /// The recent ranges of low, mid, high and level.
+    ranges: [Range; 4],
 }
 
 impl Mapper {
@@ -284,11 +341,22 @@ impl Mapper {
         self.quiet += dt;
         let read = self.readings();
 
+        let mut adapted = [read.low, read.mid, read.high, read.level];
+        for (value, range) in adapted.iter_mut().zip(&mut self.ranges) {
+            let clean = if value.is_finite() {
+                value.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            *value = range.adapt(clean, dt);
+        }
+        let [low, mid, high, level] = adapted;
+
         let drive = Drive {
-            low: self.low.toward(read.low, LOW_EASE, dt),
-            mid: self.mid.toward(read.mid, MID_EASE, dt),
-            high: self.high.toward(read.high, HIGH_EASE, dt),
-            level: self.level.toward(read.level, LEVEL_EASE, dt),
+            low: self.low.toward(low, LOW_EASE, dt),
+            mid: self.mid.toward(mid, MID_EASE, dt),
+            high: self.high.toward(high, HIGH_EASE, dt),
+            level: self.level.toward(level, LEVEL_EASE, dt),
             ..read
         };
 
@@ -562,6 +630,36 @@ mod tests {
         );
         let gone = feed(&mut inbox, 0.0, 120);
         assert!(gone < 0.01, "two seconds after it dropped {gone}");
+    }
+
+    #[test]
+    fn a_loud_track_still_swings() {
+        let mut inbox = mapped(&[r#"{"pool":[{"id":1,"name":"band 30-120 Hz"}]}"#]);
+        let mut feed = |value: f32| {
+            inbox.take(format!(r#"{{"signals":[{value}],"time":1.0}}"#).as_bytes());
+            inbox.mapper.take(DT).low
+        };
+
+        // Twenty seconds of a master that holds the bass between 0.75 and
+        // 1, a beat every half second: the scene moves with each beat
+        // across a good part of its range instead of sitting at the top.
+        let mut seen = (1.0f32, 0.0f32);
+        for frame in 0..60 * 20 {
+            let beat = (frame % 30) as f32 / 30.0;
+            let low = feed(1.0 - 0.25 * beat);
+            if frame > 60 * 15 {
+                seen = (seen.0.min(low), seen.1.max(low));
+            }
+        }
+        assert!(seen.1 > 0.85, "the beats peak at {}", seen.1);
+        assert!(seen.1 - seen.0 > 0.3, "the beats swing only {seen:?}");
+
+        // A quiet passage after it reads quiet at once.
+        let mut low = 1.0;
+        for _ in 0..60 {
+            low = feed(0.3);
+        }
+        assert!(low < 0.25, "a second into the quiet {low}");
     }
 
     #[test]

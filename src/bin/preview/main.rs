@@ -1,0 +1,268 @@
+//! Ember without rox: a window showing the scene driven by an audio file
+//! it plays and analyses itself, or by a synthetic piece with no file. The
+//! analysis imitates the five signals rox would send (see `signals.rs`),
+//! and they reach the scene through the renderer's own wire mapping.
+//!
+//! `--frames N --out DIR` renders N frames to numbered PPM images without
+//! a window or a sound card, on a clock of its own, so the same command
+//! works on any track.
+
+mod audio;
+mod scene;
+mod signals;
+mod window;
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
+
+use ember::gpu::Gpu;
+use ember::readback::padded_row;
+
+use audio::{Clock, Player, Track};
+use scene::{DT, Scene};
+
+const USAGE: &str = "usage: ember-preview [FILE] [--mute] [--no-audio-device]
+       ember-preview [FILE] --frames N --out DIR [--size WxH] [--start SECONDS] [--every K]";
+
+/// What the command line asked for.
+struct Options {
+    file: Option<PathBuf>,
+    mute: bool,
+    no_device: bool,
+    frames: Option<u32>,
+    out: Option<PathBuf>,
+    size: (u32, u32),
+    start: f64,
+    every: u32,
+}
+
+fn options() -> Result<Options, String> {
+    let mut options = Options {
+        file: None,
+        mute: false,
+        no_device: false,
+        frames: None,
+        out: None,
+        size: (1280, 720),
+        start: 0.0,
+        every: 1,
+    };
+
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        let mut value = |name: &str| args.next().ok_or(format!("{name} needs a value"));
+        match arg.as_str() {
+            "--mute" => options.mute = true,
+            "--no-audio-device" => options.no_device = true,
+            "--frames" => options.frames = Some(number(&value("--frames")?)?),
+            "--out" => options.out = Some(PathBuf::from(value("--out")?)),
+            "--start" => options.start = number(&value("--start")?)?,
+            "--every" => options.every = number::<u32>(&value("--every")?)?.max(1),
+            "--size" => {
+                let size = value("--size")?;
+                let (w, h) = size.split_once('x').ok_or("--size is WxH")?;
+                options.size = (number(w)?, number(h)?);
+            }
+            "-h" | "--help" => return Err(USAGE.into()),
+            flag if flag.starts_with("--") => return Err(format!("no option {flag}\n{USAGE}")),
+            file => options.file = Some(PathBuf::from(file)),
+        }
+    }
+
+    let (w, h) = options.size;
+    if !(16..=3840).contains(&w) || !(16..=2160).contains(&h) {
+        return Err("--size runs from 16x16 to 3840x2160, as a render target's does".into());
+    }
+    if options.frames.is_some() != options.out.is_some() {
+        return Err(format!("--frames and --out go together\n{USAGE}"));
+    }
+    Ok(options)
+}
+
+fn number<T: std::str::FromStr>(text: &str) -> Result<T, String> {
+    text.parse().map_err(|_| format!("{text} isn't a number"))
+}
+
+fn main() {
+    if let Err(why) = run() {
+        eprintln!("{why}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<(), String> {
+    let options = options()?;
+
+    let track = Arc::new(match &options.file {
+        Some(path) => audio::decode(path)?,
+        None => audio::synthetic(),
+    });
+    eprintln!(
+        "{}: {:.1} s, {} Hz, {} channels",
+        options
+            .file
+            .as_deref()
+            .map_or("synthetic drive".into(), |p| p.display().to_string()),
+        track.seconds(),
+        track.rate,
+        track.channels
+    );
+
+    if let (Some(frames), Some(out)) = (options.frames, &options.out) {
+        return headless(&track, &options, frames, out);
+    }
+
+    let clock = if options.no_device {
+        Clock::wall()
+    } else {
+        Clock::Device(Player::start(track.clone(), options.mute)?)
+    };
+
+    eprintln!("drag to orbit, space pauses the audio, R resets the smoke, Escape quits");
+    window::run(track, clock)
+}
+
+/// Renders `frames` frames from `--start` to numbered PPM images in `out`,
+/// on a clock that's the frame count. The scene runs up to five seconds
+/// before the start first, so smoke from the music before it is there.
+fn headless(track: &Track, options: &Options, frames: u32, out: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let (width, height) = options.size;
+
+    let (gpu, name) = Gpu::new()?;
+    eprintln!("{name}, {width}x{height}");
+    let mut scene = Scene::new(&gpu, track, width, height);
+
+    // A file stops three seconds after it ends, long enough to watch the
+    // scene settle.
+    let frames = if track.looped {
+        frames
+    } else {
+        let left = (track.seconds() - options.start + 3.0).max(0.0);
+        frames.min((left / f64::from(DT)) as u32)
+    };
+
+    let warm = (options.start.min(5.0) / f64::from(DT)).round() as u32;
+    let first = options.start - f64::from(warm) * f64::from(DT);
+    let mut written = 0;
+    let mut ranges = [(1.0f32, 0.0f32); 4];
+    let started = Instant::now();
+    // GPU milliseconds of the sim and the draw, and the readback's, summed
+    // over the frames sampled, as the renderer's timing line reports them.
+    let mut costs = [0.0f64; 3];
+    let mut sampled = 0u32;
+
+    for step in 0..warm + frames {
+        let at = first + f64::from(step) * f64::from(DT);
+        let drive = scene.step(track, Some(at), None, false);
+        let buffer = scene.draw(&drive);
+
+        let index = step.checked_sub(warm);
+        let Some(index) = index.filter(|i| i.is_multiple_of(options.every)) else {
+            gpu.device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .map_err(|e| format!("GPU wait: {e}"))?;
+            continue;
+        };
+
+        let (pixels, readback) = read(&gpu, buffer, width, height)?;
+        written += 1;
+
+        // Reading the timestamps maps a buffer, so not every frame.
+        if index.is_multiple_of(30)
+            && let (Some(sim), Some(draw)) = scene.timings()
+        {
+            costs[0] += sim;
+            costs[1] += draw;
+            costs[2] += readback;
+            sampled += 1;
+        }
+        let path = out.join(format!("frame-{written:05}.ppm"));
+        write_ppm(&path, width, height, &pixels)?;
+
+        for (range, value) in ranges
+            .iter_mut()
+            .zip([drive.low, drive.mid, drive.high, drive.level])
+        {
+            *range = (range.0.min(value), range.1.max(value));
+        }
+        if index.is_multiple_of(60) {
+            eprintln!(
+                "{at:6.1} s: low {:.2} mid {:.2} high {:.2} level {:.2} pulse {:.2}",
+                drive.low, drive.mid, drive.high, drive.level, drive.pulse
+            );
+        }
+    }
+
+    if sampled > 0 {
+        let n = f64::from(sampled);
+        eprintln!(
+            "sim {:.2} ms, draw {:.2} ms, readback copy {:.2} ms, over {sampled} frames",
+            costs[0] / n,
+            costs[1] / n,
+            costs[2] / n
+        );
+    }
+
+    let range = |(low, high): (f32, f32)| format!("{:.2}-{:.2}", low.min(high), high);
+    eprintln!(
+        "{written} images in {} in {:.1} s, low {} mid {} high {} level {}, bursts {}",
+        out.display(),
+        started.elapsed().as_secs_f32(),
+        range(ranges[0]),
+        range(ranges[1]),
+        range(ranges[2]),
+        range(ranges[3]),
+        scene.bursts()
+    );
+    Ok(())
+}
+
+/// The frame's rgba rows, unpadded, and the milliseconds the copy out of
+/// the mapped buffer took once the GPU was done.
+fn read(
+    gpu: &Gpu,
+    buffer: &wgpu::Buffer,
+    width: u32,
+    height: u32,
+) -> Result<(Vec<u8>, f64), String> {
+    let slice = buffer.slice(..);
+    slice.map_async(wgpu::MapMode::Read, |_| {});
+    gpu.device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .map_err(|e| format!("GPU wait: {e}"))?;
+
+    let copying = Instant::now();
+    let pixels = {
+        let data = slice
+            .get_mapped_range()
+            .map_err(|e| format!("readback: {e}"))?;
+        let row = (width * 4) as usize;
+        let mut pixels = Vec::with_capacity(row * height as usize);
+        for line in data
+            .chunks_exact(padded_row(width) as usize)
+            .take(height as usize)
+        {
+            pixels.extend_from_slice(&line[..row]);
+        }
+        pixels
+    };
+    let copy = copying.elapsed().as_secs_f64() * 1e3;
+    buffer.unmap();
+    Ok((pixels, copy))
+}
+
+fn write_ppm(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
+    let mut file = std::io::BufWriter::new(
+        std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?,
+    );
+    let mut bytes = format!("P6\n{width} {height}\n255\n").into_bytes();
+    for pixel in rgba.as_chunks::<4>().0 {
+        bytes.extend_from_slice(&pixel[..3]);
+    }
+    file.write_all(&bytes)
+        .and_then(|_| file.flush())
+        .map_err(|e| format!("{}: {e}", path.display()))
+}

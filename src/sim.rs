@@ -839,7 +839,6 @@ pub fn map(gpu: &Gpu, buffer: &wgpu::Buffer) -> Option<Vec<u8>> {
 
 /// Reads an `Rgba16Float` volume back to the CPU, x fastest, then y, then
 /// z. Waits for the GPU.
-#[allow(dead_code, reason = "the tests and examples/sim_dump.rs read back")]
 pub fn read_volume(gpu: &Gpu, volume: &Volume) -> Vec<[f32; 4]> {
     let row = N * 8;
     let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -879,7 +878,6 @@ pub fn read_volume(gpu: &Gpu, volume: &Volume) -> Vec<[f32; 4]> {
 }
 
 /// IEEE half to f32, so the readback needs no crate for it.
-#[allow(dead_code, reason = "the tests and examples/sim_dump.rs read back")]
 fn from_half(bits: u16) -> f32 {
     let sign = if bits & 0x8000 != 0 { -1.0 } else { 1.0 };
     let exponent = i32::from((bits >> 10) & 0x1f);

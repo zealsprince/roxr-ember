@@ -2,7 +2,8 @@
 // Reads smoke, writes light. Per cell: r the transmittance from the sphere's
 // surface out to the cell along its radius, g the transmittance from the top
 // of the cube down to the cell for the faint light from above, b how much the
-// emitters aim the lamp at the cell's direction. The march samples it, so
+// emitters aim the lamp at the cell's direction, a the heat round the cell,
+// which lights the smoke near a flame. The march samples it, so
 // smoke near the sphere glows and smoke behind smoke falls dark.
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -12,6 +13,9 @@
 
 const LAMP_STEPS: u32 = 24u;
 const SKY_STEPS: u32 = 12u;
+// How far the fire's light reaches into the smoke round it, in sides. Up,
+// smoke further from a flame warms; down, only smoke touching it does.
+const FIRE_REACH: f32 = 0.04;
 
 @compute @workgroup_size(4, 4, 4)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -46,5 +50,15 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let sky = exp(-above * dy * sigma) * (1.0 - under);
 
     let aim = 0.6 + 0.6 * emitter_lobes(outward, 5.0);
-    textureStore(light, id, vec4<f32>(lamp, sky, aim, 1.0));
+
+    // The fire's light here: the heat around the cell, nearer counting
+    // more and below counting most, since flame lights the smoke it rises
+    // into. Seven taps, so it stays a soft glow and never a shape.
+    var fire = smoke_at(smoke, filtered, p).g;
+    for (var i = 0u; i < 6u; i++) {
+        let axis = vec3<f32>(f32(i == 0u) - f32(i == 1u), f32(i == 2u) - f32(i == 3u), f32(i == 4u) - f32(i == 5u));
+        let down = select(1.0, 1.6, i == 3u);
+        fire += 0.5 * down * smoke_at(smoke, filtered, p + axis * FIRE_REACH).g;
+    }
+    textureStore(light, id, vec4<f32>(lamp, sky, aim, fire / 4.3));
 }

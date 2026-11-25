@@ -1,0 +1,148 @@
+//! Ember's scene driven by audio heard here instead of rox's lines. The
+//! analyser's five values go through the wire's own [`Mapper`], as one
+//! `signals` line a step with the five-signal pool from the README, so the
+//! easing and the stale-signal rule are the renderer's, not a copy.
+
+use ember::camera::Camera;
+use ember::drive::Drive;
+use ember::fields::Fields;
+use ember::gpu::Gpu;
+use ember::render::Render;
+use ember::sim::Sim;
+use ember::wire::{Mapper, PoolEntry};
+
+use crate::audio::Track;
+use crate::signals::{Analyser, RANGES};
+
+/// rox's renderer and this step on a 60 Hz clock.
+pub const DT: f32 = 1.0 / 60.0;
+
+/// When the music stops, rox sends lines for about a second while the
+/// signals settle, then none.
+const SETTLE: f32 = 1.0;
+
+/// The README's pool: three bands, the level, an onset on the low band.
+fn pool() -> Vec<PoolEntry> {
+    let band = |name: &str, kind: &str, (low, high): (f32, f32)| PoolEntry {
+        name: name.to_string(),
+        kind: Some(kind.to_string()),
+        low: Some(low),
+        high: Some(high),
+    };
+
+    vec![
+        band("band 30-120 Hz", "band", RANGES[0]),
+        band("band 250-2000 Hz", "band", RANGES[1]),
+        band("band 2000-8000 Hz", "band", RANGES[2]),
+        PoolEntry {
+            name: "level".into(),
+            kind: Some("level".into()),
+            ..PoolEntry::default()
+        },
+        band("onset 30-120 Hz", "onset", RANGES[0]),
+    ]
+}
+
+pub struct Scene {
+    gpu: Gpu,
+    fields: Fields,
+    sim: Sim,
+    pub render: Render,
+    pub camera: Camera,
+    mapper: Mapper,
+    analyser: Analyser,
+    /// Seconds since the music last played.
+    stopped: f32,
+}
+
+impl Scene {
+    pub fn new(gpu: &Gpu, track: &Track, width: u32, height: u32) -> Scene {
+        let mut mapper = Mapper::default();
+        mapper.pool(&pool());
+
+        Scene {
+            gpu: gpu.clone(),
+            fields: Fields::new(gpu),
+            sim: Sim::new(gpu),
+            render: Render::new(gpu, width, height),
+            camera: Camera::new(width as f32 / height as f32),
+            mapper,
+            analyser: Analyser::new(track.rate),
+            stopped: SETTLE,
+        }
+    }
+
+    /// A new output size. The simulation carries on.
+    pub fn resize(&mut self, width: u32, height: u32) {
+        self.render = Render::new(&self.gpu, width, height);
+        self.camera.aspect = width as f32 / height as f32;
+    }
+
+    /// Clears the smoke and starts the simulation again.
+    pub fn reset(&mut self) {
+        self.fields = Fields::new(&self.gpu);
+        self.sim = Sim::new(&self.gpu);
+    }
+
+    /// One step: the analysis at `at` seconds into the track, or the music
+    /// stopped for `None`, then the camera and the simulation. Returns the
+    /// drive the step ran on, which the draw then takes.
+    pub fn step(
+        &mut self,
+        track: &Track,
+        at: Option<f64>,
+        pointer: Option<[f32; 2]>,
+        pressed: bool,
+    ) -> Drive {
+        let frame = at.and_then(|at| track.frame_at(at));
+        if frame.is_some() {
+            self.stopped = 0.0;
+        } else {
+            self.stopped += DT;
+        }
+
+        let values = self.analyser.step(track, frame, DT);
+        if self.stopped < SETTLE {
+            let time = at.unwrap_or(0.0) % track.seconds().max(1e-3);
+            self.mapper.signals(values.to_vec(), time as f32);
+        }
+
+        let mut drive = self.mapper.take(DT);
+        drive.pointer = pointer;
+        drive.pressed = pressed;
+
+        self.camera.update(&drive, DT);
+        self.sim.step(&mut self.fields, &drive, DT);
+        let emitters: Vec<_> = self
+            .sim
+            .emitters()
+            .iter()
+            .map(|e| (e.direction, e.heat))
+            .collect();
+        self.render.set_emitters(&emitters);
+        drive
+    }
+
+    /// Draws the step into the readback buffer and submits it.
+    pub fn draw(&mut self, drive: &Drive) -> &wgpu::Buffer {
+        self.render.draw(&self.fields, drive, &self.camera)
+    }
+
+    /// Records the step's draw, ending at the final image, for a window.
+    pub fn record(&mut self, encoder: &mut wgpu::CommandEncoder, drive: &Drive) {
+        self.render
+            .record(encoder, &self.fields, drive, &self.camera);
+    }
+
+    /// The sim's and the draw's GPU milliseconds for the last step.
+    pub fn timings(&self) -> (Option<f64>, Option<f64>) {
+        (
+            self.sim.timings().map(|(_, total)| total),
+            self.render.timing(),
+        )
+    }
+
+    pub fn bursts(&self) -> u64 {
+        self.sim.fired()
+    }
+}

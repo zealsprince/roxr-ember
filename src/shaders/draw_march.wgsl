@@ -12,6 +12,11 @@
 @group(0) @binding(3) var filtered: sampler;
 @group(0) @binding(4) var hdr: texture_storage_2d<rgba16float, write>;
 
+// The heat below which gas stops glowing. Up, flames end sooner and
+// cooling smoke stays grey; down, smoke keeps a red glow long after the
+// flame, which over pale smoke reads pink.
+const FLAME_FLOOR: f32 = 0.15;
+
 // Enough for the cube's longest diagonal at a step a cell.
 const MAX_STEPS: u32 = u32(1.75 / CELL) + 1u;
 
@@ -88,10 +93,10 @@ fn surface(n: vec3<f32>, dir: vec3<f32>, beside: vec3<f32>) -> vec3<f32> {
     let heat = threads * (0.5 + 0.9 * lobes) + 0.08 * lobes;
     let facing = max(dot(n, -dir), 0.0);
 
-    let body = fire(0.3) * 0.025 * (0.3 + facing) + vec3<f32>(0.003, 0.002, 0.003);
-    let glow = fire(0.45 + 0.6 * heat) * heat * params.sphere.x * (0.6 + 0.4 * facing);
-    let rim = fire(0.65) * pow(1.0 - facing, 3.0) * params.sphere.y;
-    return body + glow + rim;
+    let body = glow(0.3) * 0.025 * (0.3 + facing) + vec3<f32>(0.003, 0.002, 0.003);
+    let lit = glow(0.45 + 0.6 * heat) * heat * params.sphere.x * (0.6 + 0.4 * facing);
+    let rim = glow(0.65) * pow(1.0 - facing, 3.0) * params.sphere.y;
+    return body + lit + rim;
 }
 
 // The faint glow of the lamp in clear air along the ray, from 0 to `far`:
@@ -158,9 +163,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 continue;
             }
 
-            let l = textureSampleLevel(light, filtered, p + 0.5, 0.0).rgb;
+            let l = textureSampleLevel(light, filtered, p + 0.5, 0.0);
             let d2 = dot(p, p);
-            let reach = lamp * l.b * r2 / max(d2, r2);
+            let reach = lamp * l.b * r2 / max(d2, r2) * params.flame.w;
 
             // Light leaves the centre along p: smoke between the eye and the
             // sphere scatters it forward and glows, smoke beside it less.
@@ -169,15 +174,16 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             // Light scattered more than once reaches further into the smoke
             // than the shadow says, and the softer shadow fakes it.
             let multiple = reach * sqrt(l.r) * 0.2;
-            let scatter = (single + multiple + sky * l.g) * albedo;
+            // The flames nearby light the smoke in their own colour.
+            let firelight = fire(0.72) * l.a * params.flame.z;
+            let scatter = (single + multiple + sky * l.g + firelight) * albedo;
 
-            // Temperature runs to about 1.2 in a burst. Fuel burns in a thin
-            // skin at the base of a flame, a whiter, bluer core.
-            let heat = s.g + 0.4 * s.b;
-            let core = vec3<f32>(0.55, 0.7, 1.0) * s.b * heat * heat * 0.25;
-            // The ramp runs a little cool, so a fresh burst is orange with a yellow
-            // heart and only the hottest core goes towards white.
-            let emit = (fire(0.8 * heat) * pow(heat, 2.5) + core) * params.shape.y;
+            // Temperature runs to about 1.2 in a burst, and unburnt fuel at a
+            // flame's base adds a little. No white or blue core: over a wide
+            // burst facing the eye one reads as a flat pale patch.
+            let heat = s.g + 0.3 * s.b;
+            let flame = max(heat - FLAME_FLOOR, 0.0) / (1.0 - FLAME_FLOOR);
+            let emit = fire(params.flame.y * heat) * pow(flame, params.flame.x) * params.shape.y;
 
             let extinction = s.r * sigma;
             let source = extinction * scatter + emit;

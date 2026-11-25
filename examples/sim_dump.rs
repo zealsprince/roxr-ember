@@ -13,24 +13,13 @@
 //! up, blue the speed down, each the square root of its share of the speed
 //! limit.
 
-#[allow(dead_code, reason = "the binary's, this reads only part of it")]
-#[path = "../src/drive.rs"]
-mod drive;
-#[path = "../src/fields.rs"]
-mod fields;
-#[allow(dead_code, reason = "the binary's, this reads only part of it")]
-#[path = "../src/gpu.rs"]
-mod gpu;
-#[path = "../src/sim.rs"]
-mod sim;
-
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use drive::Drive;
-use fields::{Fields, N, SPHERE_RADIUS};
-use gpu::Gpu;
-use sim::{Sim, Tuning, read_volume};
+use ember::drive::Drive;
+use ember::fields::{Fields, N, SPHERE_RADIUS};
+use ember::gpu::Gpu;
+use ember::sim::{Sim, Tuning, read_volume};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

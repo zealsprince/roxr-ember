@@ -1,6 +1,7 @@
-//! The headless GPU: one device and queue, no surface. Each part of the scene
-//! keeps a clone (wgpu's handles are shared references) and submits its own
-//! work. The readback is the one place that waits on the GPU.
+//! The GPU: one device and queue. The renderer runs it headless, with no
+//! surface. Each part of the scene keeps a clone (wgpu's handles are shared
+//! references) and submits its own work. The readback is the one place that
+//! waits on the GPU.
 
 use wgpu::util::DeviceExt;
 
@@ -21,6 +22,13 @@ impl Gpu {
         ))
         .map_err(|e| format!("no GPU adapter: {e}"))?;
 
+        Gpu::from_adapter(&adapter)
+    }
+
+    /// A device on `adapter`, which has to bind R16Float for storage.
+    /// Returns its name for the log. The preview picks its adapter for its
+    /// window's surface and comes in here.
+    pub fn from_adapter(adapter: &wgpu::Adapter) -> Result<(Gpu, String), String> {
         // The solver's scratch fields are R16Float, which WebGPU's core set
         // can't bind for storage. Vulkan, Metal and DX12 adapters can.
         let features = wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;

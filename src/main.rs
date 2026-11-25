@@ -9,28 +9,18 @@
 //! publishing stops getting signals, so it publishes whenever it isn't
 //! paused. stderr goes to rox's log a line at a time.
 
-mod camera;
-mod drive;
-mod fields;
-mod frames;
-mod gpu;
-mod readback;
-mod render;
-mod sim;
-mod wire;
-
 use std::io::Write;
 use std::time::{Duration, Instant};
 
-use camera::Camera;
-use drive::Drive;
-use fields::Fields;
-use frames::{Layout, Writer};
-use gpu::Gpu;
-use readback::Cost;
-use render::Render;
-use sim::Sim;
-use wire::{Flow, Wire};
+use ember::camera::Camera;
+use ember::drive::Drive;
+use ember::fields::Fields;
+use ember::frames::{Layout, Writer};
+use ember::gpu::Gpu;
+use ember::readback::Cost;
+use ember::render::Render;
+use ember::sim::Sim;
+use ember::wire::{Flow, Wire};
 
 /// Steps a second, off Ember's own clock.
 const RATE: u32 = 60;
@@ -98,10 +88,10 @@ fn run() -> Result<(), String> {
                 .collect::<Vec<_>>(),
         );
         let pixels = render.draw(&fields, &drive, &camera);
-        let (slot, cost) = readback::publish(&gpu, pixels, width, &mut writer, n)?;
+        let (slot, cost) = ember::readback::publish(&gpu, pixels, width, &mut writer, n)?;
 
         stdout
-            .write_all(frames::announce(n, slot).as_bytes())
+            .write_all(ember::frames::announce(n, slot).as_bytes())
             .and_then(|_| stdout.flush())
             .map_err(|e| format!("stdout: {e}"))?;
 

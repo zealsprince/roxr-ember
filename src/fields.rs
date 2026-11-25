@@ -24,7 +24,6 @@ pub const SCALAR: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
 
 /// One 3D texture and the view every pass binds it through.
 pub struct Volume {
-    #[allow(dead_code, reason = "only the sim's readback copies from it")]
     pub texture: wgpu::Texture,
     pub view: wgpu::TextureView,
 }

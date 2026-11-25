@@ -4,34 +4,15 @@
 //! `cargo run --release --example still -- [width height [dir]]`; the
 //! default is 1920x1080 into the current directory.
 
-#![allow(dead_code, reason = "the binary's modules, of which this uses a part")]
-
-#[path = "../src/camera.rs"]
-mod camera;
-#[path = "../src/drive.rs"]
-mod drive;
-#[path = "../src/fields.rs"]
-mod fields;
-#[path = "../src/frames.rs"]
-mod frames;
-#[path = "../src/gpu.rs"]
-mod gpu;
-#[path = "../src/readback.rs"]
-mod readback;
-#[path = "../src/render.rs"]
-mod render;
-#[path = "../src/sim.rs"]
-mod sim;
-
 use std::path::{Path, PathBuf};
 
-use camera::Camera;
-use drive::Drive;
-use fields::Fields;
-use gpu::Gpu;
-use readback::padded_row;
-use render::Render;
-use sim::Sim;
+use ember::camera::Camera;
+use ember::drive::Drive;
+use ember::fields::Fields;
+use ember::gpu::Gpu;
+use ember::readback::padded_row;
+use ember::render::Render;
+use ember::sim::Sim;
 
 const DT: f32 = 1.0 / 60.0;
 

@@ -40,6 +40,57 @@ const FLASH_DECAY: f32 = 0.8;
 /// The march's step, in units of the cube's side: one grid cell.
 const STEP: f32 = 1.0 / N as f32;
 
+// The look. Each says what an eye sees change when it moves.
+
+/// How bright flame glows per unit of heat. Up, every tongue brightens
+/// against the smoke and the sphere; down, fire sinks into the smoke.
+const EMISSION: f32 = 24.0;
+/// What a pulse's flash adds to `EMISSION` for its few frames: the burst
+/// flaring as it leaves.
+const FLASH_EMISSION: f32 = 3.0;
+/// How steeply brightness follows heat. Higher, only the hottest cores
+/// show and the cooling tongues go dark early; lower, the whole tongue
+/// glows evenly, up to its red tip.
+const EMISSION_EXPONENT: f32 = 1.5;
+/// Heat to a place on the fire ramp. Up, more of a flame climbs to orange
+/// and yellow; down, it stays red. The ramp turns yellow-white only past
+/// 1.1, so at 0.85 that takes heat over 1.3, the base of a fresh burst.
+const RAMP_SCALE: f32 = 0.8;
+/// How much light hot gas throws on the smoke around it. Up, smoke near the
+/// fire warms to orange; zero, smoke is lit only by the sphere and the sky.
+const FIRE_LIGHT: f32 = 1.2;
+/// How much of the sphere's light the smoke scatters, against the light it
+/// gets in full. Down, the warm haze round the sphere thins and the flames
+/// stand out from it; up, the smoke round the sphere glows.
+const LAMP_ON_SMOKE: f32 = 0.55;
+/// The light from above that tints smoke away from the fire blue-grey.
+/// Up, high smoke shows paler and bluer; zero, it falls black.
+const SKY: f32 = 0.38;
+/// How much light smoke scatters rather than absorbs. Up, smoke shows
+/// paler and lighter; down, sootier and darker.
+const ALBEDO: f32 = 0.5;
+/// How quickly smoke blocks light, per unit of density. Up, plumes go
+/// solid and hide what's behind them; down, they turn to a thin veil.
+const EXTINCTION: f32 = 34.0;
+/// The same for the light volume: how deep the sphere's light gets into
+/// smoke before it's in shadow. Down, light carries further through thick
+/// smoke; up, smoke past the first layer falls dark.
+const SHADOW_EXTINCTION: f32 = 40.0;
+/// How much the low band pulls the fire towards crimson. Up, heavy music
+/// reddens the flames; zero, the colour holds.
+const LOW_CRIMSON: f32 = 0.25;
+/// Where bloom starts, in HDR brightness, and how soft the start is. Down,
+/// more of the picture glows; up, only flame cores and threads do.
+const BLOOM_THRESHOLD: f32 = 1.0;
+const BLOOM_KNEE: f32 = 0.5;
+/// How much bloom is added, at rest and on a pulse's flash. Up, a halo
+/// round every flame and the sphere; too far and the picture goes misty.
+const BLOOM: f32 = 0.035;
+const FLASH_BLOOM: f32 = 0.05;
+/// Overall brightness before the film curve. Up brightens everything and
+/// pushes flames towards white; down darkens and deepens them.
+const EXPOSURE: f32 = 0.9;
+
 /// Must match `Params` in `draw_common.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -57,6 +108,7 @@ struct Params {
     lamp_colour: [f32; 4],
     sphere: [f32; 4],
     shape: [f32; 4],
+    flame: [f32; 4],
     bloom: [f32; 4],
     post: [f32; 4],
     emitters: [[f32; 4]; MAX_EMITTERS],
@@ -336,6 +388,29 @@ impl Render {
     /// Draws the frame and submits it with its copy into the readback
     /// buffer, which it returns. The buffer is ready once the GPU is done.
     pub fn draw(&mut self, fields: &Fields, drive: &Drive, camera: &Camera) -> &wgpu::Buffer {
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        self.record(&mut encoder, fields, drive, camera);
+        self.output.copy(&mut encoder);
+        self.gpu.queue.submit([encoder.finish()]);
+
+        &self.output.buffer
+    }
+
+    /// The final rgba8 image, sRGB-encoded, which a window can show in
+    /// place of reading it back.
+    pub fn image(&self) -> &wgpu::TextureView {
+        &self.output.view
+    }
+
+    /// Records the frame's passes into `encoder`, ending with the final
+    /// image written and nothing read back.
+    pub fn record(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        fields: &Fields,
+        drive: &Drive,
+        camera: &Camera,
+    ) {
         let params = self.advance(drive, camera);
         self.gpu
             .queue
@@ -366,7 +441,6 @@ impl Render {
             ],
         );
 
-        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         let steps = self.steps(&light_group, &march_group);
         let last = steps.len() - 1;
         for (i, step) in steps.iter().enumerate() {
@@ -390,10 +464,6 @@ impl Render {
             encoder.resolve_query_set(&timer.set, 0..2, &timer.resolve, 0);
             encoder.copy_buffer_to_buffer(&timer.resolve, 0, &timer.read, 0, None);
         }
-        self.output.copy(&mut encoder);
-        self.gpu.queue.submit([encoder.finish()]);
-
-        &self.output.buffer
     }
 
     /// The last frame's draw on the GPU in milliseconds, from the first
@@ -503,7 +573,7 @@ impl Render {
 
         // The low band deepens the fire to crimson, the high band cools its
         // top towards white.
-        let tint = Vec3::ONE.lerp(Vec3::new(1.0, 0.78, 0.7), low * 0.6)
+        let tint = Vec3::ONE.lerp(Vec3::new(1.0, 0.78, 0.7), low * LOW_CRIMSON)
             * Vec3::ONE.lerp(Vec3::new(0.92, 1.0, 1.18), high * 0.6);
         let lamp = Vec3::new(1.0, 0.5, 0.2).lerp(Vec3::new(1.0, 0.56, 0.28), flash);
 
@@ -518,21 +588,27 @@ impl Render {
             flash,
             spin,
             fire_tint: tint.extend(high).to_array(),
-            lamp_colour: lamp.extend(0.25).to_array(),
+            lamp_colour: lamp.extend(SKY).to_array(),
             sphere: [
                 1.3 + 0.8 * self.level + 1.2 * flash,
                 0.5 + 0.8 * high + 0.8 * flash,
                 0.02 * (1.0 + 0.8 * mid),
                 STEP,
             ],
-            shape: [40.0, 12.0 + 3.0 * flash, 50.0, 0.38],
+            shape: [
+                EXTINCTION,
+                EMISSION + FLASH_EMISSION * flash,
+                SHADOW_EXTINCTION,
+                ALBEDO,
+            ],
+            flame: [EMISSION_EXPONENT, RAMP_SCALE, FIRE_LIGHT, LAMP_ON_SMOKE],
             bloom: [
-                1.2,
-                0.6,
-                (0.025 + 0.06 * flash) / self.down.len() as f32,
+                BLOOM_THRESHOLD,
+                BLOOM_KNEE,
+                (BLOOM + FLASH_BLOOM * flash) / self.down.len() as f32,
                 256.0,
             ],
-            post: [0.85, 1.4 / 255.0, 0.35, 1.0],
+            post: [EXPOSURE, 1.4 / 255.0, 0.35, 1.0],
             emitters: packed,
         }
     }
