@@ -92,6 +92,12 @@ pub struct Tuning {
     /// How far up the spectrum a pulse flares jets, 0..1. A third is the
     /// bass jets alone.
     pub flare_reach: f32,
+    /// How far down from the top a hit on the kit flares jets, 0..1.
+    pub high_flare_reach: f32,
+    /// How bright a kit flare is against a kick's. Up, the top of the
+    /// sphere answers the hats as hard as the bottom answers the kick; down,
+    /// it's a glint at the roots.
+    pub high_flare_share: f32,
     /// How hard a flare expands the gas at its root, in divergence a
     /// second. The pressure solve turns it into a push, so a hit throws gas
     /// out instead of only lighting it.
@@ -191,6 +197,9 @@ impl Default for Tuning {
             pulse_hold: 0.08,
             flare_time: 0.22,
             flare_reach: 0.36,
+            // The top two of nine jets, the top three of the row's twelve.
+            high_flare_reach: 0.28,
+            high_flare_share: 0.6,
             expansion: 30.0,
             kick_time: 0.6,
 
@@ -350,10 +359,14 @@ pub struct Sim {
     time: f64,
     frame: u32,
     trigger: Trigger,
-    /// Flares fired since the start, for the log.
+    high_trigger: Trigger,
+    /// Flares fired since the start, for the log: on the low jets, and on
+    /// the high jets.
     fired: u64,
-    /// The newest flare, decaying.
+    high_fired: u64,
+    /// The newest flare, decaying, and the newest on the high jets.
     flare: f32,
+    high_flare: f32,
     /// A hit's kick to the swirl and the stirring, decaying.
     kick: f32,
     /// How far into rest the scene is, 0 with music and 1 after a while of
@@ -450,8 +463,11 @@ impl Sim {
             time: 0.0,
             frame: 0,
             trigger: Trigger::default(),
+            high_trigger: Trigger::default(),
             fired: 0,
+            high_fired: 0,
             flare: 0.0,
+            high_flare: 0.0,
             kick: 0.0,
             rest: 0.0,
             look: Look::DEFAULT,
@@ -476,6 +492,11 @@ impl Sim {
     /// How many flares have fired since the start.
     pub fn fired(&self) -> u64 {
         self.fired
+    }
+
+    /// How many of the high jets' flares have fired since the start.
+    pub fn high_fired(&self) -> u64 {
+        self.high_fired
     }
 
     /// The sphere's radius in sides in this mode, 0 for none.
@@ -732,20 +753,34 @@ impl Sim {
     fn move_emitters(&mut self, drive: &Drive, dt: f32) {
         let tuning = self.tuning;
 
-        self.flare *= (-dt / tuning.flare_time.max(1e-3)).exp();
+        let decay = (-dt / tuning.flare_time.max(1e-3)).exp();
+        self.flare *= decay;
+        self.high_flare *= decay;
         self.kick *= (-dt / tuning.kick_time.max(1e-3)).exp();
         if self.trigger.fires(drive.pulse, &tuning, dt) {
             self.fired += 1;
             self.flare = self.flare.max(drive.pulse);
             self.kick = self.kick.max(drive.pulse);
         }
+        if self.high_trigger.fires(drive.high_pulse, &tuning, dt) {
+            self.high_fired += 1;
+            self.high_flare = self
+                .high_flare
+                .max(drive.high_pulse * tuning.high_flare_share);
+        }
 
-        // Silence is every signal at nothing, not a quiet passage.
-        let silent = drive.level < 0.01
-            && drive.low < 0.01
-            && drive.mid < 0.01
-            && drive.high < 0.01
-            && drive.pulse <= 0.0;
+        // Rest is music stopped, when rox says. An older rox doesn't, and
+        // there it's every signal at nothing, not a quiet passage.
+        let silent = match drive.playing {
+            Some(playing) => !playing,
+            None => {
+                drive.level < 0.01
+                    && drive.low < 0.01
+                    && drive.mid < 0.01
+                    && drive.high < 0.01
+                    && drive.pulse <= 0.0
+            }
+        };
         let target = if silent { 1.0 } else { 0.0 };
         self.rest += (target - self.rest) * (1.0 - (-dt / REST_EASE).exp());
 
@@ -773,9 +808,15 @@ impl Sim {
             let energy = idle + (1.0 - idle) * band;
 
             // A flare lights the jets low on the spectrum, fading out above
-            // its reach.
+            // its reach, and a kit flare the jets at the top, fading out
+            // below its own.
             let reach = 1.0 - smoothstep(0.6 * tuning.flare_reach, tuning.flare_reach, place.at);
-            let flare = self.flare * reach;
+            let high_reach = smoothstep(
+                1.0 - tuning.high_flare_reach,
+                1.0 - 0.6 * tuning.high_flare_reach,
+                place.at,
+            );
+            let flare = (self.flare * reach).max(self.high_flare * high_reach);
 
             self.emitters.push(Emitter {
                 origin: place.origin,
@@ -961,6 +1002,7 @@ fn clean(drive: &Drive) -> Drive {
         high: unit(drive.high),
         level: unit(drive.level),
         pulse: unit(drive.pulse),
+        high_pulse: unit(drive.high_pulse),
         phase: if drive.phase.is_finite() {
             drive.phase
         } else {

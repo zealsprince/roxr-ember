@@ -11,50 +11,133 @@
 //! its average flux falls and the floor below keeps it from firing on its
 //! own wobble.
 //!
+//! With rox's spectrum lent, the same detector runs twice more on raw
+//! slices of it, tuned for values that come straight from each FFT: once on
+//! the sub-bass, for the kick, and once on the top of the kit, for hats and
+//! snares.
+//!
 //! Quiet music mustn't turn busy, so a beat needs the music loud and the
 //! band high in its own recent range, the place the wire's adaptation works
 //! out.
 
-/// The fast follower's time constant, in seconds. rox has already smoothed
-/// the band, so this only steadies a frame's jitter.
-const FAST: f32 = 0.01;
-/// The running average the fast one is measured against. rox's smoothing
-/// spreads a kick's rise over about four frames, and this is a little
-/// longer, so the rise shows whole.
-const SLOW: f32 = 0.1;
-/// How long the usual climb is averaged over.
-const USUAL: f32 = 2.5;
+/// What a detector listens with. [`Tuning::POOL`] is for a band rox has
+/// already smoothed, [`Tuning::SUB`] and [`Tuning::KIT`] for slices of the
+/// spectrum, which come straight from each FFT.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tuning {
+    /// The fast follower's time constant, in seconds: it steadies a
+    /// reading's jitter.
+    pub fast: f32,
+    /// The running average the fast one is measured against, in seconds.
+    pub slow: f32,
+    /// How long the usual climb is averaged over, in seconds.
+    pub usual: f32,
+    /// How many times the usual climb fires a beat.
+    pub jump: f32,
+    /// Under this many times the usual climb, the detector re-arms.
+    pub rearm: f32,
+    /// The smallest climb that fires, in the reading's own units.
+    pub min_climb: f32,
+    /// The usual climb never counts as less than this, so a held tone's
+    /// ripple isn't blown up into beats.
+    pub usual_floor: f32,
+    /// How long the detector listens before its first beat, so the
+    /// averages have something to stand on.
+    pub warm: f32,
+    /// The shortest time between two beats, in seconds.
+    pub refractory: f32,
+    /// The level, as rox sends it, below which there's no beat and above
+    /// which the gate is fully open.
+    pub level_gate: (f32, f32),
+    /// The reading's adapted place below which a climb doesn't count, and
+    /// above which it counts in full.
+    pub place_gate: (f32, f32),
+    /// The weakest pulse a beat sends. The sim fires a burst from 0.15.
+    pub weakest: f32,
+}
 
-/// How many times the usual climb fires a beat.
-const JUMP: f32 = 2.0;
-/// Under this many times the usual climb, the detector re-arms.
-const REARM: f32 = 0.9;
-/// The smallest climb that fires, in the band's own units: 0.015 is about
-/// 0.8 dB on rox's -66 to -12 scale. A kick on a loud master can lift the
-/// band by little more than 2 dB once rox has smoothed it.
-const MIN_CLIMB: f32 = 0.015;
-/// The usual climb never counts as less than this, so a held tone's ripple
-/// isn't blown up into beats.
-const USUAL_FLOOR: f32 = 0.006;
-/// How long the detector listens before its first beat, so the averages
-/// have something to stand on.
-const WARM: f32 = 0.5;
-/// The shortest time between two beats, so it can't fire faster than eight
-/// a second.
-const REFRACTORY: f32 = 0.125;
+impl Tuning {
+    /// The low band as rox sends it, about 60 values a second after its
+    /// Response has smoothed it.
+    pub const POOL: Tuning = Tuning {
+        // rox has already smoothed the band, so this only steadies a
+        // frame's jitter.
+        fast: 0.01,
+        // rox's smoothing spreads a kick's rise over about four frames, and
+        // this is a little longer, so the rise shows whole.
+        slow: 0.1,
+        usual: 2.5,
+        jump: 2.0,
+        rearm: 0.9,
+        // 0.015 is about 0.8 dB on rox's -66 to -12 scale. A kick on a loud
+        // master can lift the band by little more than 2 dB once rox has
+        // smoothed it.
+        min_climb: 0.015,
+        usual_floor: 0.006,
+        warm: 0.5,
+        // Never faster than eight a second.
+        refractory: 0.125,
+        // 0.35 is about -47 dB of peak.
+        level_gate: (0.35, 0.5),
+        place_gate: (0.35, 0.55),
+        weakest: 0.45,
+    };
 
-/// The level, as rox sends it, below which there's no beat and above which
-/// the gate is fully open. 0.35 is about -47 dB of peak.
-const LEVEL_GATE: (f32, f32) = (0.35, 0.5);
-/// The band's adapted place below which a climb doesn't count, and above
-/// which it counts in full.
-const PLACE_GATE: (f32, f32) = (0.35, 0.55);
+    /// The sub slice of the spectrum, raw from each FFT about 61 times a
+    /// second. An FFT ripples by a couple of dB from one window to the next
+    /// on a steady tone, so the follower is slower than the pool's and the
+    /// climb a beat needs bigger: up, soft kicks are missed; down, a bass
+    /// note's ripple throws flares between the kicks.
+    pub const SUB: Tuning = Tuning {
+        fast: 0.02,
+        slow: 0.12,
+        usual: 2.5,
+        jump: 2.2,
+        rearm: 0.9,
+        // About 2 dB: a kick lifts the raw sub by several times that in one
+        // window, where the smoothed pool band only creeps up.
+        min_climb: 0.04,
+        usual_floor: 0.012,
+        warm: 0.5,
+        refractory: 0.125,
+        level_gate: (0.35, 0.5),
+        place_gate: (0.35, 0.55),
+        weakest: 0.45,
+    };
 
-/// The weakest pulse a beat sends. The sim fires a burst from 0.15.
-const WEAKEST: f32 = 0.45;
+    /// The kit's top, 4 to 16 kHz, raw. Hats and snares are short noise
+    /// bursts there, so a hit climbs hard in one window and is gone in a
+    /// few. The gaps are longer and the gates higher than the sub's, so the
+    /// top flares on the backbeat and the open hats, not every sixteenth:
+    /// down, the top of the sphere flickers on a busy kit; up, only the
+    /// loudest crashes reach it.
+    pub const KIT: Tuning = Tuning {
+        fast: 0.015,
+        slow: 0.1,
+        usual: 2.0,
+        jump: 2.5,
+        rearm: 0.9,
+        min_climb: 0.05,
+        usual_floor: 0.015,
+        warm: 0.5,
+        // Five a second at most, so a sixteenth-note hat line flares about
+        // every other hit.
+        refractory: 0.2,
+        level_gate: (0.4, 0.55),
+        place_gate: (0.45, 0.65),
+        weakest: 0.4,
+    };
+}
+
+impl Default for Tuning {
+    fn default() -> Tuning {
+        Tuning::POOL
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Beat {
+    tuning: Tuning,
     fast: f32,
     slow: f32,
     usual: f32,
@@ -79,6 +162,15 @@ pub struct Reading {
 }
 
 impl Beat {
+    /// A detector listening with `tuning`. The default listens to rox's
+    /// smoothed low band.
+    pub fn with(tuning: Tuning) -> Beat {
+        Beat {
+            tuning,
+            ..Beat::default()
+        }
+    }
+
     /// Moves on by `dt` seconds and returns the pulse this step, 0 for none.
     pub fn step(&mut self, reading: Reading, dt: f32) -> f32 {
         let ease = |tau: f32| 1.0 - (-dt / tau).exp();
@@ -90,11 +182,13 @@ impl Beat {
 
         // The first reading seeds the averages, or the band climbing from
         // zero at the start would count as a beat.
+        let t = self.tuning;
         if !self.started {
             *self = Beat {
+                tuning: t,
                 fast: low,
                 slow: low,
-                since: REFRACTORY,
+                since: t.refractory,
                 armed: true,
                 started: true,
                 ..Beat::default()
@@ -104,12 +198,12 @@ impl Beat {
 
         self.since += dt;
         self.age += dt;
-        self.fast += (low - self.fast) * ease(FAST);
+        self.fast += (low - self.fast) * ease(t.fast);
         let climb = (self.fast - self.slow).max(0.0);
-        self.slow += (self.fast - self.slow) * ease(SLOW);
+        self.slow += (self.fast - self.slow) * ease(t.slow);
 
-        let usual = self.usual.max(USUAL_FLOOR);
-        self.usual += (climb - self.usual) * ease(USUAL);
+        let usual = self.usual.max(t.usual_floor);
+        self.usual += (climb - self.usual) * ease(t.usual);
         let ratio = climb / usual;
 
         // rox's onset firing counts as this beat, so the two don't both
@@ -121,14 +215,15 @@ impl Beat {
         }
 
         if !self.armed {
-            self.armed = ratio < REARM && self.since >= REFRACTORY;
+            self.armed = ratio < t.rearm && self.since >= t.refractory;
             return 0.0;
         }
-        if ratio < JUMP || climb < MIN_CLIMB || self.since < REFRACTORY || self.age < WARM {
+        if ratio < t.jump || climb < t.min_climb || self.since < t.refractory || self.age < t.warm {
             return 0.0;
         }
 
-        let gate = smoothstep(LEVEL_GATE, reading.level) * smoothstep(PLACE_GATE, reading.place);
+        let gate =
+            smoothstep(t.level_gate, reading.level) * smoothstep(t.place_gate, reading.place);
         if gate <= 0.0 {
             return 0.0;
         }
@@ -138,7 +233,7 @@ impl Beat {
 
         // Stronger the further past the jump it went, so a hard kick still
         // throws a bigger burst than a soft one.
-        let strength = (WEAKEST + (ratio - JUMP) * 0.1).min(1.0);
+        let strength = (t.weakest + (ratio - t.jump) * 0.1).min(1.0);
         strength * gate
     }
 }
@@ -235,7 +330,7 @@ mod tests {
 
         for pair in fired.windows(2) {
             assert!(
-                (pair[1] - pair[0]) as f32 * DT >= REFRACTORY - 1e-3,
+                (pair[1] - pair[0]) as f32 * DT >= Tuning::POOL.refractory - 1e-3,
                 "{pair:?}"
             );
         }
@@ -291,6 +386,75 @@ mod tests {
         // Loud, but the band low in its own range: none either.
         let low = ringing_kicks(140.0, 0.85, 10.0);
         assert!(beats(&low, 0.8, 0.2).is_empty());
+    }
+
+    /// A raw reading as the spectrum gives it: each FFT as it is, a hit
+    /// jumping `by` over `floor` in one window and decaying over `ring`
+    /// seconds, every `period`, with the FFT's own ripple of about 2 dB on
+    /// top.
+    fn raw_hits(floor: f32, by: f32, ring: f32, period: f32, seconds: f32) -> Vec<f32> {
+        let mut state = 0x2545_f491_u32;
+        (0..(seconds / DT) as usize)
+            .map(|i| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let ripple = ((state >> 8) as f32 / (1 << 24) as f32 - 0.5) * 0.07;
+                let since = (i as f32 * DT) % period;
+                (floor + by * (-since / ring).exp() + ripple).clamp(0.0, 1.0)
+            })
+            .collect()
+    }
+
+    fn raw_beats(tuning: Tuning, reading: &[f32], level: f32, place: f32) -> Vec<usize> {
+        let mut beat = Beat::with(tuning);
+        reading
+            .iter()
+            .enumerate()
+            .filter(|&(_, &low)| {
+                beat.step(
+                    Reading {
+                        low,
+                        level,
+                        place,
+                        onset: false,
+                    },
+                    DT,
+                ) >= 0.15
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    #[test]
+    fn the_sub_fires_on_each_raw_kick_and_not_on_the_ripple() {
+        // A loud master's kick at 120 bpm: 6 dB over a sub held high.
+        let kicks = raw_hits(0.82, 0.12, 0.12, 0.5, 10.0);
+        let fired = raw_beats(Tuning::SUB, &kicks, 0.9, 0.8);
+        let settled = fired.iter().filter(|&&f| f >= 120).count();
+        assert!((15..=17).contains(&settled), "{settled} beats for 16 kicks");
+
+        // A held bass note, ripple and all, fires next to nothing.
+        let held = raw_hits(0.85, 0.0, 0.1, 1.0, 10.0);
+        let fired = raw_beats(Tuning::SUB, &held, 0.9, 0.8);
+        assert!(fired.len() <= 2, "{} beats on a held note", fired.len());
+    }
+
+    #[test]
+    fn the_kit_answers_the_backbeat_without_turning_busy() {
+        // Hats on every eighth at 120 bpm, four a second, short and loud.
+        let hats = raw_hits(0.45, 0.3, 0.03, 0.25, 10.0);
+        let fired = raw_beats(Tuning::KIT, &hats, 0.9, 0.8);
+        let rate = fired.iter().filter(|&&f| f >= 120).count() as f32 / 8.0;
+        assert!((2.5..=4.5).contains(&rate), "{rate} a second");
+
+        // Sixteenths, eight a second, flare at most five times a second.
+        let busy = raw_hits(0.45, 0.3, 0.03, 0.125, 10.0);
+        let fired = raw_beats(Tuning::KIT, &busy, 0.9, 0.8);
+        assert!(fired.len() <= 51, "{} in ten seconds", fired.len());
+
+        // The same hats in a quiet passage, or a kit low in its own range,
+        // stay dark.
+        assert!(raw_beats(Tuning::KIT, &hats, 0.3, 0.8).is_empty());
+        assert!(raw_beats(Tuning::KIT, &hats, 0.9, 0.3).is_empty());
     }
 
     #[test]

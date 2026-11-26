@@ -10,6 +10,9 @@
 //! frame is read back into rox's slot and announced as `f <n> <slot>`. A
 //! renderer that stops publishing stops getting signals, so it publishes
 //! whenever it isn't paused. stderr goes to rox's log a line at a time.
+//!
+//! When rox lends the spectrum, each step reads its newest whole write
+//! before the drive is taken, and every jet follows its own slice of it.
 
 use std::io::Write;
 use std::time::{Duration, Instant};
@@ -20,10 +23,12 @@ use roxr_ember::drive::Drive;
 use roxr_ember::fields::Fields;
 use roxr_ember::frames::{Layout, Writer};
 use roxr_ember::gpu::Gpu;
+use roxr_ember::mode::MAX_JETS;
 use roxr_ember::mode::Mode;
 use roxr_ember::readback::Cost;
 use roxr_ember::render::Render;
 use roxr_ember::sim::Sim;
+use roxr_ember::spectrum::{self, Spectrum};
 use roxr_ember::theme::{Colours, Theme};
 use roxr_ember::wire::{Flow, Hello, Wire};
 
@@ -87,6 +92,8 @@ fn run() -> Result<(), String> {
     let mode = Mode::from_env();
     log::info!("mode {}, colours from {}", mode.name(), colours.name());
     let mut theme = Theme::new(colours);
+    wire.set_jets(mode.jets());
+    let mut spectrum = open_spectrum(&hello, mode);
 
     let mut fields = Fields::new(&gpu);
     let mut sim = Sim::with_mode(&gpu, mode);
@@ -103,7 +110,7 @@ fn run() -> Result<(), String> {
     let mut due = Instant::now();
     let mut n = 0u64;
     let mut tally = Tally::new();
-    let mut fired = 0;
+    let mut fired = (0, 0);
     let freeze = freeze_at();
 
     loop {
@@ -137,6 +144,13 @@ fn run() -> Result<(), String> {
         let look = theme.step(dt);
         render.set_look(&look);
         sim.set_look(&look);
+
+        // The spectrum once a step, on its own clock: a step between two of
+        // rox's writes holds the last one.
+        if let Some(spectrum) = &mut spectrum {
+            let (snapshot, age) = spectrum.step();
+            wire.spectrum(snapshot, age);
+        }
 
         // Frozen, the scene stops where it is and every frame is the same,
         // so the two ways of publishing can be compared pixel for pixel.
@@ -186,12 +200,61 @@ fn run() -> Result<(), String> {
         tally.add(
             cost,
             &drive,
-            sim.fired() - fired,
+            (sim.fired() - fired.0, sim.high_fired() - fired.1),
             wire.beats(),
             lent.is_some(),
+            spectrum.as_mut(),
         );
-        fired = sim.fired();
+        fired = (sim.fired(), sim.high_fired());
     }
+}
+
+/// The spectrum rox lent, mapped and checked, or None with one line in the
+/// log saying why the jets follow the pool's three bands instead: an older
+/// rox, a manifest without the grant, `EMBER_NO_SPECTRUM=1`, or a block that
+/// doesn't check out.
+fn open_spectrum(hello: &Hello, mode: Mode) -> Option<Spectrum> {
+    let fallback = |why: &str| {
+        log::info!("{why}, so the jets follow the pool's three bands");
+        None
+    };
+
+    if spectrum_refused(std::env::var_os("EMBER_NO_SPECTRUM")) {
+        return fallback("EMBER_NO_SPECTRUM is set");
+    }
+    let Some(lent) = hello.spectrum else {
+        return fallback("rox lent no spectrum");
+    };
+
+    // hello names the fd. The environment names it too, for a hello that
+    // somehow didn't.
+    let fd = lent.fd.or_else(|| {
+        std::env::var("ROX_SPECTRUM_FD")
+            .ok()
+            .and_then(|fd| fd.parse().ok())
+    });
+    match spectrum::Mapping::open(fd, lent.handle) {
+        Ok(mapping) => {
+            let slices: Vec<String> = roxr_ember::slices::slices(mode.jets())
+                .iter()
+                .map(|s| format!("{:.0}-{:.0}", s.low_hz, s.high_hz))
+                .collect();
+            log::info!(
+                "reading rox's spectrum, {} log bins at up to {} writes a second, the jets hearing {} Hz",
+                spectrum::LOG_BINS,
+                lent.rate,
+                slices.join(", ")
+            );
+            Some(Spectrum::new(mapping))
+        }
+        Err(why) => fallback(&why),
+    }
+}
+
+/// Whether `EMBER_NO_SPECTRUM`'s value leaves the spectrum alone, for
+/// comparing the jets on the three bands with the same session's spectrum.
+fn spectrum_refused(value: Option<std::ffi::OsString>) -> bool {
+    value.is_some_and(|value| value == "1")
 }
 
 /// The frame `EMBER_FREEZE` holds the scene at, given in seconds, for
@@ -323,10 +386,12 @@ struct Tally {
     sampled: u32,
     /// Lowest and highest low, mid, high and level.
     ranges: [(f32, f32); 4],
-    /// Flares the sim fired.
-    bursts: u64,
-    /// Beats of Ember's own when the span started and now.
-    beats: (Option<u64>, u64),
+    /// Lowest and highest of each jet's energy, with the spectrum.
+    jets: Option<(usize, [(f32, f32); MAX_JETS])>,
+    /// Flares the sim fired, on the low jets and on the high ones.
+    bursts: (u64, u64),
+    /// Beats of Ember's own when the span started and now, low and high.
+    beats: (Option<(u64, u64)>, (u64, u64)),
     /// Whether the last frame went into the GPU texture.
     lent: bool,
 }
@@ -342,8 +407,9 @@ impl Tally {
             particles: 0.0,
             sampled: 0,
             ranges: [(1.0, 0.0); 4],
-            bursts: 0,
-            beats: (None, 0),
+            jets: None,
+            bursts: (0, 0),
+            beats: (None, (0, 0)),
             lent: false,
         }
     }
@@ -357,7 +423,15 @@ impl Tally {
         }
     }
 
-    fn add(&mut self, cost: Cost, drive: &Drive, bursts: u64, beats: u64, lent: bool) {
+    fn add(
+        &mut self,
+        cost: Cost,
+        drive: &Drive,
+        bursts: (u64, u64),
+        beats: (u64, u64),
+        lent: bool,
+        spectrum: Option<&mut Spectrum>,
+    ) {
         self.frames += 1;
         self.beats = (self.beats.0.or(Some(beats)), beats);
         self.lent = lent;
@@ -370,7 +444,17 @@ impl Tally {
         {
             *range = (range.0.min(value), range.1.max(value));
         }
-        self.bursts += bursts;
+        if let Some(jets) = &drive.jets {
+            let (count, ranges) = self
+                .jets
+                .get_or_insert((jets.count, [(1.0, 0.0); MAX_JETS]));
+            *count = jets.count;
+            for (range, &value) in ranges.iter_mut().zip(&jets.energy[..jets.count]) {
+                *range = (range.0.min(value), range.1.max(value));
+            }
+        }
+        self.bursts.0 += bursts.0;
+        self.bursts.1 += bursts.1;
 
         let spent = self.since.elapsed();
         if spent < REPORT {
@@ -380,9 +464,37 @@ impl Tally {
         let ms = |d: Duration| d.as_secs_f64() * 1e3 / f64::from(self.frames);
         let gpu = |sum: f64| sum / f64::from(self.sampled.max(1));
         let range = |(low, high): (f32, f32)| format!("{:.2}-{:.2}", low.min(high), high);
-        let beats = self.beats.1 - self.beats.0.unwrap_or(self.beats.1);
+        let since = self.beats.0.unwrap_or(self.beats.1);
+        let beats = (self.beats.1.0 - since.0, self.beats.1.1 - since.1);
+
+        // The spectrum's reads over the span: fresh writes a second, how old
+        // a write was when read, and each jet's range.
+        let heard = match (spectrum, &self.jets) {
+            (Some(spectrum), Some((count, ranges))) => {
+                let fresh = spectrum.fresh.max(1) as f64;
+                let line = format!(
+                    ", spectrum {:.1} writes a second, {:.1} ms old when read, {} torn, jets {}",
+                    spectrum.fresh as f64 / spent.as_secs_f64(),
+                    spectrum.age / fresh * 1e3,
+                    spectrum.torn,
+                    ranges[..*count]
+                        .iter()
+                        .map(|r| range(*r))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                );
+                spectrum.reset_counts();
+                line
+            }
+            (Some(spectrum), None) => {
+                spectrum.reset_counts();
+                String::new()
+            }
+            _ => String::new(),
+        };
+
         log::info!(
-            "{} frames in {:.1} s ({:.1} a second) {}, sim {:.2} ms, draw {:.2} ms (particles {:.2}), gpu wait {:.2} ms, readback {:.2} ms, low {} mid {} high {} level {}, flares {} ({} on Ember's beat)",
+            "{} frames in {:.1} s ({:.1} a second) {}, sim {:.2} ms, draw {:.2} ms (particles {:.2}), gpu wait {:.2} ms, readback {:.2} ms, low {} mid {} high {} level {}, flares {} ({} on Ember's beat), high flares {} ({} on the kit){heard}",
             self.frames,
             spent.as_secs_f64(),
             f64::from(self.frames) / spent.as_secs_f64(),
@@ -400,8 +512,10 @@ impl Tally {
             range(self.ranges[1]),
             range(self.ranges[2]),
             range(self.ranges[3]),
-            self.bursts,
-            beats
+            self.bursts.0,
+            beats.0,
+            self.bursts.1,
+            beats.1,
         );
         *self = Tally::new();
     }
@@ -436,4 +550,33 @@ impl log::Log for Logger {
     }
 
     fn flush(&self) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use roxr_ember::wire::SpectrumHello;
+
+    #[test]
+    fn with_no_spectrum_lent_the_jets_fall_back_to_the_bands() {
+        // An older rox, or a manifest without the grant: hello has no key.
+        assert!(open_spectrum(&Hello::default(), Mode::Jets).is_none());
+
+        // A key naming no block that maps.
+        let hello = Hello {
+            spectrum: Some(SpectrumHello {
+                fd: Some(-1),
+                ..SpectrumHello::default()
+            }),
+            ..Hello::default()
+        };
+        assert!(open_spectrum(&hello, Mode::Jets).is_none());
+    }
+
+    #[test]
+    fn only_a_1_refuses_the_spectrum() {
+        assert!(spectrum_refused(Some("1".into())));
+        assert!(!spectrum_refused(Some("0".into())));
+        assert!(!spectrum_refused(None));
+    }
 }

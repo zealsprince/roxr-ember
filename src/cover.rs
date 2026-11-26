@@ -45,7 +45,7 @@ pub struct Mapping {
 impl Mapping {
     /// Maps the block from hello's `cover` and checks its header.
     pub fn open(fd: Option<i32>, handle: Option<u64>) -> Result<Mapping, String> {
-        let base = os::map(fd, handle, BLOCK)?;
+        let base = os::map("cover", fd, handle, BLOCK)?;
         let mapping = Mapping { base };
 
         // SAFETY: the view is BLOCK bytes long, past the header.
@@ -190,20 +190,26 @@ impl Covers {
     }
 }
 
-/// The block is the fd hello names on Unix.
+/// The block is the fd hello names on Unix. The spectrum's block is mapped
+/// the same way, so `what` names which one a failure is about.
 #[cfg(unix)]
-mod os {
-    pub fn map(fd: Option<i32>, _handle: Option<u64>, len: usize) -> Result<*const u8, String> {
-        let fd = fd.ok_or("hello's cover has no fd")?;
+pub(crate) mod os {
+    pub fn map(
+        what: &str,
+        fd: Option<i32>,
+        _handle: Option<u64>,
+        len: usize,
+    ) -> Result<*const u8, String> {
+        let fd = fd.ok_or(format!("hello's {what} has no fd"))?;
 
         // SAFETY: fstat writes one stat we own.
         let mut stat: libc::stat = unsafe { std::mem::zeroed() };
         if unsafe { libc::fstat(fd, &mut stat) } != 0 {
-            return Err(format!("cover fstat: {}", std::io::Error::last_os_error()));
+            return Err(format!("{what} fstat: {}", std::io::Error::last_os_error()));
         }
         if (stat.st_size as u64) < len as u64 {
             return Err(format!(
-                "the cover block is {} bytes, the layout needs {len}",
+                "the {what} block is {} bytes, the layout needs {len}",
                 stat.st_size
             ));
         }
@@ -222,7 +228,7 @@ mod os {
             )
         };
         if base == libc::MAP_FAILED {
-            return Err(format!("cover mmap: {}", std::io::Error::last_os_error()));
+            return Err(format!("{what} mmap: {}", std::io::Error::last_os_error()));
         }
 
         Ok(base.cast_const().cast())
@@ -237,20 +243,25 @@ mod os {
 /// The block is a section rox duplicated in with map read alone, its handle
 /// value in hello's `cover.handle`. Written from the guide, never compiled.
 #[cfg(windows)]
-mod os {
+pub(crate) mod os {
     use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::Win32::System::Memory::{
         FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, UnmapViewOfFile,
     };
 
-    pub fn map(_fd: Option<i32>, handle: Option<u64>, len: usize) -> Result<*const u8, String> {
-        let handle = handle.ok_or("hello's cover has no handle")?;
+    pub fn map(
+        what: &str,
+        _fd: Option<i32>,
+        handle: Option<u64>,
+        len: usize,
+    ) -> Result<*const u8, String> {
+        let handle = handle.ok_or(format!("hello's {what} has no handle"))?;
 
         // SAFETY: a read-only view of the section rox lent.
         let view = unsafe { MapViewOfFile(handle as usize as HANDLE, FILE_MAP_READ, 0, 0, len) };
         if view.Value.is_null() {
             return Err(format!(
-                "cover MapViewOfFile: {}",
+                "{what} MapViewOfFile: {}",
                 std::io::Error::last_os_error()
             ));
         }

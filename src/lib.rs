@@ -1,6 +1,6 @@
 //! Ember's scene: the GPU, the simulation and its modes, the draw and its
-//! readback, the camera, the mapping from rox's lines to what drives them,
-//! and the colours the cover and the theme give it. The renderer rox runs
+//! readback, the camera, the mapping from rox's lines and spectrum to what
+//! drives them, and the colours the cover and the theme give it. The renderer rox runs
 //! (`src/main.rs`), the standalone preview and the examples all build on it.
 
 pub mod beat;
@@ -14,6 +14,8 @@ pub mod mode;
 pub mod readback;
 pub mod render;
 pub mod sim;
+pub mod slices;
+pub mod spectrum;
 pub mod theme;
 pub mod wire;
 

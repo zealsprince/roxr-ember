@@ -1,6 +1,16 @@
 //! What the music and the pointer say this step, as the simulation and the
-//! draw read it. The wire reader fills it from rox's lines, and the main loop
-//! hands one to each step.
+//! draw read it. The wire reader fills it from rox's lines and the spectrum,
+//! and the main loop hands one to each step.
+
+use crate::mode::MAX_JETS;
+
+/// Each jet's own loudness from its slice of rox's spectrum, in the order of
+/// the mode's places, 0..1.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Jets {
+    pub count: usize,
+    pub energy: [f32; MAX_JETS],
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Drive {
@@ -11,6 +21,15 @@ pub struct Drive {
     pub level: f32,
     /// The highest onset or trigger since the last step, 0..1.
     pub pulse: f32,
+    /// A hit on the top of the kit this step, 0..1, from Ember's own beat on
+    /// the spectrum. It flares the high jets.
+    pub high_pulse: f32,
+    /// Each jet's energy, when rox lends the spectrum. Without it the jets
+    /// read the three bands.
+    pub jets: Option<Jets>,
+    /// Whether music plays, when rox or the spectrum says. None for an
+    /// older rox, where silence is inferred from the lines stopping.
+    pub playing: Option<bool>,
     /// An aggregate signal's value, or seconds of music played.
     pub phase: f32,
     /// The playing position, in seconds.
@@ -31,14 +50,35 @@ const BAND_REACH: f32 = 0.12;
 
 impl Drive {
     /// The music's energy at `at` along the spectrum, 0 the bottom and 1
-    /// the top, 0..1. Every jet reads its loudness here and nowhere else, so
-    /// a finer spectrum can take the three bands' place in this one spot.
+    /// the top, 0..1. Every jet reads its loudness here and nowhere else.
+    /// With the spectrum, a jet at its own place reads its own slice, and a
+    /// place between two jets reads between them. Without it, three bands.
     pub fn energy(&self, at: f32) -> f32 {
         let at = if at.is_finite() {
             at.clamp(0.0, 1.0)
         } else {
             0.0
         };
+        let unit = |v: f32| {
+            if v.is_finite() {
+                v.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        };
+
+        if let Some(jets) = &self.jets
+            && jets.count > 0
+        {
+            // The mode puts jet i at (i + 0.5) / count.
+            let count = jets.count.min(MAX_JETS);
+            let x = (at * count as f32 - 0.5).clamp(0.0, (count - 1) as f32);
+            let below = x.floor() as usize;
+            let above = (below + 1).min(count - 1);
+            let t = x - below as f32;
+            return unit(jets.energy[below]) * (1.0 - t) + unit(jets.energy[above]) * t;
+        }
+
         let bands = [self.low, self.mid, self.high];
 
         let mut sum = 0.0;
@@ -78,5 +118,25 @@ mod tests {
         // Between two bands a jet takes from both.
         let between = drive.energy(1.0 / 3.0);
         assert!(between > 0.3 && between < 0.7, "{between}");
+    }
+
+    #[test]
+    fn with_the_spectrum_each_jet_hears_its_own() {
+        let mut energy = [0.0; MAX_JETS];
+        energy[..9].copy_from_slice(&[0.1, 0.9, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 1.0]);
+        let drive = Drive {
+            low: 1.0,
+            jets: Some(Jets { count: 9, energy }),
+            ..Drive::default()
+        };
+
+        for (i, want) in energy[..9].iter().enumerate() {
+            let at = (i as f32 + 0.5) / 9.0;
+            assert!((drive.energy(at) - want).abs() < 1e-5, "jet {i}");
+        }
+        // Halfway between the first two, and past either end.
+        assert!((drive.energy(1.0 / 9.0) - 0.5).abs() < 1e-5);
+        assert_eq!(drive.energy(0.0), 0.1);
+        assert_eq!(drive.energy(1.0), 1.0);
     }
 }

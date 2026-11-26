@@ -14,13 +14,14 @@
   },
   "meta": {
     "author": "zealsprince",
-    "description": "Jets of glowing gas out of a dark sphere, a spectrum around it, simulated and drawn on the GPU and coloured from the playing track's cover. Each band drives its own jets and hits make the bass jets flare."
+    "description": "Jets of glowing gas out of a dark sphere, a spectrum around it, simulated and drawn on the GPU and coloured from the playing track's cover. Each jet follows its own part of the music's spectrum, kicks flare the bass jets and the kit's hats and snares flare the high ones."
   },
   "capabilities": {
     "renderer": {
       "label": "Ember",
       "palette": true,
       "cover": true,
+      "spectrum": true,
       "gpu": true,
       "signals": [
         { "kind": "band", "low": 30, "high": 120, "name": "Bass", "response": 30, "threshold": 0 },

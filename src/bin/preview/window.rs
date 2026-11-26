@@ -274,7 +274,7 @@ impl State {
             let ms = |t: Option<f64>| t.map_or("-".into(), |t| format!("{t:.2} ms"));
             let draw = draw.map(|(draw, _)| draw);
             eprintln!(
-                "{:.1} s in: {} frames in {:.1} s, sim {}, draw {}, flares {}",
+                "{:.1} s in: {} frames in {:.1} s, sim {}, draw {}, flares {:?}",
                 clock.position() % track.seconds(),
                 self.frames,
                 self.report.elapsed().as_secs_f32(),

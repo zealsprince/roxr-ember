@@ -16,6 +16,12 @@
 //! it's an event, and easing would blunt it. Ember's own beat (`beat.rs`)
 //! listens to the low band here and adds its pulses to rox's onset.
 //!
+//! With rox's spectrum lent, the main loop hands the mapper the newest
+//! whole write once a step, and each jet reads its own slice of it
+//! (`slices.rs`) with the same treatment a band gets: its place in its own
+//! range, then the easing. Ember's beat then listens to the sub-bass slice
+//! instead of the pool's band, and a second one to the top of the kit.
+//!
 //! The theme's lines, `palette` and `cover`, wait in the inbox for the main
 //! loop, which works out the scene's colours from them.
 
@@ -25,8 +31,11 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Deserializer};
 
-use crate::beat::{Beat, Reading};
-use crate::drive::Drive;
+use crate::beat::{self, Beat, Reading};
+use crate::drive::{Drive, Jets};
+use crate::mode::{MAX_JETS, Mode};
+use crate::slices::{self, Reduce, Slice};
+use crate::spectrum::{LOG_BINS, Snapshot};
 use crate::theme::{self, Palette};
 
 /// A line from rox, as far as Ember reads it. Unknown keys are skipped, so a
@@ -40,6 +49,8 @@ struct Line {
     pool: Option<Vec<PoolEntry>>,
     signals: Option<Vec<f32>>,
     time: Option<f32>,
+    /// On a signals line from a rox that sends it.
+    playing: Option<bool>,
     pointer: Option<Pointer>,
     pause: Option<bool>,
     /// An object in hello, a counter or `null` on its own line. `null`
@@ -48,6 +59,7 @@ struct Line {
     #[serde(default, deserialize_with = "present")]
     cover: Option<serde_json::Value>,
     texture: Option<TextureHello>,
+    spectrum: Option<SpectrumHello>,
     palette: Option<PaletteLine>,
 }
 
@@ -66,6 +78,21 @@ pub struct CoverHello {
     pub width: u32,
     #[serde(default)]
     pub height: u32,
+}
+
+/// hello's `spectrum`: where the spectrum block is.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+pub struct SpectrumHello {
+    /// The fd on Unix, the same as `ROX_SPECTRUM_FD`.
+    pub fd: Option<i32>,
+    /// The section's handle value on Windows.
+    pub handle: Option<u64>,
+    #[serde(default)]
+    pub bytes: u64,
+    #[serde(default)]
+    pub log_bins: u32,
+    #[serde(default)]
+    pub rate: f32,
 }
 
 /// hello's `texture`: the image rox made, as raw Vulkan numbers, for the
@@ -145,7 +172,7 @@ struct Pointer {
 }
 
 /// What `hello` said.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Hello {
     pub width: u32,
     pub height: u32,
@@ -155,6 +182,8 @@ pub struct Hello {
     pub cover: Option<CoverHello>,
     /// The GPU texture, for a session lent one.
     pub texture: Option<TextureHello>,
+    /// Where the spectrum is, for a renderer granted it.
+    pub spectrum: Option<SpectrumHello>,
 }
 
 /// The theme's lines since the main loop last looked.
@@ -261,6 +290,32 @@ const FLOOR_FALL: f32 = 0.5;
 /// held note isn't blown up into the scene's whole range.
 const SPAN: f32 = 0.15;
 
+/// How fast a jet eases toward its slice's reading, rising then falling, in
+/// seconds. The spectrum is each FFT as it is, with no Response on it, so
+/// this is the only smoothing a jet gets: about what the pool's default
+/// Response does to a band. Up, the jets glide and blur fast notes
+/// together; down, they flicker with the FFT's own ripple.
+const JET_EASE: (f32, f32) = (0.035, 0.2);
+
+/// The narrowest range a jet's slice is spread over. A slice is narrower
+/// than a band and its FFT ripples, so it's wider than a band's [`SPAN`]:
+/// down, a quiet jet's noise floor flickers across its whole range; up,
+/// soft parts barely move their jets.
+const JET_SPAN: f32 = 0.2;
+
+/// How far a slice's recent ceiling may sit below the loudest slice's before
+/// its jet loses its adaptation, in the window's units: from the first, -32
+/// dB, it has none, and from the second, -16 dB, all of it. Without this a
+/// slice that only catches a kick's click or a note's faint overtone has
+/// that blip spread over its jet's whole range, and the mids flash on a
+/// kick. Down, faint slices swing harder; up, only the loudest few adapt.
+const PRESENCE: (f32, f32) = (-0.6, -0.3);
+
+/// How old the newest write may be while its playing bit is set before it
+/// counts as nothing playing: rox writes about every 16 ms while it plays,
+/// so this is a rox that stopped writing without saying so.
+const SPECTRUM_STALE: f32 = 0.5;
+
 /// One input's recent range, the low and high it has moved between.
 #[derive(Clone, Copy, Debug, Default)]
 struct Range {
@@ -272,6 +327,18 @@ impl Range {
     /// `value` with [`ADAPT`] of it replaced by its place in the range,
     /// after the range takes it in.
     fn adapt(&mut self, value: f32, dt: f32) -> f32 {
+        self.adapt_over(value, SPAN, dt)
+    }
+
+    /// The same, spread over at least `narrowest`.
+    fn adapt_over(&mut self, value: f32, narrowest: f32, dt: f32) -> f32 {
+        let place = self.place(value, narrowest, dt);
+        value + (place - value) * ADAPT
+    }
+
+    /// Takes `value` in and returns its place in the range, 0..1, spread
+    /// over at least `narrowest`.
+    fn place(&mut self, value: f32, narrowest: f32, dt: f32) -> f32 {
         let toward = |from: f32, to: f32, tau: f32| from + (to - from) * (1.0 - (-dt / tau).exp());
 
         self.ceiling = if value > self.ceiling {
@@ -286,9 +353,8 @@ impl Range {
         };
         self.floor = toward(self.floor, value, tau);
 
-        let span = (self.ceiling - self.floor).max(SPAN);
-        let place = ((value - self.floor) / span).clamp(0.0, 1.0);
-        value + (place - value) * ADAPT
+        let span = (self.ceiling - self.floor).max(narrowest);
+        ((value - self.floor) / span).clamp(0.0, 1.0)
     }
 }
 
@@ -313,7 +379,7 @@ impl Eased {
 
 /// The pool's meaning and the newest values, turned into a [`Drive`] each
 /// time the main loop takes one.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Mapper {
     kinds: Vec<Kind>,
     /// Pool indices feeding low, mid and high.
@@ -344,8 +410,71 @@ pub struct Mapper {
     no_beat: bool,
     /// The pulse the last take got from rox, to tell a new one.
     last_pulse: f32,
-    /// Beats of Ember's own that reached the drive, for the log.
+    /// Beats of Ember's own that reached the drive, for the log: on the
+    /// low band or the sub slice, and on the kit's top.
     beats: u64,
+    high_beats: u64,
+
+    /// What the newest signals line said of playback, from a rox that says.
+    line_playing: Option<bool>,
+    /// The newest whole write of the spectrum and its age in seconds, once
+    /// one has been handed over.
+    spectrum: Option<(Snapshot, Option<f32>)>,
+    /// How each jet's slice becomes one value.
+    reduce: Reduce,
+    /// The jets the mode throws, their slices, and each one's range and
+    /// easing.
+    slices: Vec<Slice>,
+    jets: Vec<(Range, Eased)>,
+    /// The beats on the spectrum, with the slices they hear and their
+    /// ranges.
+    sub: Slice,
+    kit: Slice,
+    sub_beat: Beat,
+    kit_beat: Beat,
+    sub_range: Range,
+    kit_range: Range,
+}
+
+impl Default for Mapper {
+    fn default() -> Mapper {
+        let count = Mode::default().jets();
+        Mapper {
+            kinds: Vec::new(),
+            bands: Vec::new(),
+            values: Vec::new(),
+            time: 0.0,
+            pointer: None,
+            pressed: false,
+            pulse: 0.0,
+            played: 0.0,
+            played_from: None,
+            total: 0.0,
+            total_from: None,
+            quiet: 0.0,
+            low: Eased::default(),
+            mid: Eased::default(),
+            high: Eased::default(),
+            level: Eased::default(),
+            ranges: [Range::default(); 4],
+            beat: Beat::default(),
+            no_beat: false,
+            last_pulse: 0.0,
+            beats: 0,
+            high_beats: 0,
+            line_playing: None,
+            spectrum: None,
+            reduce: Reduce::default(),
+            slices: slices::slices(count),
+            jets: vec![(Range::default(), Eased::default()); count],
+            sub: slices::sub(),
+            kit: slices::kit(),
+            sub_beat: Beat::with(beat::Tuning::SUB),
+            kit_beat: Beat::with(beat::Tuning::KIT),
+            sub_range: Range::default(),
+            kit_range: Range::default(),
+        }
+    }
 }
 
 impl Mapper {
@@ -357,9 +486,61 @@ impl Mapper {
         }
     }
 
-    /// How many beats of Ember's own have gone into the drive.
+    /// How many beats of Ember's own have gone into the drive, on the low
+    /// band or the sub slice.
     pub fn beats(&self) -> u64 {
         self.beats
+    }
+
+    /// How many on the kit's top.
+    pub fn high_beats(&self) -> u64 {
+        self.high_beats
+    }
+
+    /// The jets the mode throws, each of which gets a slice of the
+    /// spectrum. At most [`MAX_JETS`].
+    pub fn set_jets(&mut self, count: usize) {
+        let count = count.min(MAX_JETS);
+        if count != self.slices.len() {
+            self.slices = slices::slices(count);
+            self.jets = vec![(Range::default(), Eased::default()); count];
+        }
+    }
+
+    /// How each jet's slice becomes one value: its loudest bin or its mean.
+    pub fn set_reduce(&mut self, reduce: Reduce) {
+        self.reduce = reduce;
+    }
+
+    /// Each jet's slice, low to high.
+    pub fn slices(&self) -> &[Slice] {
+        &self.slices
+    }
+
+    /// The newest whole write of the spectrum, read once a step, and how
+    /// old it is in seconds where that can be told. An unchanged counter
+    /// holds the last values: rox writes on its own clock, and a step that
+    /// comes between two writes has heard nothing new, not silence.
+    pub fn spectrum(&mut self, snapshot: Snapshot, age: Option<f32>) {
+        self.spectrum = Some((snapshot, age));
+    }
+
+    /// What the newest signals line said of playback.
+    pub fn playing(&mut self, playing: bool) {
+        self.line_playing = Some(playing);
+    }
+
+    /// Whether music plays: as the signals line says, or the spectrum's
+    /// playing bit while its writes are fresh, or None for an older rox
+    /// lending neither, which leaves the scene to infer it from the lines
+    /// stopping.
+    fn is_playing(&self) -> Option<bool> {
+        if let Some(playing) = self.line_playing {
+            return Some(playing && self.quiet <= STALE);
+        }
+
+        self.spectrum
+            .map(|(snapshot, age)| snapshot.playing && age.is_none_or(|age| age <= SPECTRUM_STALE))
     }
 
     pub fn pool(&mut self, entries: &[PoolEntry]) {
@@ -444,7 +625,7 @@ impl Mapper {
 
     /// What the newest readings say, before any easing.
     fn readings(&self) -> Drive {
-        let stale = self.quiet > STALE;
+        let stale = self.quiet > STALE || self.line_playing == Some(false);
         let value = |i: Option<usize>| {
             i.and_then(|i| self.values.get(i))
                 .copied()
@@ -464,6 +645,7 @@ impl Mapper {
             time: self.time,
             pointer: self.pointer,
             pressed: self.pressed,
+            ..Drive::default()
         }
     }
 
@@ -472,8 +654,18 @@ impl Mapper {
     pub fn take(&mut self, dt: f32) -> Drive {
         self.quiet += dt;
         let read = self.readings();
+        let playing = self.is_playing();
 
-        let mut adapted = [read.low, read.mid, read.high, read.level];
+        // The level comes from the pool, or the spectrum's loudest bin when
+        // the pool has none: the same measure across the whole row.
+        let has = |kind: Kind| self.kinds.contains(&kind);
+        let row = self.row(playing);
+        let raw_level = match &row {
+            Some(row) if !has(Kind::Level) => row.iter().copied().fold(0.0, f32::max),
+            _ => read.level,
+        };
+
+        let mut adapted = [read.low, read.mid, read.high, raw_level];
         for (value, range) in adapted.iter_mut().zip(&mut self.ranges) {
             let clean = if value.is_finite() {
                 value.clamp(0.0, 1.0)
@@ -488,32 +680,141 @@ impl Mapper {
         let onset = read.pulse >= ONSET_FIRES && read.pulse > self.last_pulse + 0.05;
         self.last_pulse = read.pulse;
 
-        let own = self.beat.step(
-            Reading {
-                low: read.low,
-                level: read.level,
-                place: low,
-                onset,
-            },
-            dt,
-        );
-        let own = if self.no_beat { 0.0 } else { own };
+        let (jets, own, kit) = match &row {
+            Some(row) => self.spectrum_step(row, raw_level, onset, dt),
+            None => {
+                let own = self.beat.step(
+                    Reading {
+                        low: read.low,
+                        level: read.level,
+                        place: low,
+                        onset,
+                    },
+                    dt,
+                );
+                (None, own, 0.0)
+            }
+        };
+        let (own, kit) = if self.no_beat { (0.0, 0.0) } else { (own, kit) };
         if own > 0.0 {
             self.beats += 1;
         }
+        if kit > 0.0 {
+            self.high_beats += 1;
+        }
 
-        let drive = Drive {
+        let mut drive = Drive {
             low: self.low.toward(low, LOW_EASE, dt),
             mid: self.mid.toward(mid, MID_EASE, dt),
             high: self.high.toward(high, HIGH_EASE, dt),
             level: self.level.toward(level, LEVEL_EASE, dt),
             pulse: read.pulse.max(own),
+            high_pulse: kit,
+            jets,
+            playing,
             ..read
         };
+
+        // A pool with no bands leaves the swirl and the curls to the jets:
+        // the low, middle and top thirds of them.
+        if let Some(jets) = &jets
+            && jets.count > 0
+            && !self.kinds.iter().any(|k| matches!(k, Kind::Band(_)))
+        {
+            let third = |part: usize| {
+                let from = (part * jets.count / 3).min(jets.count - 1);
+                let to = ((part + 1) * jets.count / 3).clamp(from + 1, jets.count);
+                jets.energy[from..to].iter().sum::<f32>() / (to - from) as f32
+            };
+            drive.low = third(0);
+            drive.mid = third(1);
+            drive.high = third(2);
+        }
 
         self.pulse = 0.0;
         drive
     }
+
+    /// The log row this step reads, or None with no spectrum. Zeros once
+    /// nothing plays, whatever the last write held.
+    fn row(&self, playing: Option<bool>) -> Option<[f32; LOG_BINS]> {
+        let (snapshot, _) = self.spectrum?;
+        Some(if playing == Some(false) {
+            [0.0; LOG_BINS]
+        } else {
+            snapshot.log
+        })
+    }
+
+    /// Each jet's energy from its slice, and the beats on the sub and the
+    /// kit, from one log row.
+    fn spectrum_step(
+        &mut self,
+        row: &[f32; LOG_BINS],
+        level: f32,
+        onset: bool,
+        dt: f32,
+    ) -> (Option<Jets>, f32, f32) {
+        let mut jets = Jets {
+            count: self.slices.len(),
+            energy: [0.0; MAX_JETS],
+        };
+        let mut raw = [0.0; MAX_JETS];
+        let mut places = [0.0; MAX_JETS];
+        for ((slice, (range, _)), (raw, place)) in self
+            .slices
+            .iter()
+            .zip(&mut self.jets)
+            .zip(raw.iter_mut().zip(&mut places))
+        {
+            *raw = slice.read(row, self.reduce);
+            *place = range.place(*raw, JET_SPAN, dt);
+        }
+
+        // Each jet adapts to its own range as far as its slice is present
+        // in the music: its ceiling against the loudest slice's.
+        let loudest = self
+            .jets
+            .iter()
+            .map(|(range, _)| range.ceiling)
+            .fold(0.0, f32::max);
+        for (i, (range, eased)) in self.jets.iter_mut().enumerate() {
+            let present = smoothstep(PRESENCE, range.ceiling - loudest);
+            let adapted = raw[i] + (places[i] - raw[i]) * ADAPT * present;
+            jets.energy[i] = eased.toward(adapted, JET_EASE, dt);
+        }
+
+        let sub = self.sub.read(row, Reduce::Mean);
+        let sub_place = self.sub_range.adapt_over(sub, JET_SPAN, dt);
+        let own = self.sub_beat.step(
+            Reading {
+                low: sub,
+                level,
+                place: sub_place,
+                onset,
+            },
+            dt,
+        );
+
+        let kit = self.kit.read(row, Reduce::Mean);
+        let kit_place = self.kit_range.adapt_over(kit, JET_SPAN, dt);
+        let hit = self.kit_beat.step(
+            Reading {
+                low: kit,
+                level,
+                place: kit_place,
+                onset: false,
+            },
+            dt,
+        );
+
+        (Some(jets), own, hit)
+    }
+}
+
+fn smoothstep((from, to): (f32, f32), x: f32) -> f32 {
+    let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 #[derive(Default)]
@@ -543,6 +844,7 @@ impl Inbox {
                 handle: line.handle.unwrap_or(0),
                 cover,
                 texture: line.texture,
+                spectrum: line.spectrum,
             });
         } else if let Some(cover) = line.cover {
             // A counter, or null for no cover. Anything else isn't a cover
@@ -561,6 +863,9 @@ impl Inbox {
         }
         if let Some(values) = line.signals {
             self.mapper.signals(values, line.time.unwrap_or(0.0));
+            if let Some(playing) = line.playing {
+                self.mapper.playing(playing);
+            }
         }
         if let Some(pointer) = line.pointer {
             self.mapper.pointer(pointer);
@@ -665,9 +970,21 @@ impl Wire {
         std::mem::take(&mut self.shared.0.lock().unwrap().themes)
     }
 
-    /// How many beats of Ember's own have gone into the drive.
-    pub fn beats(&self) -> u64 {
-        self.shared.0.lock().unwrap().mapper.beats()
+    /// How many beats of Ember's own have gone into the drive, on the low
+    /// end and on the kit's top.
+    pub fn beats(&self) -> (u64, u64) {
+        let inbox = self.shared.0.lock().unwrap();
+        (inbox.mapper.beats(), inbox.mapper.high_beats())
+    }
+
+    /// The jets the mode throws, for the spectrum's slices.
+    pub fn set_jets(&self, count: usize) {
+        self.shared.0.lock().unwrap().mapper.set_jets(count);
+    }
+
+    /// The newest whole write of the spectrum, for the next take.
+    pub fn spectrum(&self, snapshot: Snapshot, age: Option<f32>) {
+        self.shared.0.lock().unwrap().mapper.spectrum(snapshot, age);
     }
 }
 
@@ -1040,6 +1357,177 @@ mod tests {
         // 23 kicks in ten seconds. The first few go to the ranges settling.
         assert!((18..=24).contains(&bursts), "{bursts} bursts");
         assert_eq!(inbox.mapper.beats() as usize, bursts);
+    }
+
+    /// A write of the spectrum with `lit` bins at their values over a
+    /// floor of `floor`.
+    fn write_over(floor: f32, seq: u64, lit: &[(usize, f32)]) -> Snapshot {
+        let mut log = [floor; LOG_BINS];
+        for &(bin, value) in lit {
+            log[bin] = value;
+        }
+        Snapshot {
+            seq,
+            playing: true,
+            log,
+            ..Snapshot::default()
+        }
+    }
+
+    fn write(seq: u64, lit: &[(usize, f32)]) -> Snapshot {
+        write_over(0.2, seq, lit)
+    }
+
+    fn loudest(drive: &Drive) -> usize {
+        let jets = drive.jets.unwrap();
+        (0..jets.count)
+            .max_by(|&a, &b| jets.energy[a].total_cmp(&jets.energy[b]))
+            .unwrap()
+    }
+
+    #[test]
+    fn hello_says_where_the_spectrum_is() {
+        let inbox = mapped(&[
+            r#"{"hello":1,"width":1280,"height":720,"handle":0,"spectrum":{"fd":4,"bytes":4096,"log_bins":128,"linear_bins":512,"rate":62.5}}"#,
+        ]);
+        let spectrum = inbox.hello.unwrap().spectrum.unwrap();
+
+        assert_eq!(spectrum.fd, Some(4));
+        assert_eq!((spectrum.bytes, spectrum.log_bins), (4096, 128));
+        assert_eq!(spectrum.rate, 62.5);
+    }
+
+    #[test]
+    fn with_no_spectrum_the_jets_read_the_bands() {
+        let mut inbox = mapped(&[
+            r#"{"hello":1,"width":1280,"height":720,"handle":0}"#,
+            r#"{"pool":[{"id":1,"name":"band 30-120 Hz"}]}"#,
+            r#"{"signals":[0.8],"time":1.0}"#,
+        ]);
+        assert_eq!(inbox.hello.as_ref().unwrap().spectrum, None);
+
+        let drive = inbox.mapper.take(DT);
+        assert_eq!(drive.jets, None);
+        assert!(drive.low > 0.0);
+        assert!((drive.energy(0.05) - drive.low).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_sweep_walks_up_the_jets() {
+        let mut mapper = Mapper::default();
+        mapper.pool(&[]);
+        let mut seq = 0;
+        let mut feed = |mapper: &mut Mapper, bin: usize| {
+            let mut drive = Drive::default();
+            let lit: Vec<(usize, f32)> = (bin.saturating_sub(2)..=bin + 2)
+                .map(|b| (b, 0.9))
+                .collect();
+            for _ in 0..30 {
+                seq += 2;
+                mapper.spectrum(write_over(0.0, seq, &lit), Some(0.005));
+                drive = mapper.take(DT);
+            }
+            drive
+        };
+
+        // A tone held half a second at each of five pitches, low to high:
+        // the loudest jet climbs with it.
+        let mut last = 0;
+        for (i, hz) in [40.0, 100.0, 440.0, 2000.0, 9000.0].into_iter().enumerate() {
+            let jet = loudest(&feed(&mut mapper, crate::spectrum::bin_of(hz)));
+            if i > 0 {
+                assert!(jet > last, "{hz} Hz lit jet {jet}, below {last}");
+            }
+            last = jet;
+        }
+        assert_eq!(last, mapper.slices().len() - 1);
+    }
+
+    #[test]
+    fn an_unchanged_counter_holds_the_jets() {
+        let mut mapper = Mapper::default();
+        mapper.pool(&[]);
+        for seq in 1..=30 {
+            mapper.spectrum(write(seq * 2, &[(29, 0.9)]), Some(0.005));
+            mapper.take(DT);
+        }
+        let held = mapper.take(DT).jets.unwrap().energy;
+
+        // Ten steps with no new write: rox's clock hasn't ticked, which
+        // isn't silence. The jets stay where they were.
+        for _ in 0..10 {
+            mapper.spectrum(write(60, &[(29, 0.9)]), Some(0.02));
+        }
+        let after = mapper.take(DT).jets.unwrap().energy;
+        for (a, b) in held.iter().zip(&after) {
+            assert!((a - b).abs() < 0.05, "{held:?} then {after:?}");
+        }
+        assert_eq!(mapper.take(DT).playing, Some(true));
+    }
+
+    #[test]
+    fn a_write_gone_stale_counts_as_stopped() {
+        let mut mapper = Mapper::default();
+        mapper.spectrum(write(2, &[(29, 0.9)]), Some(0.01));
+        assert_eq!(mapper.take(DT).playing, Some(true));
+
+        // The playing bit still set, but nothing written for a second.
+        mapper.spectrum(write(2, &[(29, 0.9)]), Some(1.0));
+        let drive = mapper.take(DT);
+        assert_eq!(drive.playing, Some(false));
+    }
+
+    #[test]
+    fn playing_comes_from_the_line_then_the_spectrum() {
+        // An older rox: no key and no spectrum, so nothing to go on.
+        let mut inbox = mapped(&[
+            r#"{"pool":[{"id":1,"name":"level"}]}"#,
+            r#"{"signals":[0.5],"time":1.0}"#,
+        ]);
+        assert_eq!(inbox.mapper.take(DT).playing, None);
+
+        // The line says so, and stopping zeroes the readings at once
+        // instead of a second later.
+        inbox.take(br#"{"signals":[0.5],"time":1.0,"playing":true}"#);
+        assert_eq!(inbox.mapper.take(DT).playing, Some(true));
+        inbox.take(br#"{"signals":[0.5],"time":1.0,"playing":false}"#);
+        assert_eq!(inbox.mapper.take(DT).playing, Some(false));
+        assert_eq!(inbox.mapper.readings().level, 0.0);
+    }
+
+    #[test]
+    fn a_pinned_bass_still_moves_its_jets() {
+        // A loud master: the pool's bass band sits at 1 for good, and the
+        // spectrum's sub swings by 6 dB with each kick at 120 bpm under a
+        // bass note held at the top of the window.
+        let pool = r#"{"pool":[{"id":1,"name":"band 30-120 Hz"},{"id":2,"name":"level"}]}"#;
+        let mut bands = mapped(&[pool]);
+        let mut heard = mapped(&[pool]);
+        let mut seen = [(1.0f32, 0.0f32); 2];
+
+        for frame in 0..60 * 40 {
+            let line = br#"{"signals":[1.0,1.0],"time":1.0,"playing":true}"#;
+            bands.take(line);
+            heard.take(line);
+
+            let kick = (-((frame % 30) as f32 * DT) / 0.12).exp();
+            let mut lit: Vec<(usize, f32)> = (0..20).map(|b| (b, 0.85 + 0.12 * kick)).collect();
+            lit.push((26, 1.0));
+            heard
+                .mapper
+                .spectrum(write(2 * frame + 2, &lit), Some(0.005));
+
+            let jets = [bands.mapper.take(DT), heard.mapper.take(DT)];
+            if frame > 60 * 35 {
+                for (seen, drive) in seen.iter_mut().zip(&jets) {
+                    let sub = drive.energy(0.5 / 9.0);
+                    *seen = (seen.0.min(sub), seen.1.max(sub));
+                }
+            }
+        }
+
+        assert!(seen[0].1 - seen[0].0 < 0.05, "the bands moved: {seen:?}");
+        assert!(seen[1].1 - seen[1].0 > 0.15, "the sub jet held: {seen:?}");
     }
 
     #[test]

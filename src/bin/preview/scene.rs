@@ -2,7 +2,9 @@
 //! analyser's five values go through the wire's own [`Mapper`], as one
 //! `signals` line a step with the five-signal pool the manifest asks for,
 //! so the easing, the beat and the stale-signal rule are the renderer's,
-//! not a copy. A cover goes through the renderer's own theming.
+//! not a copy. The analyser's log row goes in as one write of rox's
+//! spectrum a step, unless the spectrum is left out. A cover goes through
+//! the renderer's own theming.
 
 use roxr_ember::camera::Camera;
 use roxr_ember::drive::Drive;
@@ -11,6 +13,8 @@ use roxr_ember::gpu::Gpu;
 use roxr_ember::mode::Mode;
 use roxr_ember::render::Render;
 use roxr_ember::sim::Sim;
+use roxr_ember::slices::Reduce;
+use roxr_ember::spectrum::Snapshot;
 use roxr_ember::theme::{Colours, Hues, Palette, Theme};
 use roxr_ember::wire::{Mapper, PoolEntry};
 
@@ -47,15 +51,59 @@ pub fn pool() -> Vec<PoolEntry> {
 }
 
 /// How the scene looks and fires: the cover's hues, if any, whether
-/// Ember's own beat adds to rox's onset, where colours come from, a theme
-/// standing in for rox's, and the mode.
+/// Ember's own beat adds to rox's onset, whether it hears the spectrum and
+/// how a jet reads its slice, where colours come from, a theme standing in
+/// for rox's, and the mode.
 #[derive(Clone, Copy, Debug)]
 pub struct Setup {
     pub cover: Option<Hues>,
     pub beat: bool,
+    pub spectrum: bool,
+    pub reduce: Reduce,
     pub colours: Colours,
     pub palette: Option<Palette>,
     pub mode: Mode,
+}
+
+/// A mapper as the renderer would make one for `setup`.
+pub fn mapper(setup: &Setup) -> Mapper {
+    let mut mapper = if setup.beat {
+        Mapper::default()
+    } else {
+        Mapper::without_beat()
+    };
+    mapper.pool(&pool());
+    mapper.set_jets(setup.mode.jets());
+    mapper.set_reduce(setup.reduce);
+    mapper
+}
+
+/// One step of what rox would send: the signals line, with `playing`, and
+/// the spectrum's write when it's lent. `seq` counts the writes.
+pub fn feed(
+    mapper: &mut Mapper,
+    analyser: &Analyser,
+    values: [f32; 5],
+    time: f32,
+    playing: bool,
+    spectrum: bool,
+    seq: &mut u64,
+) {
+    mapper.signals(values.to_vec(), time);
+    mapper.playing(playing);
+
+    if spectrum {
+        *seq += 2;
+        mapper.spectrum(
+            Snapshot {
+                seq: *seq,
+                playing,
+                log: *analyser.row(),
+                ..Snapshot::default()
+            },
+            None,
+        );
+    }
 }
 
 pub struct Scene {
@@ -69,16 +117,14 @@ pub struct Scene {
     theme: Theme,
     /// Seconds since the music last played.
     stopped: f32,
+    spectrum: bool,
+    /// The spectrum's write counter.
+    seq: u64,
 }
 
 impl Scene {
     pub fn new(gpu: &Gpu, track: &Track, width: u32, height: u32, setup: Setup) -> Scene {
-        let mut mapper = if setup.beat {
-            Mapper::default()
-        } else {
-            Mapper::without_beat()
-        };
-        mapper.pool(&pool());
+        let mapper = mapper(&setup);
 
         // The cover is there from the start, as it is when rox starts a
         // renderer for a track already playing.
@@ -101,6 +147,8 @@ impl Scene {
             analyser: Analyser::new(track.rate),
             theme,
             stopped: SETTLE,
+            spectrum: setup.spectrum,
+            seq: 0,
         }
     }
 
@@ -115,6 +163,24 @@ impl Scene {
     pub fn reset(&mut self) {
         self.fields = Fields::new(&self.gpu);
         self.sim = Sim::with_mode(&self.gpu, self.sim.mode());
+    }
+
+    /// The analysis and the mapping at `at` seconds into the track, with no
+    /// simulation: so the ranges and the beats have settled before a
+    /// render starts partway into a track.
+    pub fn listen(&mut self, track: &Track, at: f64) {
+        let frame = track.frame_at(at);
+        let values = self.analyser.step(track, frame, DT);
+        feed(
+            &mut self.mapper,
+            &self.analyser,
+            values,
+            at as f32,
+            frame.is_some(),
+            self.spectrum,
+            &mut self.seq,
+        );
+        self.mapper.take(DT);
     }
 
     /// One step: the analysis at `at` seconds into the track, or the music
@@ -134,10 +200,20 @@ impl Scene {
             self.stopped += DT;
         }
 
+        // rox sends lines for a second after the music stops, each saying
+        // it isn't playing. Its spectrum is zeros from the stop on.
         let values = self.analyser.step(track, frame, DT);
         if self.stopped < SETTLE {
             let time = at.unwrap_or(0.0) % track.seconds().max(1e-3);
-            self.mapper.signals(values.to_vec(), time as f32);
+            feed(
+                &mut self.mapper,
+                &self.analyser,
+                values,
+                time as f32,
+                frame.is_some(),
+                self.spectrum,
+                &mut self.seq,
+            );
         }
 
         let mut drive = self.mapper.take(DT);
@@ -173,12 +249,13 @@ impl Scene {
         )
     }
 
-    pub fn bursts(&self) -> u64 {
-        self.sim.fired()
+    /// Flares on the low jets and on the high ones.
+    pub fn bursts(&self) -> (u64, u64) {
+        (self.sim.fired(), self.sim.high_fired())
     }
 
-    /// How many of the pulses were Ember's own beat.
-    pub fn beats(&self) -> u64 {
-        self.mapper.beats()
+    /// How many of the pulses were Ember's own beat, low and on the kit.
+    pub fn beats(&self) -> (u64, u64) {
+        (self.mapper.beats(), self.mapper.high_beats())
     }
 }
