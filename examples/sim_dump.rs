@@ -25,9 +25,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let all = args.is_empty();
     let gpu = timed_gpu();
-    let out = PathBuf::from(
-        std::env::var("EMBER_DUMP").unwrap_or_else(|_| "target/dump".into()),
-    );
+    let out = PathBuf::from(std::env::var("EMBER_DUMP").unwrap_or_else(|_| "target/dump".into()));
 
     if all || args.iter().any(|a| a == "dump") {
         std::fs::create_dir_all(&out).expect("the dump directory");
