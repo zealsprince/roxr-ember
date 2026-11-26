@@ -4,7 +4,7 @@
 //!
 //! `cargo run --release --example sim_dump -- [dump] [time] [stress SECONDS]`
 //! with no arguments runs dump and time. Images go to the directory in
-//! `EMBER_DUMP`, or `/ramdisk/screenshots/ember/em2`.
+//! `EMBER_DUMP`, or `target/dump`.
 //!
 //! In a smoke slice red is temperature, green density and blue fuel, each
 //! as the square root of its share of full so thin smoke shows. Full is 1
@@ -26,7 +26,7 @@ fn main() {
     let all = args.is_empty();
     let gpu = timed_gpu();
     let out = PathBuf::from(
-        std::env::var("EMBER_DUMP").unwrap_or_else(|_| "/ramdisk/screenshots/ember/em2".into()),
+        std::env::var("EMBER_DUMP").unwrap_or_else(|_| "target/dump".into()),
     );
 
     if all || args.iter().any(|a| a == "dump") {

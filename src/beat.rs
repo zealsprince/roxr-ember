@@ -6,7 +6,7 @@
 //! after rox has smoothed it. It's spectral flux on one band: how far the
 //! band has climbed above its short running average, against how far it
 //! usually climbs. A ringing kick still lifts the band a little above where
-//! it sat a fifth of a second before, and on a dense track that little is
+//! it sat a tenth of a second before, and on a dense track that little is
 //! several times the usual. A held tone climbs once and then not at all, so
 //! its average flux falls and the floor below keeps it from firing on its
 //! own wobble.
