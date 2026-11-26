@@ -50,6 +50,24 @@ struct Params {
     colours: array<vec4<f32>, 12>,
     // rgb the background at the top of the image, then at the bottom.
     back: array<vec4<f32>, 2>,
+    // What the mode draws besides the gas: x how bright the sphere glows
+    // itself, 0 for a dark one; y 1 for lit smoke in place of glowing gas;
+    // z how a particle's root is found, 0 by the sphere's skin, 1 by the
+    // nearest jet, 2 fading in from the nearest jet, 3 not at all; w how
+    // bright the head's core burns, 0 for none.
+    scene: vec4<f32>,
+    // xyz what the scene centres on, the orb or the head, in sides, w its
+    // radius.
+    focus: vec4<f32>,
+    // rgb the colour it burns, times how hard, w how hard alone.
+    glow: vec4<f32>,
+    // For lit smoke: xyz the unit direction towards the key light, w its
+    // strength.
+    key: vec4<f32>,
+    // For lit smoke: x the ambient light's strength, y the ink's
+    // lightness, z how fast the particles cover what's behind them per
+    // unit of their density, w the light's forward scattering.
+    ink: vec4<f32>,
 }
 
 // The smoke at p in the cube around the origin: x density, y heat, and in
@@ -91,6 +109,14 @@ fn fade_at(p: vec3<f32>) -> f32 {
     return 1.0 - smoothstep(params.fade.y, params.fade.z, fade_norm(p));
 }
 
+// How much of the gas's hue its ink keeps. Up, the plumes are saturated
+// dyes; down, they go grey and only their shading reads.
+const INK_CHROMA: f32 = 0.9;
+
+// The key light's colour on lit smoke: a little warm, so the shadowed
+// sides, lit by the cooler ambient, read as cool by contrast.
+const KEY_TINT: vec3<f32> = vec3<f32>(1.0, 0.94, 0.86);
+
 // Oklab to linear sRGB, unclamped.
 fn oklab_rgb(lab: vec3<f32>) -> vec3<f32> {
     let l = lab.x + 0.3963378 * lab.y + 0.2158038 * lab.z;
@@ -124,6 +150,41 @@ fn vents(n: vec3<f32>, sharpness: f32) -> vec4<f32> {
         sum += vec4<f32>(params.colours[i].rgb, 1.0) * facing;
     }
     return sum;
+}
+
+// Where thin ink stops counting, as the smoke lookup's density: under the
+// first it's clear water, past the second it's all there. The grid's
+// gradients are soft at its size, and cutting the thin fringe off gives a
+// plume an edge where the density climbs. Up, plumes shrink to their cores
+// and their edges harden; down, they're wrapped in haze.
+const INK_EDGE: vec2<f32> = vec2<f32>(0.14, 0.3);
+
+// The smoke lookup's density as ink: its thin fringe cut away.
+fn ink_density(density: f32) -> f32 {
+    return density * smoothstep(INK_EDGE.x, INK_EDGE.y, density);
+}
+
+// The colour of ink of colour `ab` (Oklab's a and b) before it's lit, at
+// the mode's lightness.
+fn ink_colour(ab: vec2<f32>) -> vec3<f32> {
+    return max(oklab_rgb(vec3<f32>(params.ink.y, ab * INK_CHROMA)), vec3<f32>(0.0));
+}
+
+// How much more of the key light a point sends towards the eye, looking
+// along `dir`: Henyey-Greenstein, so smoke between the eye and the light
+// glows at its edges. Normalised so light from the side is 1.
+fn forward(dir: vec3<f32>) -> f32 {
+    let g = params.ink.w;
+    let c = dot(params.key.xyz, dir);
+    let side = pow(1.0 + g * g, 1.5);
+    return side / pow(max(1.0 + g * g - 2.0 * g * c, 1e-3), 1.5);
+}
+
+// Ink at a point lit by the light volume's `l`: x the key light let through
+// from its side, y how open the point is to the ambient light round it.
+fn lit_ink(ab: vec2<f32>, l: vec2<f32>, dir: vec3<f32>) -> vec3<f32> {
+    let key = params.key.w * l.x * forward(dir);
+    return ink_colour(ab) * (KEY_TINT * key + vec3<f32>(params.ink.x * l.y));
 }
 
 // Infinity or NaN to zero, by the bits, since a compiler may fold a NaN

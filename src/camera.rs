@@ -38,6 +38,29 @@ const TUMBLE_PERIOD: f32 = 170.0;
 /// How far a front view sways from side to side, in radians.
 const SWAY: f32 = 0.25;
 
+/// How far the eye sits from the orb in an orbit, and how high above its
+/// equator it rides, in radians. Up on the height, the orb's pole and its
+/// ribbons' winding show more; down, the ribbons read as bands across it.
+const ORBIT_DISTANCE: f32 = 0.8;
+const ORBIT_PITCH: f32 = 0.7;
+
+/// How far the eye sits from the point it follows: far enough that the
+/// head and a good length of its trail fit, close enough that the head is
+/// more than a spark.
+const FOLLOW_DISTANCE: f32 = 0.78;
+
+/// How far the eye sits in a drift: back far enough that the whole cloud
+/// of plumes and a margin of ground fit the frame.
+const DRIFT_DISTANCE: f32 = 1.05;
+
+/// How much of the head's offset from the centre the camera's aim takes,
+/// and how long it takes to catch up, to 1/e in seconds. At 1 the head sits
+/// in the middle of the frame and the trail swings round it; lower, the head
+/// roams the frame and the camera only leans after it. A slow catch-up keeps
+/// the picture from shaking with the head's turns.
+const FOLLOW_SHARE: f32 = 0.7;
+const FOLLOW_EASE: f32 = 1.4;
+
 /// A drag across the whole target turns the orbit this far, in radians.
 const DRAG_YAW: f32 = TAU * 0.6;
 const DRAG_PITCH: f32 = FRAC_PI_2;
@@ -71,6 +94,8 @@ pub struct Camera {
     /// What the pointer has added to the yaw (x) and pitch (y).
     offset: Vec2,
     grab: Option<Grab>,
+    /// The point a following camera is told to keep in frame.
+    follow: Vec3,
 }
 
 impl Camera {
@@ -90,9 +115,27 @@ impl Camera {
             turn: 0.0,
             offset: Vec2::ZERO,
             grab: None,
+            follow: Vec3::ZERO,
         };
         camera.place();
         camera
+    }
+
+    /// Moves the way this camera goes from the next update on. The eye
+    /// glides there from where it is: the aim eases to its new point and
+    /// the orbit keeps its clock.
+    pub fn set_view(&mut self, view: View) {
+        self.view = view;
+    }
+
+    pub fn view(&self) -> View {
+        self.view
+    }
+
+    /// The point a following camera keeps in frame, in sides. Other views
+    /// look at the centre whatever this says.
+    pub fn follow(&mut self, point: Vec3) {
+        self.follow = point;
     }
 
     /// Moves the orbit on by `dt` seconds and follows the pointer: while it
@@ -119,6 +162,12 @@ impl Camera {
             }
         }
 
+        let aim = match self.view {
+            View::Follow => self.follow * FOLLOW_SHARE,
+            _ => Vec3::ZERO,
+        };
+        self.target += (aim - self.target) * (1.0 - (-dt / FOLLOW_EASE).exp());
+
         self.place();
     }
 
@@ -137,11 +186,19 @@ impl Camera {
                 let pitch = (PITCH + bob + self.offset.y).clamp(-PITCH_LIMIT, PITCH_LIMIT);
                 (sway + self.offset.x, pitch)
             }
+            View::Orbit | View::Follow | View::Drift => {
+                let bob = 2.0 * BOB * (self.clock * BOB_RATE * 0.5 * TAU).sin();
+                let pitch = (ORBIT_PITCH + bob + self.offset.y).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+                (self.turn + self.offset.x, pitch)
+            }
         };
 
         let distance = match self.view {
             View::Tumble => DISTANCE,
             View::Front => FRONT_DISTANCE,
+            View::Orbit => ORBIT_DISTANCE,
+            View::Follow => FOLLOW_DISTANCE,
+            View::Drift => DRIFT_DISTANCE,
         };
         let turn = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(-pitch);
         self.eye = self.target + turn * Vec3::new(0.0, 0.0, distance);

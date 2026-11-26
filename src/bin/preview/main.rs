@@ -34,10 +34,11 @@ use scene::{DT, Scene, Setup};
 const USAGE: &str = "usage: roxr-ember-preview [FILE] [--mute] [--no-audio-device] [LOOK]
        roxr-ember-preview [FILE] --frames N --out DIR [--size WxH] [--start SECONDS] [--every K] [LOOK]
        roxr-ember-preview FILE --bursts
-       roxr-ember-preview FILE --bursts [--start SECONDS] [--frames N] [--mode jets|row]
+       roxr-ember-preview FILE --bursts [--start SECONDS] [--frames N] [--mode MODE]
        roxr-ember-preview FILE --row SECONDS
-LOOK:  [--cover IMAGE | --no-cover] [--palette #ACCENT,#HIGHLIGHT] [--colours cover|palette|own]
-       [--mode jets|row] [--no-beat] [--no-spectrum] [--reduce peak|mean]";
+LOOK:  [--cover IMAGE | --no-cover] [--palette #ACCENT,#HIGHLIGHT[,#BACKGROUND]] [--colours cover|palette|own]
+       [--mode MODE] [--no-beat] [--no-spectrum] [--reduce peak|mean]
+MODE:  jets|row|ribbons|head|ink";
 
 /// What the command line asked for.
 struct Options {
@@ -106,8 +107,10 @@ fn options() -> Result<Options, String> {
             "--palette" => options.palette = Some(palette(&value("--palette")?)?),
             "--mode" => {
                 let name = value("--mode")?;
-                options.mode = roxr_ember::mode::Mode::from_name(&name)
-                    .ok_or(format!("--mode is jets or row, not {name}"))?;
+                options.mode = roxr_ember::mode::Mode::from_name(&name).ok_or(format!(
+                    "--mode is one of {}, not {name}",
+                    roxr_ember::mode::Mode::names()
+                ))?;
             }
             "--bursts" => options.bursts = true,
             "--row" => options.row = Some(number(&value("--row")?)?),
@@ -144,21 +147,28 @@ fn options() -> Result<Options, String> {
     Ok(options)
 }
 
-/// A dark theme with this accent and highlight, standing in for the
-/// `palette` line rox sends.
+/// A theme with this accent and highlight, standing in for the `palette`
+/// line rox sends: dark, or on the background a third colour gives, which
+/// is light when its lightness is over half.
 fn palette(text: &str) -> Result<roxr_ember::theme::Palette, String> {
     let colours: Vec<_> = text.split(',').map(roxr_ember::theme::hex).collect();
-    let bad = || format!("--palette is two colours, #rrggbb,#rrggbb, not {text}");
+    let bad = || format!("--palette is #accent,#highlight[,#background] as #rrggbb, not {text}");
     let (Some(Some(accent)), Some(Some(highlight))) = (colours.first(), colours.get(1)) else {
         return Err(bad());
     };
+    let background = match colours.get(2) {
+        Some(Some(background)) => *background,
+        Some(None) => return Err(bad()),
+        None => glam::Vec3::splat(0.006),
+    };
+    let dark = roxr_ember::theme::oklab(background).x < 0.5;
 
     Ok(roxr_ember::theme::Palette {
-        background: glam::Vec3::splat(0.006),
-        text: glam::Vec3::splat(0.5),
+        background,
+        text: glam::Vec3::splat(if dark { 0.5 } else { 0.02 }),
         accent: *accent,
         highlight: *highlight,
-        dark: true,
+        dark,
         art_primary: None,
         art_secondary: None,
     })
@@ -231,7 +241,9 @@ fn run() -> Result<(), String> {
         Clock::Device(Player::start(track.clone(), options.mute)?)
     };
 
-    eprintln!("drag to orbit, space pauses the audio, R resets the smoke, Escape quits");
+    eprintln!(
+        "drag to orbit, space pauses the audio, R resets the smoke, M or 1 to 5 change the mode, Escape quits"
+    );
     window::run(track, clock, setup)
 }
 

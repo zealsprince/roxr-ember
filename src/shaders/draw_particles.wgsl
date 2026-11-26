@@ -5,6 +5,10 @@
 // colour they average to. Where a sheet of them is seen edge on or folds
 // over itself the count climbs and the pixel lights; face on it stays a
 // faint veil. A particle behind the sphere from the eye is left out.
+//
+// For lit smoke each particle is ink instead of light: its colour is its
+// gas's ink lit by the light volume where it is, which the last frame's
+// shadow pass left there, so the shading lags a frame behind the gas.
 
 struct Particle {
     position: vec3<f32>,
@@ -15,6 +19,8 @@ struct Particle {
 
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read> particles: array<Particle>;
+@group(0) @binding(2) var light: texture_3d<f32>;
+@group(0) @binding(3) var filtered: sampler;
 
 // How far from the sphere a jet's root stays hot, in sides. Up, a longer
 // white stretch out of each vent; down, only the vent itself.
@@ -28,6 +34,10 @@ const ROOT_RAMP: f32 = 0.6;
 // sides. Up, the row's columns rise out of the dark softly; down, they
 // start at a hard line.
 const OPEN_ROOT: f32 = 0.05;
+// How far from a ribbon's or a strand's root it stays hot, in sides, where
+// roots are found by the nearest jet. Up, a longer white stretch out of the
+// orb or the head; down, the jets go to their colour at once.
+const JET_ROOT_REACH: f32 = 0.02;
 
 struct Out {
     @builtin(position) clip: vec4<f32>,
@@ -74,20 +84,30 @@ fn vs(@builtin(vertex_index) vertex: u32) -> Out {
     // weighs more and takes its colour further up the ramp. With no sphere
     // to hide where they start, the row's jets fade in from their roots
     // instead of starting at full light.
+    let roots = u32(params.scene.z);
     var heat = 0.0;
     var start = 1.0;
-    if (params.radius > 0.0) {
+    if (roots == 0u) {
         heat = exp(-(length(q.position) - params.radius) / ROOT_REACH);
-    } else {
+    } else if (roots == 1u || roots == 2u) {
         var near = 1e3;
         for (var i = 0u; i < params.emitter_count; i++) {
             near = min(near, distance(q.position, params.emitters[i].xyz));
         }
-        start = smoothstep(0.0, OPEN_ROOT, near);
+        if (roots == 1u) {
+            heat = exp(-near / JET_ROOT_REACH);
+        } else {
+            start = smoothstep(0.0, OPEN_ROOT, near);
+        }
     }
 
     let w = q.energy * fade_at(q.position) * params.particle.x * (1.0 - 0.6 * tail) * (1.0 + ROOT_GLOW * heat) * start;
-    let hue = ramp(params.particle.w + ROOT_RAMP * heat, unpack2x16float(q.colour));
+    let ab = unpack2x16float(q.colour);
+    var hue = ramp(params.particle.w + ROOT_RAMP * heat, ab);
+    if (params.scene.y > 0.5) {
+        let l = textureSampleLevel(light, filtered, q.position + 0.5, 0.0).xy;
+        hue = lit_ink(ab, l, normalize(q.position - params.eye.xyz));
+    }
     out.colour = vec4<f32>(hue * w, w);
     return out;
 }

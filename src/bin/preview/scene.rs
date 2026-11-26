@@ -129,6 +129,7 @@ impl Scene {
         // The cover is there from the start, as it is when rox starts a
         // renderer for a track already playing.
         let mut theme = Theme::new(setup.colours);
+        theme.set_mode(setup.mode);
         theme.palette(setup.palette);
         theme.cover(setup.cover);
         theme.step(roxr_ember::theme::EASE);
@@ -157,6 +158,21 @@ impl Scene {
         self.render = Render::new(&self.gpu, width, height);
         self.render.set_mode(self.sim.mode());
         self.camera.aspect = width as f32 / height as f32;
+    }
+
+    /// Puts the scene in `mode` while it runs: the gas carries over and
+    /// fades on the new mode's terms, the camera glides to its new view and
+    /// the colours ease over a second.
+    pub fn set_mode(&mut self, mode: Mode) {
+        self.mapper.set_jets(mode.jets());
+        self.sim.set_mode(mode);
+        self.render.set_mode(mode);
+        self.camera.set_view(mode.view());
+        self.theme.set_mode(mode);
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.sim.mode()
     }
 
     /// Clears the smoke and starts the simulation again.
@@ -226,6 +242,10 @@ impl Scene {
         self.camera.update(&drive, DT);
         self.sim.step(&mut self.fields, &drive, DT);
         self.render.set_emitters(self.sim.emitters());
+        self.render.set_focus(self.sim.focus());
+        if let Some(focus) = self.sim.focus() {
+            self.camera.follow(focus.centre);
+        }
         drive
     }
 

@@ -54,7 +54,9 @@ struct Params {
     particles: u32,
     // The fade's norm: 2 a sphere, higher a box with rounded corners.
     fade_power: f32,
-    _pad: u32,
+    // How hard the sphere's cold skin kills gas spreading over it: 1 for
+    // the dark sphere, 0 for the orb the ribbons hug.
+    skin: f32,
 
     // xyz the origin in cells from the centre, w the energy, a flare over 1.
     origins: array<vec4<f32>, 12>,

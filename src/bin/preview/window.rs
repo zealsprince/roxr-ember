@@ -89,6 +89,23 @@ impl ApplicationHandler for App {
                     Key::Named(NamedKey::Escape) => event_loop.exit(),
                     Key::Named(NamedKey::Space) => self.clock.toggle(),
                     Key::Character(c) if c.eq_ignore_ascii_case("r") => state.scene.reset(),
+                    Key::Character(c) if c.eq_ignore_ascii_case("m") => {
+                        let all = roxr_ember::mode::Mode::ALL;
+                        let at = all
+                            .iter()
+                            .position(|&m| m == state.scene.mode())
+                            .unwrap_or(0);
+                        state.set_mode(all[(at + 1) % all.len()]);
+                    }
+                    Key::Character(c) => {
+                        let picked = c
+                            .parse::<usize>()
+                            .ok()
+                            .and_then(|n| roxr_ember::mode::Mode::ALL.get(n.wrapping_sub(1)));
+                        if let Some(&mode) = picked {
+                            state.set_mode(mode);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -209,6 +226,12 @@ impl State {
             report: Instant::now(),
             frames: 0,
         })
+    }
+
+    /// Switches the running scene to `mode`, without a restart.
+    fn set_mode(&mut self, mode: roxr_ember::mode::Mode) {
+        eprintln!("mode {}", mode.name());
+        self.scene.set_mode(mode);
     }
 
     fn resize(&mut self, width: u32, height: u32) {

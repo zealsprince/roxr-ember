@@ -27,6 +27,7 @@ use roxr_ember::mode::Mode;
 use roxr_ember::readback::padded_row;
 use roxr_ember::render::Render;
 use roxr_ember::sim::Sim;
+use roxr_ember::theme::Look;
 use roxr_ember::wire::{Mapper, PoolEntry};
 
 const DT: f32 = 1.0 / 60.0;
@@ -261,8 +262,12 @@ fn main() {
     let mut sim = Sim::with_mode(&gpu, mode);
     let mut render = Render::new(&gpu, width, height);
     render.set_mode(sim.mode());
+    let look = Look::own(mode);
+    sim.set_look(&look);
+    render.set_look(&look);
     let mut camera = Camera::with_view(width as f32 / height as f32, mode.view());
     let mut mapper = Mapper::default();
+    mapper.set_jets(mode.jets());
     let entries: Vec<PoolEntry> = POOL
         .iter()
         .map(|name| PoolEntry {
@@ -298,6 +303,10 @@ fn main() {
         camera.update(&drive, DT);
         sim.step(&mut fields, &drive, DT);
         render.set_emitters(sim.emitters());
+        render.set_focus(sim.focus());
+        if let Some(focus) = sim.focus() {
+            camera.follow(focus.centre);
+        }
         let buffer = render.draw(&fields, &drive, &camera);
 
         let want_still = stills

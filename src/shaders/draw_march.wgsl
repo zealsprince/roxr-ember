@@ -112,7 +112,90 @@ fn surface(n: vec3<f32>, dir: vec3<f32>, beside: vec3<f32>) -> vec3<f32> {
     let vent = hot.rgb * params.flame.w + wide.rgb * 0.012;
     let lit = tint * threads * params.sphere.x * (0.15 + min(wide.w, 1.5));
     let rim = tint * pow(1.0 - facing, 4.0) * params.sphere.y * min(wide.w + 0.2, 1.0);
+
+    // An orb burns by itself in the colour of where the music sits, like a
+    // shell of plasma: a dim face, a bright rim where it turns away, its
+    // threads as brighter seams, and a hot heart seen through the middle.
+    if (params.scene.x > 0.0) {
+        let glow = params.glow.rgb * params.scene.x;
+        let face = glow * ORB_FACE;
+        let edge = glow * pow(1.0 - facing, 2.0) * ORB_RIM;
+        let seams = glow * threads * ORB_SEAMS;
+        let heart = mix(glow, vec3<f32>(params.glow.w), 0.5) * pow(facing, 10.0) * ORB_HEART;
+        return face + edge + seams + heart + vent * 0.5;
+    }
     return body + vent + lit + rim;
+}
+
+// How bright the orb's face is, against the colour it burns. Up, it's a
+// solid ball of light; down, a dark glass the rim and seams draw.
+const ORB_FACE: f32 = 0.22;
+// How bright its rim is. Up, a hard ring of light round it.
+const ORB_RIM: f32 = 1.8;
+// How much brighter its threads burn than its face. Up, it's veined with
+// plasma; down, it's smooth.
+const ORB_SEAMS: f32 = 1.6;
+// How bright the hot heart seen through its middle is, going half towards
+// white.
+const ORB_HEART: f32 = 1.4;
+
+// The head's core: how bright the ball itself burns and how far its halo
+// spreads as a multiple of its radius. Up on the halo, a soft glow round
+// the head; down, a hard spark.
+const CORE_HOT: f32 = 6.0;
+const CORE_HALO: f32 = 2.5;
+const CORE_HALO_GLOW: f32 = 0.25;
+
+// The head's core along a ray: a ball of light at the focus, white at its
+// heart and its colour outside, with a halo round it. Light, so nothing
+// hides it but the frame.
+fn core(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
+    let to = params.focus.xyz - origin;
+    let along = dot(to, dir);
+    if (along <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+
+    let r = params.focus.w;
+    let miss = length(to - dir * along) / r;
+    let ball = 1.0 - smoothstep(0.4, 1.0, miss);
+    let halo = exp(-miss * miss / (CORE_HALO * CORE_HALO)) * CORE_HALO_GLOW + 0.02 / (1.0 + miss * miss);
+    let hot = mix(params.glow.rgb, vec3<f32>(params.glow.w), 0.7);
+    return (hot * ball * CORE_HOT + params.glow.rgb * halo) * params.scene.w;
+}
+
+// Lit smoke along a ray, front to back: each step's ink lit by the light
+// volume's key light and ambient occlusion, absorbing what's behind it.
+// Returns the light gathered in rgb and what passes through in a.
+fn lit_march(origin: vec3<f32>, dir: vec3<f32>, span: vec2<f32>, jitter: f32) -> vec4<f32> {
+    let step = params.sphere.w;
+    let sigma = params.shape.x;
+    var gathered = vec3<f32>(0.0);
+    var through = 1.0;
+
+    let count = min(u32(ceil((span.y - span.x) / step)), MAX_STEPS);
+    for (var i = 0u; i < count; i++) {
+        let t = span.x + (f32(i) + jitter) * step;
+        if (t >= span.y) {
+            break;
+        }
+        let p = origin + dir * t;
+        let s = smoke_at(smoke, filtered, p);
+        let density = ink_density(s.x);
+        if (density < 1e-4) {
+            continue;
+        }
+
+        let l = textureSampleLevel(light, filtered, p + 0.5, 0.0).xy;
+        let passed = exp(-density * sigma * step);
+        gathered += through * (1.0 - passed) * lit_ink(s.zw, l, dir);
+        through *= passed;
+
+        if (through < 0.004) {
+            break;
+        }
+    }
+    return vec4<f32>(gathered, through);
 }
 
 // The density below which particles fade faster than their count: a lone
@@ -169,7 +252,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 
     var light_sum = vec3<f32>(0.0);
     var through = 1.0;
-    if (span.y > span.x) {
+    let lit = params.scene.y > 0.5;
+    if (lit && span.y > span.x) {
+        let ink = lit_march(origin, dir, span, white(id.xy, params.frame));
+        light_sum = ink.rgb;
+        through = ink.a;
+    } else if (span.y > span.x) {
         let count = min(u32(ceil((span.y - span.x) / step)), MAX_STEPS);
         let jitter = white(id.xy, params.frame);
 
@@ -218,15 +306,27 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let d = tent(vec2<i32>(id.xy));
     let count = d.a;
     let hue = d.rgb / max(count, 1e-5);
-    let lit = count * count / (count + KNEE);
+    let shine = count * count / (count + KNEE);
     // White grows with the count past the knee but levels off, so a few
     // pixels where strands happen to cross can't flare into specks.
     let over = max(count - params.resolve.y, 0.0);
     let white = over / (1.0 + over) * params.resolve.z;
     let haze = textureSampleLevel(veil, filtered, uv, 0.0).rgb;
-    let particles = (hue * lit + vec3<f32>(white)) * params.resolve.x + haze * params.resolve.w;
 
-    let colour = light_sum + through * behind + particles;
+    var colour = vec3<f32>(0.0);
+    if (lit) {
+        // Ink particles cover what's behind them by how densely they lie,
+        // in their own lit colour: they're the fine edges of the plumes the
+        // grid is too coarse to hold.
+        let cover = 1.0 - exp(-count * params.ink.z);
+        colour = mix(light_sum + through * behind, hue, cover);
+    } else {
+        let particles = (hue * shine + vec3<f32>(white)) * params.resolve.x + haze * params.resolve.w;
+        colour = light_sum + through * behind + particles;
+        if (params.scene.w > 0.0) {
+            colour += core(origin, dir);
+        }
+    }
     let safe = clamp(finite(colour), vec3<f32>(0.0), vec3<f32>(params.bloom.w));
     textureStore(hdr, vec2<i32>(id.xy), vec4<f32>(safe, 1.0));
 }

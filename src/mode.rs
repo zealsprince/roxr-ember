@@ -1,13 +1,18 @@
-//! The scenes Ember can draw. A mode is where its jets sit and which way
-//! they point, whether the sphere is there, how much the gas swirls, and how
-//! the camera moves. The simulation and the draw are the same for every
-//! mode: each only reads what its mode says here.
+//! The scenes Ember can draw. A mode here is the scene's layout: where its
+//! jets sit and which way they point, whether there's a sphere, how the
+//! swirl's axis moves and how the camera does. What the gas does in it is
+//! its tuning (`sim.rs`), how it's drawn its style (`render.rs`), and its own
+//! colours its spectrum (`theme.rs`). The passes are the same for every
+//! mode: each reads what its mode says, so a mode can change between two
+//! steps with no pipeline rebuilt.
 //!
 //! Each jet also has a place along the spectrum, 0 the bottom and 1 the
 //! top, which sets the band it answers (through [`crate::drive::Drive::energy`])
-//! and the colour it takes from the look.
+//! and the colour it takes from the look. A mode hears the spectrum in
+//! [`Mode::jets`] slices, and may throw more jets than that: the ribbons
+//! throw two a slice, one on each side of the orb.
 
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 
 use glam::Vec3;
 
@@ -22,6 +27,14 @@ pub enum Mode {
     /// A curved row of jets along the bottom, low to high, each throwing
     /// its band's smoke upward. No sphere.
     Row,
+    /// A glowing orb wound in ribbons: jets run along its surface with a
+    /// strong swirl, so the gas whips round it and peels away.
+    Ribbons,
+    /// One bright head on a slow path through the volume, its strands
+    /// trailing behind it.
+    Head,
+    /// Lit, opaque plumes that billow and fold like ink in water.
+    Ink,
 }
 
 /// Where a jet leaves from and which way it points, in units of the cube's
@@ -33,6 +46,36 @@ pub struct Place {
     pub at: f32,
 }
 
+/// What the places hang on this step: the jets' turn round the scene, the
+/// clock, the sphere, the swirl's axis, and the head's place and heading.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Moment {
+    /// Radians the jets have turned, from the clock and the music's phase.
+    pub turn: f32,
+    /// Seconds on Ember's own clock, wrapped at an hour.
+    pub clock: f32,
+    /// The sphere's radius in sides, 0 for none.
+    pub radius: f32,
+    /// The unit axis the swirl turns round.
+    pub axis: Vec3,
+    /// The head's place in sides and its unit heading, for the head mode.
+    pub head: Vec3,
+    pub heading: Vec3,
+}
+
+impl Default for Moment {
+    fn default() -> Moment {
+        Moment {
+            turn: 0.0,
+            clock: 0.0,
+            radius: 0.0,
+            axis: Vec3::Y,
+            head: Vec3::ZERO,
+            heading: Vec3::X,
+        }
+    }
+}
+
 /// How the camera moves in a mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
@@ -41,15 +84,79 @@ pub enum View {
     /// In front, swaying a little, so the row's left to right reads as low
     /// to high.
     Front,
+    /// A slow orbit round the centre a little above the equator, so an axis
+    /// near the vertical stays near it on screen.
+    Orbit,
+    /// A slow orbit from further out, a little above, so a cloud of plumes
+    /// fits whole with ground round it.
+    Drift,
+    /// Round a point that follows the head, so the head and its trail stay
+    /// in frame.
+    Follow,
 }
 
+/// The orb's radius in the ribbons, in sides: bigger than the jets' dark
+/// sphere, so it reads as the body the ribbons wind round.
+const ORB_RADIUS: f32 = 0.1;
+
+/// How far from the orb's equator the bass ribbons leave and how far the
+/// highest do, in radians of latitude. Up, the ribbons spread towards the
+/// poles; down, they crowd the equator into one band.
+const RIBBON_LATITUDE: (f32, f32) = (0.12, 1.05);
+
+/// How far a quiet ribbon leans off the orb's surface, and how much of that
+/// its band at full takes back, in radians. A loud band hugs the orb and
+/// winds tight; a quiet one peels away. Up on the first, every ribbon
+/// leaves the orb sooner.
+const RIBBON_LEAN: f32 = 0.25;
+const RIBBON_HUG: f32 = 0.2;
+
+/// How far a flare tips a ribbon off the orb, in radians at a full flare,
+/// for the bass ribbons at the equator; the higher a ribbon sits on the
+/// spectrum the less of it it takes, so a hat doesn't spout the polar ones
+/// straight up and down. Up, a kick throws a ring off the equator; down, a
+/// kick only brightens it.
+const RIBBON_THROW: f32 = 1.1;
+
+/// How wide the head's strands open round its trail, at the bottom of the
+/// spectrum and at the top, in radians from straight back. Up, the trail
+/// splays into a fan; down, it's one thick tail.
+const HEAD_CONE: (f32, f32) = (0.22, 0.75);
+
+/// How fast the head's strands spin round its heading, radians a second.
+/// Up, the trail twists into a corkscrew; zero, each strand stays on its
+/// side of the trail.
+const HEAD_SPIN: f32 = 0.9;
+
+/// How far a full flare opens the head's strands, in radians. Up, a kick
+/// bursts the head outward like a firework; down, it only brightens.
+const HEAD_BURST: f32 = 0.7;
+
+/// How far ahead of the head's centre its jets leave, in sides, so their
+/// roots sit on the core's skin instead of all in one point.
+const HEAD_ROOT: f32 = 0.012;
+
+/// Where the ink's plumes enter, in sides from the centre: well out, so
+/// each has room to roll before it meets the others.
+const INK_REACH: f32 = 0.27;
+
+/// How far each plume is aimed past the centre, in radians off straight
+/// in, the upper ring one way round and the lower the other. Up, the two
+/// rings shear past each other and the plumes roll in the gap between;
+/// down, they meet in the middle and squeeze out along the axis as a
+/// column.
+const INK_SKEW: f32 = 1.1;
+
 impl Mode {
-    pub const ALL: [Mode; 2] = [Mode::Jets, Mode::Row];
+    pub const ALL: [Mode; 5] = [Mode::Jets, Mode::Row, Mode::Ribbons, Mode::Head, Mode::Ink];
 
     pub fn name(self) -> &'static str {
         match self {
             Mode::Jets => "jets",
             Mode::Row => "row",
+            Mode::Ribbons => "ribbons",
+            Mode::Head => "head",
+            Mode::Ink => "ink",
         }
     }
 
@@ -57,25 +164,51 @@ impl Mode {
         Mode::ALL.into_iter().find(|m| m.name() == name)
     }
 
+    /// Every mode's name, joined by `|`, for usage lines and log messages.
+    pub fn names() -> String {
+        Mode::ALL.map(Mode::name).join("|")
+    }
+
     /// The mode `EMBER_MODE` names, or the jets. A name Ember doesn't know
     /// is said in the log and the jets drawn.
     pub fn from_env() -> Mode {
         match std::env::var("EMBER_MODE") {
             Ok(name) => Mode::from_name(name.trim()).unwrap_or_else(|| {
-                log::info!("EMBER_MODE={name} isn't a mode, drawing the jets");
+                log::info!(
+                    "EMBER_MODE={name} isn't one of {}, drawing the jets",
+                    Mode::names()
+                );
                 Mode::Jets
             }),
             Err(_) => Mode::Jets,
         }
     }
 
-    /// How many jets the mode throws.
+    /// How many slices of the spectrum the mode's jets hear, each its own.
     pub fn jets(self) -> usize {
         match self {
             // Three to a band: enough that the bands read as sides of the
             // sphere, few enough that each jet has room to curl.
             Mode::Jets => 9,
             Mode::Row => 12,
+            // Six bands of ribbon, so each has room on the orb and the
+            // winding reads band by band.
+            Mode::Ribbons => 6,
+            // Eight strands to the head's trail: enough that the trail's
+            // colour follows where the music sits, few enough that each
+            // strand is a strand.
+            Mode::Head => 8,
+            // Six plumes: more and they crowd into one cloud.
+            Mode::Ink => 6,
+        }
+    }
+
+    /// How many jets the mode throws: one a slice, but two for the ribbons,
+    /// one on each side of the orb.
+    pub fn emitters(self) -> usize {
+        match self {
+            Mode::Ribbons => 2 * self.jets(),
+            _ => self.jets(),
         }
     }
 
@@ -83,16 +216,18 @@ impl Mode {
     pub fn sphere(self, radius: f32) -> f32 {
         match self {
             Mode::Jets => radius,
-            Mode::Row => 0.0,
+            Mode::Ribbons => ORB_RADIUS,
+            Mode::Row | Mode::Head | Mode::Ink => 0.0,
         }
     }
 
     /// The swirl's share in this mode. The row's smoke is meant to stand in
-    /// columns, so it has none.
+    /// columns, so it has none. The others set its strength in their
+    /// tuning.
     pub fn swirl(self) -> f32 {
         match self {
-            Mode::Jets => 1.0,
             Mode::Row => 0.0,
+            _ => 1.0,
         }
     }
 
@@ -101,8 +236,8 @@ impl Mode {
     /// its columns end along the top instead of on a disc's edge.
     pub fn fade_power(self) -> f32 {
         match self {
-            Mode::Jets => 2.0,
             Mode::Row => 8.0,
+            _ => 2.0,
         }
     }
 
@@ -110,24 +245,81 @@ impl Mode {
         match self {
             Mode::Jets => View::Tumble,
             Mode::Row => View::Front,
+            Mode::Ink => View::Drift,
+            Mode::Ribbons => View::Orbit,
+            Mode::Head => View::Follow,
         }
     }
 
-    /// Each jet's place, `turn` radians round and `clock` seconds in, for a
-    /// sphere of `radius` sides.
-    pub fn places(self, turn: f32, clock: f32, radius: f32) -> Vec<Place> {
-        let count = self.jets();
-        (0..count)
-            .map(|i| {
-                let f = i as f32;
-                let at = (f + 0.5) / count as f32;
-                match self {
-                    Mode::Jets => jet_place(f, at, turn, clock, radius),
-                    Mode::Row => row_place(f, at, clock),
-                }
+    /// The axis the swirl turns round, `time` seconds in, for a swirl that
+    /// tumbles at `tumble` radians a second. The jets' wanders over the
+    /// sphere; the orb's stays near the vertical, so its ribbons wind round
+    /// a pole the camera can find.
+    pub fn axis(self, time: f32, tumble: f32) -> Vec3 {
+        let clock = time * tumble;
+        match self {
+            Mode::Ribbons => Vec3::new(0.3 * clock.sin(), 1.0, 0.3 * (clock * 0.73).cos()),
+            _ => Vec3::new(clock.sin() * 0.6, 1.0, (clock * 0.73).cos() * 0.6),
+        }
+        .normalize()
+    }
+
+    /// Each jet's place this step.
+    pub fn places(self, moment: &Moment) -> Vec<Place> {
+        let slices = self.jets();
+        (0..self.emitters())
+            .map(|i| match self {
+                Mode::Jets => jet_place(i as f32, (i as f32 + 0.5) / slices as f32, moment),
+                Mode::Row => row_place(i as f32, (i as f32 + 0.5) / slices as f32, moment),
+                Mode::Ribbons => ribbon_place(i, slices, moment),
+                Mode::Head => head_place(i, slices, moment),
+                Mode::Ink => ink_place(i, slices, moment),
             })
             .collect()
     }
+
+    /// A jet's place bent by how loud it is, 0..1, and its flare: a loud
+    /// ribbon hugs the orb and a flare throws it off, a flare bursts the
+    /// head's strands open. The jets and the row don't bend.
+    pub fn steer(self, place: Place, moment: &Moment, energy: f32, flare: f32) -> Place {
+        match self {
+            Mode::Ribbons => {
+                let normal = place.origin.normalize_or(moment.axis);
+                let along = place.direction - normal * place.direction.dot(normal);
+                let along = along.normalize_or(place.direction);
+                let low = (1.0 - place.at).powi(2);
+                let lean = RIBBON_LEAN - RIBBON_HUG * energy.clamp(0.0, 1.0)
+                    + RIBBON_THROW * low * flare.min(1.0);
+                let lean = lean.min(PI / 2.0);
+                Place {
+                    direction: (along * lean.cos() + normal * lean.sin()).normalize(),
+                    ..place
+                }
+            }
+            Mode::Head => {
+                let back = -moment.heading;
+                let out = place.direction - back * place.direction.dot(back);
+                let Some(out) = out.try_normalize() else {
+                    return place;
+                };
+                let cone = place.direction.dot(back).clamp(-1.0, 1.0).acos();
+                let cone = (cone + HEAD_BURST * flare.min(1.0)).min(PI * 0.6);
+                Place {
+                    direction: (back * cone.cos() + out * cone.sin()).normalize(),
+                    ..place
+                }
+            }
+            Mode::Jets | Mode::Row | Mode::Ink => place,
+        }
+    }
+}
+
+/// Two unit vectors across `axis`, turning smoothly as it does while it
+/// stays away from x.
+fn across(axis: Vec3) -> (Vec3, Vec3) {
+    let side = if axis.x.abs() > 0.9 { Vec3::Z } else { Vec3::X };
+    let first = axis.cross(side).normalize();
+    (first, axis.cross(first))
 }
 
 /// Along a spiral from pole to pole in order of the spectrum, the bass at
@@ -136,7 +328,8 @@ impl Mode {
 /// covers the whole sphere: the jets pump gas out, and the air that comes
 /// back in to replace it has to come through the gaps between them, not
 /// down a bare pole as a clear column. Each sways on its own slow clock.
-fn jet_place(f: f32, at: f32, turn: f32, clock: f32, radius: f32) -> Place {
+fn jet_place(f: f32, at: f32, moment: &Moment) -> Place {
+    let (turn, clock) = (moment.turn, moment.clock);
     let around = TAU * 1.35 * at + turn + 0.12 * (clock * 0.19 + f * 1.7).sin();
     let height = 0.86 - 1.72 * at + 0.08 * (clock * 0.23 + f * 2.3).sin();
     let height = height.clamp(-0.97, 0.97);
@@ -144,7 +337,7 @@ fn jet_place(f: f32, at: f32, turn: f32, clock: f32, radius: f32) -> Place {
     let direction = Vec3::new(ring * around.cos(), height, ring * around.sin());
 
     Place {
-        origin: direction * radius,
+        origin: direction * moment.radius,
         direction,
         at,
     }
@@ -153,14 +346,14 @@ fn jet_place(f: f32, at: f32, turn: f32, clock: f32, radius: f32) -> Place {
 /// Along the lower half of a circle, low on the left, well inside the fade
 /// so the roots show whole: each jet points up, leaning a little out from
 /// the middle so the columns fan.
-fn row_place(f: f32, at: f32, clock: f32) -> Place {
-    let angle = std::f32::consts::PI * (1.15 + 0.7 * at);
+fn row_place(f: f32, at: f32, moment: &Moment) -> Place {
+    let angle = PI * (1.15 + 0.7 * at);
     let origin = Vec3::new(
         0.3 * angle.cos(),
         0.24 * angle.sin(),
         0.05 * (f * 1.9).sin(),
     );
-    let lean = 0.25 * origin.x + 0.05 * (clock * 0.4 + f * 1.3).sin();
+    let lean = 0.25 * origin.x + 0.05 * (moment.clock * 0.4 + f * 1.3).sin();
     let direction = Vec3::new(lean, 1.0, 0.0).normalize();
 
     Place {
@@ -170,16 +363,105 @@ fn row_place(f: f32, at: f32, clock: f32) -> Place {
     }
 }
 
+/// Two ribbons a band, one north of the orb's equator and one south and on
+/// the far side, the bass nearest the equator and the highs towards the
+/// poles. Each leaves along the surface the way the swirl turns, leaning a
+/// little off it; [`Mode::steer`] sets the lean from the music.
+fn ribbon_place(i: usize, slices: usize, moment: &Moment) -> Place {
+    let band = i / 2;
+    let side = if i.is_multiple_of(2) { 1.0 } else { -1.0 };
+    let at = (band as f32 + 0.5) / slices as f32;
+    let f = i as f32;
+
+    let share = band as f32 / (slices - 1).max(1) as f32;
+    let latitude = side
+        * (RIBBON_LATITUDE.0
+            + (RIBBON_LATITUDE.1 - RIBBON_LATITUDE.0) * share
+            + 0.06 * (moment.clock * 0.21 + f * 1.3).sin());
+    // The bands step round by the golden angle so no two line up, and the
+    // south side sits opposite the north.
+    let longitude = moment.turn
+        + band as f32 * 2.39996
+        + if side < 0.0 { PI } else { 0.0 }
+        + 0.1 * (moment.clock * 0.17 + f * 2.1).sin();
+
+    let (first, second) = across(moment.axis);
+    let normal = (first * longitude.cos() + second * longitude.sin()) * latitude.cos()
+        + moment.axis * latitude.sin();
+    let along = moment.axis.cross(normal).normalize_or(first);
+
+    Place {
+        origin: normal * moment.radius,
+        direction: (along * RIBBON_LEAN.cos() + normal * RIBBON_LEAN.sin()).normalize(),
+        at,
+    }
+}
+
+/// Every strand leaves the head's skin pointing back along its path, spread
+/// round its trail and turning slowly, the bass close to straight back and
+/// the highs splayed wider, so the trail's core is the low end and its
+/// fringe the top.
+fn head_place(i: usize, slices: usize, moment: &Moment) -> Place {
+    let at = (i as f32 + 0.5) / slices as f32;
+    let back = -moment.heading;
+    let (first, second) = across(back);
+
+    let around = TAU * i as f32 / slices as f32 + moment.clock * HEAD_SPIN;
+    let cone = HEAD_CONE.0 + (HEAD_CONE.1 - HEAD_CONE.0) * at;
+    let out = first * around.cos() + second * around.sin();
+    let direction = (back * cone.cos() + out * cone.sin()).normalize();
+
+    Place {
+        origin: moment.head + direction * HEAD_ROOT,
+        direction,
+        at,
+    }
+}
+
+/// Round a ring well out from the centre, alternately above and below it,
+/// each aimed in past the centre, the upper ones one way round and the
+/// lower ones the other, so the plumes shear past one another and roll.
+/// The ring turns slowly with the music's phase.
+fn ink_place(i: usize, slices: usize, moment: &Moment) -> Place {
+    let at = (i as f32 + 0.5) / slices as f32;
+    let f = i as f32;
+
+    let around = TAU * f / slices as f32 + 0.5 * moment.turn;
+    let side = if i.is_multiple_of(2) { 1.0 } else { -1.0 };
+    let height = 0.35 * side + 0.1 * (moment.clock * 0.13 + f).sin();
+    let normal = Vec3::new(around.cos(), height, around.sin()).normalize();
+    let tangent = Vec3::Y.cross(normal).normalize_or(Vec3::X) * side;
+    let direction = (-normal * INK_SKEW.cos() + tangent * INK_SKEW.sin()).normalize();
+
+    Place {
+        origin: normal * INK_REACH,
+        direction,
+        at,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn moment(mode: Mode) -> Moment {
+        Moment {
+            turn: 1.3,
+            clock: 40.0,
+            radius: mode.sphere(0.08),
+            axis: mode.axis(40.0, 0.07),
+            head: Vec3::new(0.1, -0.2, 0.05),
+            heading: Vec3::new(0.3, 0.4, -0.2).normalize(),
+        }
+    }
+
     #[test]
     fn every_jet_starts_inside_the_fade() {
         for mode in Mode::ALL {
-            let places = mode.places(1.3, 40.0, 0.12);
-            assert_eq!(places.len(), mode.jets());
+            let places = mode.places(&moment(mode));
+            assert_eq!(places.len(), mode.emitters());
             assert!(places.len() <= MAX_JETS);
+            assert!(mode.jets() <= mode.emitters());
             for place in places {
                 // The draw's fade starts at 0.37: a root past it would show cut.
                 assert!(place.origin.length() < 0.37, "{mode:?} {place:?}");
@@ -190,10 +472,63 @@ mod tests {
     }
 
     #[test]
+    fn every_slice_has_a_jet_at_its_own_place() {
+        // Drive::energy reads slice k at (k + 0.5) / slices, so a jet off
+        // those places would hear a blend of two slices.
+        for mode in Mode::ALL {
+            let slices = mode.jets();
+            let places = mode.places(&moment(mode));
+            for k in 0..slices {
+                let at = (k as f32 + 0.5) / slices as f32;
+                assert!(
+                    places.iter().any(|p| (p.at - at).abs() < 1e-5),
+                    "{mode:?} slice {k}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ribbons_leave_along_the_orb_and_steer_with_the_music() {
+        let mode = Mode::Ribbons;
+        let moment = moment(mode);
+        for place in mode.places(&moment) {
+            let normal = place.origin.normalize();
+            assert!((place.origin.length() - ORB_RADIUS).abs() < 1e-5);
+
+            // Along the surface the way the swirl turns, leaning off it.
+            let swirl = moment.axis.cross(normal);
+            assert!(place.direction.dot(swirl) > 0.0, "{place:?}");
+            let quiet = mode.steer(place, &moment, 0.0, 0.0).direction.dot(normal);
+            let loud = mode.steer(place, &moment, 1.0, 0.0).direction.dot(normal);
+            let thrown = mode.steer(place, &moment, 1.0, 1.0).direction.dot(normal);
+            assert!(loud < quiet, "a loud ribbon should hug the orb");
+            if place.at < 0.2 {
+                assert!(thrown > 0.75, "a flare should throw it off: {thrown}");
+            } else {
+                assert!(thrown < 0.75, "a flare shouldn't spout it: {thrown}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_heads_strands_trail_behind_it() {
+        let mode = Mode::Head;
+        let moment = moment(mode);
+        for place in mode.places(&moment) {
+            assert!(place.origin.distance(moment.head) < 0.02);
+            assert!(place.direction.dot(moment.heading) < -0.5, "{place:?}");
+            let burst = mode.steer(place, &moment, 0.5, 1.0);
+            assert!(burst.direction.dot(moment.heading) > place.direction.dot(moment.heading));
+        }
+    }
+
+    #[test]
     fn names_go_both_ways() {
         for mode in Mode::ALL {
             assert_eq!(Mode::from_name(mode.name()), Some(mode));
         }
         assert_eq!(Mode::from_name("bars"), None);
+        assert_eq!(Mode::names(), "jets|row|ribbons|head|ink");
     }
 }

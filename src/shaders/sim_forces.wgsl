@@ -80,7 +80,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // dies fast, so the body stays dark between its vents.
     var cold = 0.0;
     if (params.radius > 0.0) {
-        cold = SKIN_DECAY * (1.0 - smoothstep(0.0, SKIN, r - params.radius)) * (1.0 - near_root);
+        cold = params.skin * SKIN_DECAY * (1.0 - smoothstep(0.0, SKIN, r - params.radius)) * (1.0 - near_root);
     }
     heat *= exp(-(params.cooling + fade + cold) * dt);
     density *= exp(-(params.density_decay + fade + cold) * dt);

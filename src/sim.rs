@@ -21,7 +21,8 @@ use glam::{Vec2, Vec3};
 use crate::drive::Drive;
 use crate::fields::{Fields, N, PARTICLES, SPHERE_RADIUS, Volume};
 use crate::gpu::Gpu;
-use crate::mode::{MAX_JETS, Mode};
+use crate::head::Head;
+use crate::mode::{MAX_JETS, Mode, Moment};
 use crate::theme::{Look, oklab};
 
 /// The curl noise texture's cells a side. It tiles, so this only sets how
@@ -236,6 +237,149 @@ impl Default for Tuning {
     }
 }
 
+/// A mode's take on the tuning. The jets and the row run on it as given;
+/// the others change what their scene needs and keep the limits and the
+/// iterations, which the pipelines are built on.
+pub fn tuning_for(mode: Mode, base: Tuning) -> Tuning {
+    match mode {
+        Mode::Jets | Mode::Row => base,
+
+        // A hard swirl peaking just off the orb's skin, which the ribbons
+        // run with, so they wind round it and only tear once they peel off
+        // into the slower gas further out.
+        Mode::Ribbons => Tuning {
+            // Narrow, and slower than the swirl at the skin, so each ribbon
+            // leaves as a band and the spin winds it before it gets away.
+            jet_width: 0.03,
+            jet_depth: 0.05,
+            jet_speed: 0.08,
+            band_speed: 0.32,
+            flare_speed: 0.9,
+            // Up, the orb's spin is fierce even in a quiet passage; down,
+            // the ribbons only wind when the mids come in.
+            swirl_speed: 0.28,
+            mid_swirl: 0.32,
+            kick_swirl: 0.3,
+            // Just outside the orb: the spin is fastest at its skin and
+            // falls off beyond, which is what peels the ribbons away.
+            swirl_radius: 0.12,
+            swirl_grip: 5.0,
+            swirl_tumble: 0.05,
+            // The ribbons stay smooth for this far off the orb before the
+            // stirring takes them. Up, longer clean bands; down, they fray
+            // on the skin.
+            calm_root: 0.05,
+            turbulence: 3.0,
+            kick_turbulence: 4.0,
+            cooling: 0.7,
+            ..base
+        },
+
+        // One source on the move. Its trail is the gas it leaves behind,
+        // so the stirring is strong and the gas lasts, and every flare
+        // bursts the whole head.
+        Mode::Head => Tuning {
+            jet_width: 0.028,
+            jet_depth: 0.05,
+            jet_speed: 0.14,
+            band_speed: 0.6,
+            flare_speed: 0.6,
+            // A kick lights every strand, the top ones too.
+            flare_reach: 1.5,
+            // A gentle swirl round the tumbling axis, so the trail curls
+            // as it folds rather than lying where it was dropped.
+            swirl_speed: 0.02,
+            mid_swirl: 0.03,
+            kick_swirl: 0.04,
+            swirl_radius: 0.3,
+            // Up, the trail tears into curls sooner behind the head; down,
+            // it lies as a smooth tube.
+            turbulence: 2.5,
+            high_turbulence: 2.0,
+            kick_turbulence: 3.0,
+            confinement: 3.5,
+            // How long the trail glows, a rate a second. Down, it stays lit
+            // further behind the head.
+            cooling: 0.45,
+            density_decay: 0.3,
+            particle_decay: 0.3,
+            ..base
+        },
+
+        // Puffs into still water: the plumes leave slow, the band's hits
+        // throw them, and the smoke lasts so it billows and rolls instead
+        // of dying.
+        Mode::Ink => Tuning {
+            jet_width: 0.05,
+            jet_depth: 0.06,
+            jet_speed: 0.03,
+            band_speed: 0.5,
+            flare_speed: 0.6,
+            // Smoke at the root, which is all this mode shows.
+            jet_smoke: 0.5,
+            // How long the ink lasts, a rate a second. Down, the volume
+            // fills with old plumes; up, each puff is gone before it rolls.
+            density_decay: 0.3,
+            cooling: 1.5,
+            swirl_speed: 0.015,
+            mid_swirl: 0.02,
+            kick_swirl: 0.03,
+            swirl_radius: 0.3,
+            // Water folds smoothly: little stirring, more confinement to
+            // keep the rolls the puffs make.
+            turbulence: 1.2,
+            high_turbulence: 0.8,
+            kick_turbulence: 1.5,
+            confinement: 4.0,
+            high_confinement: 2.0,
+            turbulence_scale: 0.16,
+            velocity_decay: 0.35,
+            particle_decay: 0.18,
+            particle_turbulence: 0.008,
+            ..base
+        },
+    }
+}
+
+/// How long the orb's and the head's colour takes to follow where the music
+/// sits on the spectrum, to 1/e in seconds. Down, it flickers between the
+/// look's colours on every hit; up, it only turns with whole passages.
+const SITS_EASE: f32 = 0.6;
+
+/// How hard the orb burns with nothing playing, before rest lifts it, and
+/// what the level and a flare add. Up on the first, the orb is a lamp even
+/// in a quiet passage; up on the last, a kick flashes it.
+const ORB_IDLE: f32 = 0.3;
+const ORB_LEVEL: f32 = 0.45;
+const ORB_FLARE: f32 = 0.6;
+
+/// The head's core radius in sides, and how much its strength and a flare
+/// swell it, as shares of itself. Up, the head reads as a ball; down, a
+/// point of light.
+const HEAD_CORE: f32 = 0.012;
+const HEAD_SWELL: f32 = 0.8;
+const HEAD_FLARE: f32 = 0.8;
+
+/// How hard the head burns with nothing playing, 0..1. Up, it stays bright
+/// through a break; down, it dims to an ember.
+const HEAD_IDLE: f32 = 0.45;
+
+/// What a mode's scene centres on, as the draw and the camera see it: the
+/// ribbons' orb or the head, where it is, how big, what colour it burns and
+/// how hard.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Focus {
+    /// Its centre, in sides from the cube's.
+    pub centre: Vec3,
+    /// Its radius in sides.
+    pub radius: f32,
+    /// The colour it burns, linear sRGB: the jets' colours weighted by how
+    /// loud each is, so it takes the hue of where the music sits.
+    pub colour: Vec3,
+    /// How hard it burns, 0..1 and over on a flare.
+    pub strength: f32,
+}
+
 /// A jet as the draw and the log see it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Emitter {
@@ -299,7 +443,8 @@ struct Params {
     lifetime: u32,
     particles: u32,
     fade_power: f32,
-    _pad: u32,
+    /// How hard the sphere's cold skin kills gas that spreads over it.
+    skin: f32,
 
     /// xyz the origin in cells from the centre, w the energy.
     origins: [[f32; 4]; MAX_JETS],
@@ -345,6 +490,8 @@ struct Timer {
 
 pub struct Sim {
     gpu: Gpu,
+    /// The tuning the sim was made with, and the mode's take on it.
+    base: Tuning,
     tuning: Tuning,
     mode: Mode,
     pipelines: Pipelines,
@@ -375,6 +522,15 @@ pub struct Sim {
     /// The colours the jets take by their place on the spectrum.
     look: Look,
     emitters: Vec<Emitter>,
+    /// The swirl's axis this step.
+    axis: Vec3,
+    /// The head mode's head. It travels in every mode, so switching to the
+    /// head picks it up mid-path.
+    head: Head,
+    focus: Option<Focus>,
+    /// Where along the spectrum the music sits, 0..1, eased: the jets'
+    /// places weighted by their energy squared.
+    sits: f32,
 }
 
 impl Sim {
@@ -438,8 +594,9 @@ impl Sim {
         });
         let (curl_texture, curl_view) = curl_noise(gpu);
 
-        let mut tuning = tuning;
-        tuning.iterations = tuning.iterations.max(1);
+        let mut base = tuning;
+        base.iterations = base.iterations.max(1);
+        let tuning = tuning_for(mode, base);
 
         // Two timestamps a pass: six stages, the iterations, the
         // projection and the particles.
@@ -451,6 +608,7 @@ impl Sim {
 
         Sim {
             gpu: gpu.clone(),
+            base,
             tuning,
             mode,
             pipelines,
@@ -472,11 +630,29 @@ impl Sim {
             rest: 0.0,
             look: Look::DEFAULT,
             emitters: Vec::new(),
+            axis: Vec3::Y,
+            head: Head::default(),
+            focus: None,
+            sits: 0.5,
         }
     }
 
     pub fn mode(&self) -> Mode {
         self.mode
+    }
+
+    /// Draws `mode`'s scene from the next step on. The gas already in the
+    /// grid stays and fades on the new mode's terms, so a switch is a
+    /// handover, not a cut. The pipelines don't change: every mode's
+    /// tuning keeps the same limits and iterations.
+    pub fn set_mode(&mut self, mode: Mode) {
+        self.mode = mode;
+        self.tuning = tuning_for(mode, self.base);
+    }
+
+    /// What the scene centres on, for the modes that have one.
+    pub fn focus(&self) -> Option<Focus> {
+        self.focus
     }
 
     /// The colours the jets give their gas from the next step on.
@@ -789,11 +965,27 @@ impl Sim {
             + f64::from(drive.phase) * f64::from(tuning.phase_turn))
         .rem_euclid(std::f64::consts::TAU) as f32;
         let clock = (self.time % 3600.0) as f32;
+        self.axis = self.mode.axis(self.time as f32, tuning.swirl_tumble);
+
+        // The head burns with the level and the low end, and a kick swells
+        // it at once.
+        let music = 0.5 * drive.level + 0.5 * drive.energy(0.1);
+        self.head.advance((music + 0.5 * self.flare).min(1.0), dt);
+
+        let moment = Moment {
+            turn,
+            clock,
+            radius: self.radius(),
+            axis: self.axis,
+            head: self.head.position,
+            heading: self.head.heading,
+        };
 
         self.emitters.clear();
+        let (mut placed, mut weights) = (0.0, 0.0);
         for (i, place) in self
             .mode
-            .places(turn, clock, self.radius())
+            .places(&moment)
             .into_iter()
             .take(MAX_JETS)
             .enumerate()
@@ -817,6 +1009,10 @@ impl Sim {
                 place.at,
             );
             let flare = (self.flare * reach).max(self.high_flare * high_reach);
+            let place = self.mode.steer(place, &moment, band, flare);
+            let weight = band * band + 1e-4;
+            placed += place.at * weight;
+            weights += weight;
 
             self.emitters.push(Emitter {
                 origin: place.origin,
@@ -824,6 +1020,38 @@ impl Sim {
                 energy: energy + flare,
                 colour: self.look.jet(place.at),
             });
+        }
+
+        // The orb's and the head's colour is the look's at that place, so
+        // it's always one of the scene's own colours, never a grey mix of
+        // opposite hues.
+        let sits = placed / f32::max(weights, 1e-6);
+        self.sits += (sits - self.sits) * (1.0 - (-dt / SITS_EASE).exp());
+        self.focus = self.focus_now(drive);
+    }
+
+    /// The orb or the head as it stands after this step's emitters.
+    fn focus_now(&self, drive: &Drive) -> Option<Focus> {
+        let flare = self.flare.max(self.high_flare);
+        let colour = self.look.jet(self.sits);
+
+        match self.mode {
+            Mode::Ribbons => Some(Focus {
+                centre: Vec3::ZERO,
+                radius: self.radius(),
+                colour,
+                strength: ORB_IDLE
+                    + (REST_ENERGY - ORB_IDLE) * self.rest
+                    + ORB_LEVEL * drive.level
+                    + ORB_FLARE * flare,
+            }),
+            Mode::Head => Some(Focus {
+                centre: self.head.position,
+                radius: HEAD_CORE * (1.0 + HEAD_SWELL * self.head.strength + HEAD_FLARE * flare),
+                colour,
+                strength: HEAD_IDLE + (1.0 - HEAD_IDLE) * self.head.strength + flare,
+            }),
+            Mode::Jets | Mode::Row | Mode::Ink => None,
         }
     }
 
@@ -847,9 +1075,8 @@ impl Sim {
             colours[i] = [lab.y, lab.z, flare, share(emitter.energy) / total.max(1e-6)];
         }
 
-        // The swirl's axis wanders over the sphere on two slow clocks.
-        let clock = self.time as f32 * t.swirl_tumble;
-        let axis = Vec3::new(clock.sin() * 0.6, 1.0, (clock * 0.73).cos() * 0.6).normalize();
+        // The swirl's axis, which wanders on two slow clocks.
+        let axis = self.axis;
 
         Params {
             n: N,
@@ -902,7 +1129,7 @@ impl Sim {
             lifetime: LIFETIME,
             particles: PARTICLES,
             fade_power: self.mode.fade_power(),
-            _pad: 0,
+            skin: if self.mode == Mode::Jets { 1.0 } else { 0.0 },
 
             origins,
             directions,
@@ -1436,6 +1663,151 @@ mod tests {
             silent > 1.6 * quiet,
             "silence {silent} against quiet {quiet}"
         );
+    }
+
+    #[test]
+    fn every_mode_stays_bounded_and_switches_without_a_restart() {
+        // One sim and one grid through every mode in turn, the gas carried
+        // across each switch, everything at full with flares on and off.
+        let Some(gpu) = gpu() else { return };
+        let mut fields = Fields::new(&gpu);
+        let mut sim = Sim::new(&gpu);
+        let tuning = Tuning::default();
+        let full = Drive {
+            low: 1.0,
+            mid: 1.0,
+            high: 1.0,
+            level: 1.0,
+            ..Default::default()
+        };
+
+        for mode in Mode::ALL {
+            sim.set_mode(mode);
+            assert_eq!(sim.mode(), mode);
+            for i in 0..90u32 {
+                let pulse = if i.is_multiple_of(3) { 1.0 } else { 0.0 };
+                let drive = Drive {
+                    pulse,
+                    high_pulse: pulse,
+                    ..full
+                };
+                sim.step(&mut fields, &drive, 1.0 / 60.0);
+            }
+            assert_eq!(sim.emitters().len(), mode.emitters());
+            assert_eq!(
+                sim.focus().is_some(),
+                matches!(mode, Mode::Ribbons | Mode::Head)
+            );
+
+            let smoke = read_volume(&gpu, fields.smoke.read());
+            let velocity = read_volume(&gpu, fields.velocity.read());
+            let max_speed = tuning.max_speed * N as f32 * 1.01;
+            for (s, v) in smoke.iter().zip(&velocity) {
+                assert!(s.iter().chain(v).all(|x| x.is_finite()), "{mode:?}");
+                assert!(
+                    s[0] <= tuning.max_density * 1.01,
+                    "{mode:?} density {}",
+                    s[0]
+                );
+                assert!(
+                    Vec3::new(v[0], v[1], v[2]).length() <= max_speed,
+                    "{mode:?}"
+                );
+            }
+
+            let radius = sim.radius();
+            let particles = read_particles(&gpu, &fields);
+            let lit = particles.iter().filter(|p| p.energy > 0.0).count();
+            assert!(lit > PARTICLES as usize / 8, "{mode:?}: only {lit} lit");
+            for p in particles.iter().filter(|p| p.energy > 0.0) {
+                assert!(p.position.is_finite() && p.velocity.is_finite(), "{mode:?}");
+                assert!(p.position.abs().max_element() <= 0.5, "{mode:?} {p:?}");
+                // A particle born before a switch may sit inside a sphere
+                // the new mode added, and is pushed out on its next step.
+                if mode != Mode::Ribbons {
+                    assert!(p.position.length() >= radius * 0.99, "{mode:?} {p:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_rises_round_the_orb_or_in_the_ink() {
+        // The smoke's centre of mass stays on the orb's equator and in the
+        // ink's middle, give or take the jets' own lopsidedness.
+        let Some(gpu) = gpu() else { return };
+        for mode in [Mode::Ribbons, Mode::Ink] {
+            let mut fields = Fields::new(&gpu);
+            let mut sim = Sim::with_mode(&gpu, mode);
+            let loud = Drive {
+                low: 0.8,
+                mid: 0.8,
+                high: 0.8,
+                level: 0.8,
+                ..Default::default()
+            };
+            for i in 0..300u32 {
+                let pulse = if i % 30 == 0 { 1.0 } else { 0.0 };
+                let drive = Drive {
+                    pulse,
+                    high_pulse: pulse,
+                    ..loud
+                };
+                sim.step(&mut fields, &drive, 1.0 / 60.0);
+            }
+
+            let smoke = read_volume(&gpu, fields.smoke.read());
+            let (mut mass, mut moment) = (0.0f64, Vec3::ZERO);
+            for (i, s) in smoke.iter().enumerate() {
+                mass += f64::from(s[0]);
+                moment += centre(i) * s[0];
+            }
+            let centroid = moment / mass as f32 / N as f32;
+            let along = centroid.dot(sim.axis);
+            eprintln!("{mode:?}: smoke's centre {centroid}, {along:.3} along the axis");
+            assert!(
+                along.abs() < 0.06,
+                "{mode:?}: the smoke drifted to {centroid}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_head_travels_and_burns_with_the_music() {
+        let Some(gpu) = gpu() else { return };
+        let mut fields = Fields::new(&gpu);
+        let mut sim = Sim::with_mode(&gpu, Mode::Head);
+        let dt = 1.0 / 60.0;
+
+        for _ in 0..120 {
+            sim.step(&mut fields, &Drive::default(), dt);
+        }
+        let quiet = sim.focus().unwrap();
+
+        let loud = Drive {
+            low: 1.0,
+            level: 1.0,
+            ..Drive::default()
+        };
+        for _ in 0..120 {
+            sim.step(&mut fields, &loud, dt);
+        }
+        let burning = sim.focus().unwrap();
+
+        assert!(
+            burning.centre.distance(quiet.centre) > 0.05,
+            "{quiet:?} {burning:?}"
+        );
+        assert!(
+            burning.strength > quiet.strength + 0.3,
+            "{quiet:?} {burning:?}"
+        );
+        assert!(burning.radius > quiet.radius, "{quiet:?} {burning:?}");
+
+        // Every strand leaves from the head.
+        for e in sim.emitters() {
+            assert!(e.origin.distance(burning.centre) < 0.02, "{e:?}");
+        }
     }
 
     #[test]

@@ -367,8 +367,9 @@ fn time(gpu: &Gpu) {
 /// Every extreme held for `seconds` of simulated time each, the step
 /// jittering between 120 and 30 a second, with the bounds checked every
 /// ten simulated seconds. A flare every other step holds the expansion,
-/// the swirl's kick and the stirring at their most; the row mode runs with
-/// no sphere.
+/// the swirl's kick and the stirring at their most. Every mode runs, and a
+/// last run switches between them every five seconds, as a mode changed
+/// while Ember runs would.
 fn stress(gpu: &Gpu, seconds: f32) {
     let full = Drive {
         low: 1.0,
@@ -422,6 +423,47 @@ fn stress(gpu: &Gpu, seconds: f32) {
                 ..full
             }),
         ),
+        (
+            "ribbons, full, pulse 1 every other step",
+            Mode::Ribbons,
+            Box::new(move |i, _| Drive {
+                pulse: if i.is_multiple_of(2) { 1.0 } else { 0.0 },
+                high_pulse: if i.is_multiple_of(3) { 1.0 } else { 0.0 },
+                ..full
+            }),
+        ),
+        (
+            "head, full, pulse 1 every other step",
+            Mode::Head,
+            Box::new(move |i, _| Drive {
+                pulse: if i.is_multiple_of(2) { 1.0 } else { 0.0 },
+                high_pulse: if i.is_multiple_of(3) { 1.0 } else { 0.0 },
+                ..full
+            }),
+        ),
+        (
+            "ink, full, pulse 1 every other step",
+            Mode::Ink,
+            Box::new(move |i, _| Drive {
+                pulse: if i.is_multiple_of(2) { 1.0 } else { 0.0 },
+                high_pulse: if i.is_multiple_of(3) { 1.0 } else { 0.0 },
+                ..full
+            }),
+        ),
+        (
+            "every mode in turn, switched every 5 s, random",
+            Mode::Jets,
+            Box::new(|i, r| Drive {
+                low: r(),
+                mid: r(),
+                high: r(),
+                level: r(),
+                pulse: r(),
+                high_pulse: r(),
+                phase: i as f32 * 0.02 * r(),
+                ..Default::default()
+            }),
+        ),
     ];
 
     for (name, mode, mut script) in scenarios {
@@ -431,7 +473,14 @@ fn stress(gpu: &Gpu, seconds: f32) {
         let (mut clock, mut next, mut step) = (0.0f32, 10.0f32, 0u32);
         let mut worst_fill = 0.0f64;
 
+        let switching = name.starts_with("every mode");
         while clock < seconds {
+            if switching {
+                let turn = (clock / 5.0) as usize % Mode::ALL.len();
+                if sim.mode() != Mode::ALL[turn] {
+                    sim.set_mode(Mode::ALL[turn]);
+                }
+            }
             let dt = 1.0 / 120.0 + random() * (1.0 / 30.0 - 1.0 / 120.0);
             let drive = script(step, &mut random);
             sim.step(&mut fields, &drive, dt);

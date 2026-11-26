@@ -11,14 +11,15 @@
 //! glows by its heat in the colour its jet gave it.
 
 use bytemuck::{Pod, Zeroable};
+use glam::Vec3;
 
 use crate::camera::Camera;
 use crate::drive::Drive;
 use crate::fields::{Fields, N, PARTICLES, SPHERE_RADIUS};
 use crate::gpu::Gpu;
-use crate::mode::{MAX_JETS, Mode};
+use crate::mode::{MAX_JETS, Mode, Moment};
 use crate::readback::Output;
-use crate::sim::Emitter;
+use crate::sim::{Emitter, Focus};
 use crate::theme::{EXPOSURE, Look};
 
 /// The light volume's cells a side: half the grid's.
@@ -105,6 +106,118 @@ const BLOOM_KNEE: f32 = 0.5;
 const BLOOM: f32 = 0.06;
 const FLASH_BLOOM: f32 = 0.06;
 
+// Lit smoke, the ink's. Each says what an eye sees change.
+
+/// How quickly ink blocks light, per unit of density. Up, the plumes go
+/// solid and their shadows black; down, they're a tinted fog you see the
+/// ground through.
+const INK_EXTINCTION: f32 = 110.0;
+/// The key light's strength and the ambient's. Up on the key, the lit side
+/// of each plume brightens against its shadow; up on the ambient, the
+/// shadows open up and the plume flattens.
+const INK_KEY: f32 = 2.2;
+const INK_AMBIENT: f32 = 0.07;
+/// The ink's lightness before it's lit, in Oklab. Down, the dye is deep
+/// and reads as ink on a pale ground; up, it's pale smoke that needs a dark
+/// one.
+const INK_LIGHTNESS: f32 = 0.5;
+/// How fast the particles cover what's behind them, per unit of their
+/// density. Up, the plumes' edges go crisp and solid; down, the grid's soft
+/// volume shows through and the edges blur.
+const INK_COVER: f32 = 0.6;
+/// How much more light a plume sends on when it's between the eye and the
+/// light, 0..1. Up, plumes against the light get bright rims; zero, the
+/// light scatters evenly.
+const INK_FORWARD: f32 = 0.35;
+/// Where the key light comes from, in the camera's frame: x to the right,
+/// y up, z towards the eye. From the upper left and a little in front, so
+/// each plume's left face is lit and its right side and folds fall into
+/// its own shadow.
+const INK_LIGHT: [f32; 3] = [-0.8, 0.55, 0.3];
+
+/// How a particle's hot root is found: by the sphere's skin, by the
+/// nearest jet, fading in from the nearest jet, or not at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Roots {
+    Sphere = 0,
+    Jets = 1,
+    Open = 2,
+    None = 3,
+}
+
+/// How a mode draws, on top of the shared look above.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Style {
+    /// How bright the sphere burns itself. 0 is the jets' dark sphere.
+    orb: f32,
+    /// Lit smoke in place of glowing gas.
+    lit: bool,
+    roots: Roots,
+    /// How bright the head's core burns. 0 for no core.
+    core: f32,
+    /// Multiples of the particles' weight, the gas's emission, the veil
+    /// and the bloom, and the vignette itself.
+    particles: f32,
+    emission: f32,
+    veil: f32,
+    bloom: f32,
+    vignette: f32,
+}
+
+impl Style {
+    fn of(mode: Mode) -> Style {
+        let shared = Style {
+            orb: 0.0,
+            lit: false,
+            roots: Roots::Sphere,
+            core: 0.0,
+            particles: 1.0,
+            emission: 1.0,
+            veil: 1.0,
+            bloom: 1.0,
+            vignette: 0.35,
+        };
+
+        match mode {
+            Mode::Jets => shared,
+            Mode::Row => Style {
+                roots: Roots::Open,
+                ..shared
+            },
+            // The orb is the lamp: up, it outshines its ribbons; down, it
+            // sinks behind them. Its bloom is up so it haloes.
+            Mode::Ribbons => Style {
+                orb: 0.9,
+                roots: Roots::Jets,
+                particles: 1.1,
+                bloom: 2.5,
+                ..shared
+            },
+            // The head is a point of light dragging its strands: the core
+            // burns, and the trail's particles weigh more since there's one
+            // trail to fill instead of a sphere of jets.
+            Mode::Head => Style {
+                roots: Roots::Jets,
+                core: 1.0,
+                particles: 1.4,
+                emission: 1.2,
+                bloom: 1.4,
+                ..shared
+            },
+            // No glow at all: the ground may be pale, and bloom on a pale
+            // ground is a fog. A lighter vignette, so it stays a ground.
+            Mode::Ink => Style {
+                lit: true,
+                roots: Roots::None,
+                particles: 0.8,
+                bloom: 0.0,
+                vignette: 0.15,
+                ..shared
+            },
+        }
+    }
+}
+
 /// Must match `Params` in `draw_common.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -130,6 +243,11 @@ struct Params {
     emitters: [[f32; 4]; MAX_JETS],
     colours: [[f32; 4]; MAX_JETS],
     back: [[f32; 4]; 2],
+    scene: [f32; 4],
+    focus: [f32; 4],
+    glow: [f32; 4],
+    key: [f32; 4],
+    ink: [f32; 4],
 }
 
 /// A 2D image a pass writes and later passes sample.
@@ -202,8 +320,12 @@ fn bloom_sizes(width: u32, height: u32) -> Vec<(u32, u32)> {
 /// The jets the draw shows until it's told others: the jets mode's, at
 /// rest, in the own spectrum.
 fn default_emitters() -> Vec<Emitter> {
+    let moment = Moment {
+        radius: SPHERE_RADIUS,
+        ..Moment::default()
+    };
     Mode::Jets
-        .places(0.0, 0.0, SPHERE_RADIUS)
+        .places(&moment)
         .into_iter()
         .map(|place| Emitter {
             origin: place.origin,
@@ -221,6 +343,9 @@ pub struct Render {
     filtered: wgpu::Sampler,
 
     light_pipeline: wgpu::ComputePipeline,
+    /// The light volume's pass for lit smoke: shadows towards the key light
+    /// in place of the jets' coloured light.
+    shadow_pipeline: wgpu::ComputePipeline,
     march_pipeline: wgpu::ComputePipeline,
     prefilter_pipeline: wgpu::ComputePipeline,
     down_pipeline: wgpu::ComputePipeline,
@@ -262,6 +387,8 @@ pub struct Render {
     emitters: Vec<Emitter>,
     radius: f32,
     fade: f32,
+    style: Style,
+    focus: Option<Focus>,
     look: Look,
     /// Whether the draw is held, and the uniform it holds once it has one.
     holding: bool,
@@ -288,6 +415,7 @@ impl Render {
         let veil_source = include_str!("shaders/draw_veil.wgsl");
 
         let light_pipeline = gpu.compute("draw light", &light_source, "main");
+        let shadow_pipeline = gpu.compute("draw shadow", &light_source, "shadow");
         let march_pipeline = gpu.compute("draw march", &march_source, "main");
         let prefilter_pipeline = gpu.compute("draw bloom prefilter", &bloom_source, "prefilter");
         let down_pipeline = gpu.compute("draw bloom down", &bloom_source, "down");
@@ -437,6 +565,7 @@ impl Render {
             params,
             filtered,
             light_pipeline,
+            shadow_pipeline,
             march_pipeline,
             prefilter_pipeline,
             down_pipeline,
@@ -464,6 +593,8 @@ impl Render {
             emitters: default_emitters(),
             radius: SPHERE_RADIUS,
             fade: Mode::Jets.fade_power(),
+            style: Style::of(Mode::Jets),
+            focus: None,
             look: Look::DEFAULT,
             holding: false,
             held: None,
@@ -487,6 +618,13 @@ impl Render {
     pub fn set_mode(&mut self, mode: Mode) {
         self.radius = mode.sphere(SPHERE_RADIUS);
         self.fade = mode.fade_power();
+        self.style = Style::of(mode);
+    }
+
+    /// The orb or the head the scene centres on, for the modes that have
+    /// one. Holds until the next call.
+    pub fn set_focus(&mut self, focus: Option<Focus>) {
+        self.focus = focus;
     }
 
     /// Holds the draw on its last frame, grain and all, so every draw from
@@ -586,8 +724,9 @@ impl Render {
         let smoke = &fields.smoke.read().view;
         let view = wgpu::BindingResource::TextureView;
         let sampler = wgpu::BindingResource::Sampler(&self.filtered);
+        let light_pipeline = self.light();
         let light_group = self.gpu.bind(
-            &self.light_pipeline,
+            light_pipeline,
             &[
                 self.params.as_entire_binding(),
                 view(smoke),
@@ -623,6 +762,14 @@ impl Render {
                         binding: 1,
                         resource: fields.particles.as_entire_binding(),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&self.light),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::Sampler(&self.filtered),
+                    },
                 ],
             });
 
@@ -657,6 +804,15 @@ impl Render {
         if let Some(timer) = &self.timer {
             encoder.resolve_query_set(&timer.set, 0..QUERIES, &timer.resolve, 0);
             encoder.copy_buffer_to_buffer(&timer.resolve, 0, &timer.read, 0, None);
+        }
+    }
+
+    /// The light volume's pass for the mode's style.
+    fn light(&self) -> &wgpu::ComputePipeline {
+        if self.style.lit {
+            &self.shadow_pipeline
+        } else {
+            &self.light_pipeline
         }
     }
 
@@ -736,7 +892,7 @@ impl Render {
         steps.extend([
             Step {
                 label: "light",
-                pipeline: &self.light_pipeline,
+                pipeline: self.light(),
                 group: light_group,
                 groups: [light, light, light],
             },
@@ -814,6 +970,29 @@ impl Render {
         let lines = (height / 1080.0).clamp(0.25, 2.0);
         let pixel = 2.0 * (camera.fov_y * 0.5).tan() * camera.eye.length() / height;
 
+        let style = self.style;
+        let flash_bloom = if style.lit { 0.0 } else { FLASH_BLOOM };
+        let (focus, glow) = match self.focus {
+            Some(f) => (
+                f.centre.extend(f.radius).to_array(),
+                (f.colour * f.strength).extend(f.strength).to_array(),
+            ),
+            None => ([0.0; 4], [0.0; 4]),
+        };
+
+        // The key light turns with the camera, so the plumes are always lit
+        // from the same side of the picture.
+        let forward = (camera.target - camera.eye).normalize_or(Vec3::NEG_Z);
+        let right = forward.cross(camera.up).normalize_or(Vec3::X);
+        let up = right.cross(forward);
+        let key = (right * INK_LIGHT[0] + up * INK_LIGHT[1] - forward * INK_LIGHT[2]).normalize();
+
+        let extinction = if style.lit {
+            INK_EXTINCTION
+        } else {
+            EXTINCTION
+        };
+
         let view_projection = camera.view_projection();
         Params {
             inverse_view_projection: view_projection.inverse().to_cols_array_2d(),
@@ -828,8 +1007,8 @@ impl Render {
             level: self.level,
             sphere: [0.06 + 0.08 * high, 0.08 + 0.2 * flash, 0.02, STEP],
             shape: [
-                EXTINCTION,
-                EMISSION + FLASH_EMISSION * flash,
+                extinction,
+                (EMISSION + FLASH_EMISSION * flash) * style.emission,
                 VENT_LIGHT,
                 ALBEDO,
             ],
@@ -842,16 +1021,31 @@ impl Render {
             bloom: [
                 BLOOM_THRESHOLD,
                 BLOOM_KNEE,
-                (BLOOM + FLASH_BLOOM * flash) / self.down.len() as f32,
+                (BLOOM + flash_bloom * flash) * style.bloom / self.down.len() as f32,
                 256.0,
             ],
-            post: [EXPOSURE, 1.4 / 255.0, 0.35, 1.0],
-            particle: [PARTICLE_WEIGHT * lines, STREAK, 1.5 * pixel, PARTICLE_RAMP],
-            resolve: [DENSITY_GLOW, WHITE_FROM, WHITE_GAIN, VEIL],
+            post: [EXPOSURE, 1.4 / 255.0, style.vignette, 1.0],
+            particle: [
+                PARTICLE_WEIGHT * lines * style.particles,
+                STREAK,
+                1.5 * pixel,
+                PARTICLE_RAMP,
+            ],
+            resolve: [DENSITY_GLOW, WHITE_FROM, WHITE_GAIN, VEIL * style.veil],
             fade: [self.fade, FADE.0, FADE.1, 0.0],
             emitters,
             colours,
             back: self.look.back.map(|c| c.extend(0.0).to_array()),
+            scene: [
+                style.orb,
+                f32::from(u8::from(style.lit)),
+                style.roots as u8 as f32,
+                style.core,
+            ],
+            focus,
+            glow: if style.lit { [0.0; 4] } else { glow },
+            key: key.extend(INK_KEY).to_array(),
+            ink: [INK_AMBIENT, INK_LIGHTNESS, INK_COVER, INK_FORWARD],
         }
     }
 }
@@ -950,7 +1144,7 @@ impl Timer {
 mod tests {
     use super::*;
     use crate::readback::padded_row;
-    use glam::Vec3;
+    use crate::sim::Focus;
 
     #[test]
     fn bloom_copes_with_any_size() {
@@ -1027,6 +1221,62 @@ mod tests {
         };
         buffer.unmap();
         pixels
+    }
+
+    #[test]
+    fn every_mode_draws_a_known_field_lit_and_opaque() {
+        // One draw switched through every mode, each with its own look and
+        // what it centres on, as a mode changed while Ember runs would be.
+        let (gpu, _) = Gpu::new().expect("this test needs a GPU");
+        let fields = Fields::new(&gpu);
+        known_field(&gpu, &fields);
+        let (width, height) = (320, 180);
+        let mut render = Render::new(&gpu, width, height);
+        let mut camera = Camera::new(width as f32 / height as f32);
+
+        for mode in Mode::ALL {
+            render.set_mode(mode);
+            render.set_look(&Look::own(mode));
+            camera.set_view(mode.view());
+            render.set_focus(match mode {
+                Mode::Ribbons | Mode::Head => Some(Focus {
+                    centre: Vec3::new(0.05, 0.0, 0.0),
+                    radius: mode.sphere(SPHERE_RADIUS).max(0.02),
+                    colour: Vec3::new(0.2, 0.4, 1.0),
+                    strength: 1.0,
+                }),
+                _ => None,
+            });
+
+            let mut pixels = Vec::new();
+            for n in 0..10 {
+                let drive = Drive {
+                    level: 0.5,
+                    pulse: if n == 7 { 1.0 } else { 0.0 },
+                    ..Drive::default()
+                };
+                camera.update(&drive, FRAME);
+                let buffer = render.draw(&fields, &drive, &camera);
+                pixels = frame_of(&gpu, buffer, width, height);
+            }
+
+            let px = pixels.as_chunks::<4>().0;
+            assert!(px.iter().all(|p| p[3] == 255), "{mode:?}: alpha isn't 255");
+            let lit = px.iter().filter(|p| p[..3].iter().any(|&c| c > 40)).count();
+            let white = px
+                .iter()
+                .filter(|p| p[..3].iter().all(|&c| c == 255))
+                .count();
+            let total = (width * height) as usize;
+            assert!(
+                lit > total / 50,
+                "{mode:?}: only {lit} of {total} pixels lit"
+            );
+            assert!(
+                white < total / 50,
+                "{mode:?}: {white} of {total} clip to white"
+            );
+        }
     }
 
     #[test]

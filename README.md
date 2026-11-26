@@ -1,6 +1,6 @@
 # roxr-ember
 
-Ember is a renderer for [rox](https://github.com/zealsprince/rox), a desktop music player. A renderer is a separate program that rox runs to draw a render target, a picture on one of rox's Canvas panels, in time with the music. Ember's picture is a dark sphere hanging in the dark, throwing jets of glowing gas out in every direction. The jets make a spectrum around it: the bass jets on one side, the highs on the other, each following its own part of the music's spectrum and as long and bright as that part is loud, breaking into curls and ribbons as they go. A kick makes the bass jets flare, and the kit's hats and snares flare the highs. The colours come from the playing track's cover, from rox's theme, or from Ember's own spectrum.
+Ember is a renderer for [rox](https://github.com/zealsprince/rox), a desktop music player. A renderer is a separate program that rox runs to draw a render target, a picture on one of rox's Canvas panels, in time with the music. Ember's picture is a dark sphere hanging in the dark, throwing jets of glowing gas out in every direction. The jets make a spectrum around it: the bass jets on one side, the highs on the other, each following its own part of the music's spectrum and as long and bright as that part is loud, breaking into curls and ribbons as they go. A kick makes the bass jets flare, and the kit's hats and snares flare the highs. The colours come from the playing track's cover, from rox's theme, or from Ember's own spectrum. It has four other scenes, listed under Modes.
 
 ## Requirements
 
@@ -56,7 +56,7 @@ Ember's manifest asks rox for the music's spectrum: how loud each frequency is, 
 | 8 | 3,762 to 9,196 Hz |
 | 9 | 7,331 to 16,000 Hz |
 
-The row's twelve jets split 150 Hz to 16 kHz ten ways instead. The two lowest jets follow how much of their slice sounds, so a kick still moves them under a bass note held at the top. The ones above follow the loudest note in their slice, so a melody walks up the sphere. Each jet is read against its own range over the last few seconds as well as its level, so on a loud master a kick still swings the bass jets, and a slice that only catches a faint overtone doesn't flash. Ember also finds beats of its own in the spectrum: a kick in the sub-bass flares the bass jets, and a hit on the kit's top, 4 to 16 kHz, flares the highest jets. Neither fires on quiet music.
+The row's twelve jets split 150 Hz to 16 kHz ten ways instead, the ribbons' and the ink's six four ways, and the head's eight strands six ways. The two lowest jets follow how much of their slice sounds, so a kick still moves them under a bass note held at the top. The ones above follow the loudest note in their slice, so a melody walks up the sphere. Each jet is read against its own range over the last few seconds as well as its level, so on a loud master a kick still swings the bass jets, and a slice that only catches a faint overtone doesn't flash. Ember also finds beats of its own in the spectrum: a kick in the sub-bass flares the bass jets, and a hit on the kit's top, 4 to 16 kHz, flares the highest jets. Neither fires on quiet music.
 
 Without the spectrum, from a rox that doesn't lend it or with `EMBER_NO_SPECTRUM=1`, the jets follow three bands of rox's signal pool instead, and the log says so in one line.
 
@@ -82,7 +82,16 @@ Each jet takes a colour from its place along the spectrum, and its gas keeps tha
 |---|---|
 | `cover` (the default) | The playing track's cover, then rox's theme, then Ember's own |
 | `palette` | rox's theme alone, then Ember's own |
-| `own` | Ember's own: red and orange for the bass through yellow, green and blue to violet for the highs |
+| `own` | Ember's own, which each mode has its own of |
+
+Ember's own colours, from the bass to the highs:
+
+| Mode | Own colours |
+|---|---|
+| `jets`, `row` | Red and orange through yellow, green and blue to violet |
+| `ribbons` | Fire to ice the long way round: orange and red through magenta and violet to blue and azure |
+| `head` | Fire trailing verdigris: orange and gold through green and teal to cyan |
+| `ink` | Dyes: vermilion and crimson, violet and ultramarine, teal and viridian |
 
 From a cover, Ember takes its dominant colours, orders them round the colour wheel and lays them along the spectrum, so the jets wear the cover's palette. A grey or near-black cover has too little colour to take and leaves the jets in Ember's own. A cover of one colour fans out a little either side of it, so the jets still differ. A new cover eases in over a second.
 
@@ -94,6 +103,15 @@ The `EMBER_MODE` setting picks the scene:
 |---|---|
 | `jets` (the default) | Jets out of a dark sphere in every direction, seen from a slow tumble |
 | `row` | A curved row of jets along the bottom, bass on the left to highs on the right, each throwing its band's gas upward, seen from the front |
+| `ribbons` | A glowing orb wound in ribbons, seen from above its equator |
+| `head` | One bright head wandering the volume with a trail behind it, followed by the camera |
+| `ink` | Lit plumes of ink billowing and folding, on the theme's own background |
+
+In `ribbons` six bands of the spectrum each throw two ribbons along the orb's surface, one on each side, the bass at the equator and the highs towards the poles. A hard swirl round the orb winds them, a loud band hugs the orb and a quiet one peels away, and a kick throws a ring off the equator. The orb burns in the colour of where the music sits.
+
+In `head` the head's eight strands each hear a slice of the spectrum, the bass straight back and the highs splayed wider, so the trail's colour follows the music. The level and the bass swell the head and speed it up, eased over seconds, and a kick bursts it open. It never retraces its path.
+
+In `ink` six plumes come in from a ring, the upper ones one way round and the lower ones the other, so they shear past one another and roll. A band's hits throw its plume. The ink is lit from the upper left and shadowed by the ink in front of it, and lies on the theme's background, pale or dark, whichever colours it takes. Without a theme it's on a dark slate.
 
 ## Previewing it without rox
 
@@ -103,7 +121,7 @@ The preview runs Ember in a window of its own, driven by an audio file it plays 
 cargo run --release --features preview --bin roxr-ember-preview -- [FILE]
 ```
 
-It reads MP3, FLAC, WAV, Ogg Vorbis and AAC in MP4, and themes itself from the file's embedded cover. It works out the signals and the spectrum the way rox's renderer guide says rox does: the same FFT, window, bins and decibel range. Drag to turn the camera, Space pauses the audio, R resets the gas and Escape quits.
+It reads MP3, FLAC, WAV, Ogg Vorbis and AAC in MP4, and themes itself from the file's embedded cover. It works out the signals and the spectrum the way rox's renderer guide says rox does: the same FFT, window, bins and decibel range. Drag to turn the camera, Space pauses the audio, R resets the gas, M steps to the next mode, 1 to 5 pick one, and Escape quits. A change of mode keeps the gas, which fades out on the new mode's terms.
 
 | Option | Does |
 |---|---|
@@ -111,9 +129,9 @@ It reads MP3, FLAC, WAV, Ogg Vorbis and AAC in MP4, and themes itself from the f
 | `--no-audio-device` | Runs on a clock of its own, for a machine with no sound output |
 | `--cover IMAGE` | Themes from a JPEG or PNG instead of the file's cover |
 | `--no-cover` | Draws as if the track had no cover |
-| `--palette ACCENT,HIGHLIGHT` | Stands in for rox's theme with these two colours, as `#rrggbb` |
+| `--palette ACCENT,HIGHLIGHT[,BACKGROUND]` | Stands in for rox's theme with these colours, as `#rrggbb`: dark, or light when the background is |
 | `--colours cover\|palette\|own` | Where colours come from, as `EMBER_COLOURS` |
-| `--mode jets\|row` | The scene, as `EMBER_MODE` |
+| `--mode jets\|row\|ribbons\|head\|ink` | The scene, as `EMBER_MODE` |
 | `--no-beat` | Leaves Ember's own beat out, so flares come from the onset alone |
 | `--no-spectrum` | Leaves the spectrum out, so the jets follow the three bands as with a rox that doesn't lend it |
 | `--reduce peak\|mean` | Has every jet follow its slice's loudest note, or how much of it sounds, instead of the two mixed |
@@ -136,7 +154,7 @@ Under rox, Ember reads these from rox's environment. rox hands a renderer only a
 | Variable | Does |
 |---|---|
 | `EMBER_COLOURS=cover\|palette\|own` | Where the jets' colours come from, as under Colours |
-| `EMBER_MODE=jets\|row` | The scene, as under Modes |
+| `EMBER_MODE=jets\|row\|ribbons\|head\|ink` | The scene, as under Modes |
 | `EMBER_NO_TEXTURE=1` | Draws into rox's shared memory even when rox lends a GPU texture |
 | `EMBER_NO_SPECTRUM=1` | Leaves rox's spectrum alone, so the jets follow the three bands, for comparing the two |
 | `EMBER_FREEZE=<seconds>` | Holds the scene still from that many seconds on. With nothing playing and ten seconds or more, the frame is usually the same on every run, so the two ways of drawing can be compared pixel for pixel. Sooner, it still holds gas coloured while rox's theme eased in, which lands at a slightly different moment each run |

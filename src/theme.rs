@@ -19,6 +19,8 @@
 
 use glam::Vec3;
 
+use crate::mode::Mode;
+
 /// The colours along the spectrum a look holds. A jet at `at` takes stop
 /// `at * STOPS`, so twelve keeps nine jets on nine different stops.
 pub const STOPS: usize = 12;
@@ -40,6 +42,31 @@ const SPECTRUM: [Vec3; STOPS] = [
     Vec3::new(0.263, 0.28, 1.0),
     Vec3::new(0.5, 0.187, 1.0),
 ];
+
+/// The other modes' own spectra, as Oklch hues in degrees along the
+/// spectrum, each taken at the jets' lightness with as much chroma as sRGB
+/// holds there.
+///
+/// The ribbons go fire to ice the long way round, through red, magenta and
+/// violet, never green: the orb's bass ribbons burn and its highs are cold.
+const RIBBON_HUES: [f32; STOPS] = [
+    70.0, 55.0, 40.0, 25.0, 5.0, 345.0, 325.0, 305.0, 285.0, 265.0, 245.0, 225.0,
+];
+/// The head is fire trailing verdigris: an orange and gold core for the low
+/// end, its fringe green through teal to cyan for the highs.
+const HEAD_HUES: [f32; STOPS] = [
+    50.0, 62.0, 80.0, 95.0, 115.0, 135.0, 150.0, 165.0, 175.0, 185.0, 195.0, 210.0,
+];
+/// The ink is dyes: vermilion and crimson for the bass, violet and
+/// ultramarine in the middle, teal and viridian at the top.
+const INK_HUES: [f32; STOPS] = [
+    30.0, 20.0, 10.0, 355.0, 330.0, 290.0, 265.0, 250.0, 230.0, 210.0, 190.0, 175.0,
+];
+
+/// The ground the ink lies on with no theme to take one from: a deep slate,
+/// dark enough that the lit plumes read as smoke, blue enough that it isn't
+/// a hole in the window.
+const INK_GROUND: Vec3 = Vec3::new(0.006, 0.007, 0.011);
 
 /// The background behind everything, at the top and at the bottom.
 const BACK: [Vec3; 2] = [
@@ -113,18 +140,49 @@ impl Look {
         back: BACK,
     };
 
-    /// The look for these hues and this theme. No hues is the own
-    /// spectrum; no palette, or a dark one, the built-in background.
+    /// The look for these hues and this theme in the jets. No hues is the
+    /// own spectrum; no palette, or a dark one, the built-in background.
     pub fn new(hues: Option<&Hues>, palette: Option<&Palette>) -> Look {
+        Look::for_mode(Mode::Jets, hues, palette)
+    }
+
+    /// The look for these hues and this theme in `mode`: its own spectrum
+    /// with the hues mixed in. The glowing modes keep a dark box on a light
+    /// theme; the ink lies on the theme's own background, pale or dark.
+    pub fn for_mode(mode: Mode, hues: Option<&Hues>, palette: Option<&Palette>) -> Look {
+        let own = Look::own(mode);
         let mut look = match hues {
-            Some(hues) => Look::DEFAULT.mix(&Look::from_hues(hues), hues.strength),
-            None => Look::DEFAULT,
+            Some(hues) => own.mix(&Look::from_hues(hues), hues.strength),
+            None => own,
         };
 
-        if let Some(palette) = palette.filter(|p| !p.dark) {
-            look.back = light_backdrop(palette);
+        match (mode, palette) {
+            (Mode::Ink, Some(palette)) => look.back = ground(palette.background),
+            (Mode::Ink, None) => {}
+            (_, Some(palette)) if !palette.dark => look.back = light_backdrop(palette),
+            _ => {}
         }
         look
+    }
+
+    /// Ember's own look in `mode`.
+    pub fn own(mode: Mode) -> Look {
+        let hues = match mode {
+            Mode::Jets | Mode::Row => return Look::DEFAULT,
+            Mode::Ribbons => RIBBON_HUES,
+            Mode::Head => HEAD_HUES,
+            Mode::Ink => INK_HUES,
+        };
+        let jets = hues.map(|degrees| {
+            let h = degrees.to_radians();
+            lch_to_rgb(JET_LIGHTNESS, max_chroma(JET_LIGHTNESS, h), h)
+        });
+        let back = match mode {
+            Mode::Ink => [INK_GROUND * 0.8, INK_GROUND],
+            _ => BACK,
+        };
+
+        Look { jets, back }
     }
 
     /// The colour of a jet at `at` along the spectrum, 0..1.
@@ -226,6 +284,18 @@ fn light_backdrop(palette: &Palette) -> [Vec3; 2] {
     // the charcoal near the image's edges.
     let into = Vec3::from_array(out.to_array().map(|c| inverse_film(c, EXPOSURE * 0.95)));
     [into * 0.8, into]
+}
+
+/// The ink's ground for a theme's background: the colour that comes out of
+/// the post pass as that background, so the panel sits in the window as part
+/// of it. A touch darker at the top, for depth.
+fn ground(background: Vec3) -> [Vec3; 2] {
+    let into = Vec3::from_array(
+        background
+            .to_array()
+            .map(|c| inverse_film(c.clamp(0.0, 0.92), EXPOSURE * 0.97)),
+    );
+    [into * 0.9, into]
 }
 
 /// The lightness the light theme's backdrop comes out at, in Oklab: about
@@ -610,6 +680,7 @@ pub const EASE: f32 = 1.0;
 #[derive(Clone, Debug)]
 pub struct Theme {
     colours: Colours,
+    mode: Mode,
     from: Look,
     to: Look,
     /// Seconds into the ease, [`EASE`] once it's done.
@@ -628,12 +699,27 @@ impl Theme {
     pub fn new(colours: Colours) -> Theme {
         Theme {
             colours,
+            mode: Mode::default(),
             from: Look::DEFAULT,
             to: Look::DEFAULT,
             at: EASE,
             palette: None,
             cover: None,
         }
+    }
+
+    /// Where the colours come from changed: the new ones ease in over the
+    /// look's usual second, as a new cover's do.
+    pub fn set_colours(&mut self, colours: Colours) {
+        self.colours = colours;
+        self.retarget();
+    }
+
+    /// The mode changed: its own spectrum and ground ease in over the
+    /// look's usual second.
+    pub fn set_mode(&mut self, mode: Mode) {
+        self.mode = mode;
+        self.retarget();
     }
 
     /// rox's theme changed.
@@ -663,7 +749,12 @@ impl Theme {
             Colours::Own => None,
             _ => self.palette.as_ref(),
         };
-        let target = Look::new(self.hues().as_ref(), palette);
+        let mut target = Look::for_mode(self.mode, self.hues().as_ref(), palette);
+        // The ink's ground is the theme's whatever the hues come from: Ember's
+        // own colours are its dyes, not the window they sit in.
+        if let (Mode::Ink, Colours::Own, Some(palette)) = (self.mode, self.colours, &self.palette) {
+            target.back = ground(palette.background);
+        }
         if target == self.to {
             return;
         }
@@ -832,6 +923,11 @@ mod tests {
         themes[0].cover(None);
         themes[0].step(EASE);
         assert!(themes[0].now().jets.iter().all(|&c| green(c)));
+
+        // A change of source while running eases to the new one.
+        themes[2].set_colours(Colours::Cover);
+        themes[2].step(EASE);
+        assert!(themes[2].now().jets.iter().all(|&c| blue_jet(c)));
     }
 
     #[test]
@@ -853,6 +949,72 @@ mod tests {
 
         palette.dark = true;
         assert_eq!(Look::new(None, Some(&palette)).back, BACK);
+    }
+
+    #[test]
+    fn each_new_mode_has_hues_of_its_own() {
+        assert_eq!(Look::own(Mode::Jets), Look::DEFAULT);
+        assert_eq!(Look::own(Mode::Row), Look::DEFAULT);
+
+        let looks = [Mode::Ribbons, Mode::Head, Mode::Ink].map(Look::own);
+        for (i, look) in looks.iter().enumerate() {
+            assert_ne!(look.jets, SPECTRUM);
+            for other in &looks[i + 1..] {
+                assert_ne!(look.jets, other.jets);
+            }
+            // Vivid, and each stop a colour of its own.
+            for pair in look.jets.windows(2) {
+                assert!(Lch::of(pair[0]).c > 0.1, "{pair:?}");
+                assert!(hue_distance(hue(pair[0]), hue(pair[1])) > 0.1, "{pair:?}");
+            }
+        }
+
+        // The ribbons burn at the bottom and run cold at the top.
+        let ribbons = Look::own(Mode::Ribbons);
+        assert!(ribbons.jet(0.05).x > ribbons.jet(0.05).z);
+        assert!(ribbons.jet(0.95).z > ribbons.jet(0.95).x);
+    }
+
+    #[test]
+    fn the_ink_lies_on_the_themes_own_ground() {
+        let mut palette = Palette {
+            background: hex("#ece8e0").unwrap(),
+            text: hex("#202020").unwrap(),
+            accent: hex("#2050c0").unwrap(),
+            highlight: hex("#c03050").unwrap(),
+            dark: false,
+            art_primary: None,
+            art_secondary: None,
+        };
+
+        // What the post pass makes of the ground is the theme's background,
+        // whichever colours the ink takes.
+        let aces = |x: f32| (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
+        for colours in [Colours::Palette, Colours::Own] {
+            let mut theme = Theme::new(colours);
+            theme.set_mode(Mode::Ink);
+            theme.palette(Some(palette));
+            theme.step(EASE);
+            let ground = theme.now().back[1];
+            let out = aces(ground.x * EXPOSURE * 0.97);
+            assert!(
+                (out - palette.background.x).abs() < 0.01,
+                "{colours:?}: {out}"
+            );
+        }
+
+        // A dark theme's ground is dark, and with no theme it's the slate.
+        palette.background = hex("#121212").unwrap();
+        palette.dark = true;
+        let look = Look::for_mode(Mode::Ink, None, Some(&palette));
+        assert!(look.back[1].max_element() < 0.02, "{look:?}");
+        assert_eq!(Look::for_mode(Mode::Ink, None, None).back[1], INK_GROUND);
+
+        // The glowing modes keep their dark box on the same light theme.
+        palette.background = hex("#ece8e0").unwrap();
+        palette.dark = false;
+        let look = Look::for_mode(Mode::Head, None, Some(&palette));
+        assert!(look.back[1].max_element() < 0.1, "{look:?}");
     }
 
     #[test]

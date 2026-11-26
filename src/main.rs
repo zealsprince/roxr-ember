@@ -92,14 +92,13 @@ fn run() -> Result<(), String> {
     let mode = Mode::from_env();
     log::info!("mode {}, colours from {}", mode.name(), colours.name());
     let mut theme = Theme::new(colours);
-    wire.set_jets(mode.jets());
     let mut spectrum = open_spectrum(&hello, mode);
 
     let mut fields = Fields::new(&gpu);
-    let mut sim = Sim::with_mode(&gpu, mode);
+    let mut sim = Sim::new(&gpu);
     let mut render = Render::new(&gpu, width, height);
-    render.set_mode(sim.mode());
-    let mut camera = Camera::with_view(width as f32 / height as f32, mode.view());
+    let mut camera = Camera::new(width as f32 / height as f32);
+    set_mode(mode, &wire, &mut sim, &mut render, &mut camera, &mut theme);
     if let Some(lent) = &lent {
         lend(&mut render, lent);
     }
@@ -161,6 +160,10 @@ fn run() -> Result<(), String> {
             camera.update(&drive, dt);
             sim.step(&mut fields, &drive, dt);
             render.set_emitters(sim.emitters());
+            render.set_focus(sim.focus());
+            if let Some(focus) = sim.focus() {
+                camera.follow(focus.centre);
+            }
         }
 
         // The texture while it works. A frame that fails on it falls back to
@@ -207,6 +210,25 @@ fn run() -> Result<(), String> {
         );
         fired = (sim.fired(), sim.high_fired());
     }
+}
+
+/// Puts every part of the scene in `mode`: the spectrum's slices, the
+/// simulation, the draw, the camera and the own colours. Nothing is rebuilt
+/// and the gas carries over, so this is all a change of mode while Ember
+/// runs would need, once rox has a way to send one.
+fn set_mode(
+    mode: Mode,
+    wire: &Wire,
+    sim: &mut Sim,
+    render: &mut Render,
+    camera: &mut Camera,
+    theme: &mut Theme,
+) {
+    wire.set_jets(mode.jets());
+    sim.set_mode(mode);
+    render.set_mode(mode);
+    camera.set_view(mode.view());
+    theme.set_mode(mode);
 }
 
 /// The spectrum rox lent, mapped and checked, or None with one line in the
