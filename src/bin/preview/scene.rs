@@ -12,11 +12,12 @@ use roxr_ember::fields::Fields;
 use roxr_ember::gpu::Gpu;
 use roxr_ember::mode::Mode;
 use roxr_ember::render::Render;
+use roxr_ember::settings::{Chosen, Settings};
 use roxr_ember::sim::Sim;
 use roxr_ember::slices::Reduce;
 use roxr_ember::spectrum::Snapshot;
 use roxr_ember::theme::{Colours, Hues, Palette, Theme};
-use roxr_ember::wire::{Mapper, PoolEntry};
+use roxr_ember::wire::{Mapper, PoolEntry, Values};
 
 use crate::audio::Track;
 use crate::signals::{Analyser, RANGES};
@@ -53,7 +54,8 @@ pub fn pool() -> Vec<PoolEntry> {
 /// How the scene looks and fires: the cover's hues, if any, whether
 /// Ember's own beat adds to rox's onset, whether it hears the spectrum and
 /// how a jet reads its slice, where colours come from, a theme standing in
-/// for rox's, and the mode.
+/// for rox's, the mode, and the other two settings rox would send: Calm to
+/// Wild and the camera's drift.
 #[derive(Clone, Copy, Debug)]
 pub struct Setup {
     pub cover: Option<Hues>,
@@ -63,6 +65,20 @@ pub struct Setup {
     pub colours: Colours,
     pub palette: Option<Palette>,
     pub mode: Mode,
+    pub wild: f32,
+    pub drift: bool,
+}
+
+impl Setup {
+    /// The settings this setup stands for, as rox would send them.
+    pub fn settings(&self) -> Settings {
+        Settings {
+            mode: self.mode,
+            colours: self.colours,
+            wild: self.wild,
+            drift: self.drift,
+        }
+    }
 }
 
 /// A mapper as the renderer would make one for `setup`.
@@ -106,6 +122,17 @@ pub fn feed(
     }
 }
 
+/// `settings` as the object rox's lines carry, every key the manifest
+/// declares.
+pub fn values(settings: &Settings) -> Values {
+    let mut values = Values::new();
+    values.insert("mode".into(), settings.mode.name().into());
+    values.insert("colours".into(), settings.colours.name().into());
+    values.insert("wild".into(), f64::from(settings.wild).into());
+    values.insert("camera_drift".into(), settings.drift.into());
+    values
+}
+
 pub struct Scene {
     gpu: Gpu,
     fields: Fields,
@@ -115,6 +142,10 @@ pub struct Scene {
     mapper: Mapper,
     analyser: Analyser,
     theme: Theme,
+    /// The settings as the renderer reads them from rox's lines, and what
+    /// the scene was last put in.
+    chosen: Chosen,
+    settings: Settings,
     /// Seconds since the music last played.
     stopped: f32,
     spectrum: bool,
@@ -137,27 +168,56 @@ impl Scene {
         let sim = Sim::with_mode(gpu, setup.mode);
         let mut render = Render::new(gpu, width, height);
         render.set_mode(sim.mode());
+        let mut camera = Camera::with_view(width as f32 / height as f32, setup.mode.view());
+        camera.set_drift(setup.drift);
+
+        // The setup's settings stand for hello's, so a --set later goes
+        // through the renderer's own reading of a settings line.
+        let mut chosen = Chosen::default();
+        chosen.take(&values(&setup.settings()));
 
         Scene {
             gpu: gpu.clone(),
             fields: Fields::new(gpu),
             sim,
             render,
-            camera: Camera::with_view(width as f32 / height as f32, setup.mode.view()),
+            camera,
             mapper,
             analyser: Analyser::new(track.rate),
             theme,
+            settings: chosen.now(),
+            chosen,
             stopped: SETTLE,
             spectrum: setup.spectrum,
             seq: 0,
         }
     }
 
-    /// A new output size. The simulation carries on.
+    /// A new output size, as a `size` line gives the renderer: the draw's
+    /// images are made again and the simulation and the camera carry on.
     pub fn resize(&mut self, width: u32, height: u32) {
-        self.render = Render::new(&self.gpu, width, height);
-        self.render.set_mode(self.sim.mode());
-        self.camera.aspect = width as f32 / height as f32;
+        self.render.resize(width, height);
+        self.camera.set_aspect(width as f32 / height as f32);
+    }
+
+    /// Takes settings the way the renderer takes a `settings` line, and
+    /// moves the scene to them while it runs.
+    pub fn take_settings(&mut self, values: &Values) {
+        self.chosen.take(values);
+        let now = self.chosen.now();
+        let was = std::mem::replace(&mut self.settings, now);
+
+        if now.mode != was.mode {
+            self.set_mode(now.mode);
+        }
+        if now.colours != was.colours {
+            self.theme.set_colours(now.colours);
+        }
+        self.camera.set_drift(now.drift);
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.settings
     }
 
     /// Puts the scene in `mode` while it runs: the gas carries over and
@@ -232,7 +292,7 @@ impl Scene {
             );
         }
 
-        let mut drive = self.mapper.take(DT);
+        let mut drive = self.mapper.take(DT).shaped(self.settings.response());
         drive.pointer = pointer;
         drive.pressed = pressed;
 

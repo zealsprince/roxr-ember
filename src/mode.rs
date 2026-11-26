@@ -169,19 +169,16 @@ impl Mode {
         Mode::ALL.map(Mode::name).join("|")
     }
 
-    /// The mode `EMBER_MODE` names, or the jets. A name Ember doesn't know
-    /// is said in the log and the jets drawn.
-    pub fn from_env() -> Mode {
-        match std::env::var("EMBER_MODE") {
-            Ok(name) => Mode::from_name(name.trim()).unwrap_or_else(|| {
-                log::info!(
-                    "EMBER_MODE={name} isn't one of {}, drawing the jets",
-                    Mode::names()
-                );
-                Mode::Jets
-            }),
-            Err(_) => Mode::Jets,
-        }
+    /// The mode `EMBER_MODE=name` names, or the jets. A name Ember doesn't
+    /// know is said in the log and the jets drawn.
+    pub fn from_env_value(name: &str) -> Mode {
+        Mode::from_name(name.trim()).unwrap_or_else(|| {
+            log::info!(
+                "EMBER_MODE={name} isn't one of {}, drawing the jets",
+                Mode::names()
+            );
+            Mode::Jets
+        })
     }
 
     /// How many slices of the spectrum the mode's jets hear, each its own.

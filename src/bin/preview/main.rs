@@ -8,6 +8,11 @@
 //! works on any track. `--bursts` counts the bursts a track throws, with and
 //! without Ember's own beat, without drawing anything.
 //!
+//! `--set key=value` stands in for the target's settings as rox sends them,
+//! and in a render `--set key=value@SECONDS` and `--resize WxH@SECONDS`
+//! change a setting or the size partway through, as a `settings` or a
+//! `size` line would.
+//!
 //! The scene takes its colours from `--cover`, or else from the track's own
 //! embedded cover, the way the renderer takes them from rox's. It hears the
 //! spectrum rox would lend, worked out from the same FFT, unless
@@ -27,18 +32,21 @@ use std::time::Instant;
 
 use roxr_ember::gpu::Gpu;
 use roxr_ember::readback::padded_row;
+use roxr_ember::settings::Chosen;
+use roxr_ember::wire::Values;
 
 use audio::{Clock, Player, Track};
 use scene::{DT, Scene, Setup};
 
 const USAGE: &str = "usage: roxr-ember-preview [FILE] [--mute] [--no-audio-device] [LOOK]
-       roxr-ember-preview [FILE] --frames N --out DIR [--size WxH] [--start SECONDS] [--every K] [LOOK]
+       roxr-ember-preview [FILE] --frames N --out DIR [--size WxH] [--resize WxH@SECONDS]... [--start SECONDS] [--every K] [LOOK]
        roxr-ember-preview FILE --bursts
        roxr-ember-preview FILE --bursts [--start SECONDS] [--frames N] [--mode MODE]
        roxr-ember-preview FILE --row SECONDS
 LOOK:  [--cover IMAGE | --no-cover] [--palette #ACCENT,#HIGHLIGHT[,#BACKGROUND]] [--colours cover|palette|own]
-       [--mode MODE] [--no-beat] [--no-spectrum] [--reduce peak|mean]
-MODE:  jets|row|ribbons|head|ink";
+       [--mode MODE] [--no-beat] [--no-spectrum] [--reduce peak|mean] [--set KEY=VALUE[@SECONDS]]...
+MODE:  jets|row|ribbons|head|ink
+KEY:   mode, colours, wild (0 to 100), camera_drift (true or false)";
 
 /// What the command line asked for.
 struct Options {
@@ -60,6 +68,11 @@ struct Options {
     size: (u32, u32),
     start: f64,
     every: u32,
+    /// Settings from `--set`, each with the second of the render it comes
+    /// at, or none for the start.
+    sets: Vec<(Option<f64>, Values)>,
+    /// Sizes from `--resize` and the second each comes at.
+    resizes: Vec<(f64, (u32, u32))>,
 }
 
 fn options() -> Result<Options, String> {
@@ -82,6 +95,8 @@ fn options() -> Result<Options, String> {
         size: (1280, 720),
         start: 0.0,
         every: 1,
+        sets: Vec::new(),
+        resizes: Vec::new(),
     };
 
     let mut args = std::env::args().skip(1);
@@ -120,21 +135,32 @@ fn options() -> Result<Options, String> {
             "--out" => options.out = Some(PathBuf::from(value("--out")?)),
             "--start" => options.start = number(&value("--start")?)?,
             "--every" => options.every = number::<u32>(&value("--every")?)?.max(1),
-            "--size" => {
-                let size = value("--size")?;
-                let (w, h) = size.split_once('x').ok_or("--size is WxH")?;
-                options.size = (number(w)?, number(h)?);
+            "--size" => options.size = size(&value("--size")?)?,
+            "--resize" => {
+                let text = value("--resize")?;
+                let (to, at) = text.split_once('@').ok_or("--resize is WxH@SECONDS")?;
+                options.resizes.push((number(at)?, size(to)?));
             }
+            "--set" => options.sets.push(set(&value("--set")?)?),
             "-h" | "--help" => return Err(USAGE.into()),
             flag if flag.starts_with("--") => return Err(format!("no option {flag}\n{USAGE}")),
             file => options.file = Some(PathBuf::from(file)),
         }
     }
 
-    let (w, h) = options.size;
-    if !(16..=3840).contains(&w) || !(16..=2160).contains(&h) {
-        return Err("--size runs from 16x16 to 3840x2160, as a render target's does".into());
+    let fits = |(w, h): (u32, u32)| (16..=3840).contains(&w) && (16..=2160).contains(&h);
+    if !fits(options.size) || !options.resizes.iter().all(|(_, size)| fits(*size)) {
+        return Err(
+            "--size and --resize run from 16x16 to 3840x2160, as a render target's does".into(),
+        );
     }
+    if !options.resizes.is_empty() && options.frames.is_none() {
+        return Err(format!("--resize goes with --frames\n{USAGE}"));
+    }
+    options.resizes.sort_by(|a, b| a.0.total_cmp(&b.0));
+    options
+        .sets
+        .sort_by(|a, b| a.0.unwrap_or(0.0).total_cmp(&b.0.unwrap_or(0.0)));
     if options.frames.is_some() != options.out.is_some() && !options.bursts {
         return Err(format!("--frames and --out go together\n{USAGE}"));
     }
@@ -172,6 +198,31 @@ fn palette(text: &str) -> Result<roxr_ember::theme::Palette, String> {
         art_primary: None,
         art_secondary: None,
     })
+}
+
+fn size(text: &str) -> Result<(u32, u32), String> {
+    let (w, h) = text
+        .split_once('x')
+        .ok_or(format!("a size is WxH, not {text}"))?;
+    Ok((number(w)?, number(h)?))
+}
+
+/// `--set key=value[@SECONDS]` as one key of a settings line. A value that
+/// reads as JSON is taken as it reads, so `wild=80` is a number and
+/// `camera_drift=false` a bool; anything else is a string, so `mode=ink`.
+fn set(text: &str) -> Result<(Option<f64>, Values), String> {
+    let (key, rest) = text
+        .split_once('=')
+        .ok_or(format!("--set is KEY=VALUE[@SECONDS], not {text}"))?;
+    let (value, at) = match rest.rsplit_once('@') {
+        Some((value, at)) => (value, Some(number(at)?)),
+        None => (rest, None),
+    };
+
+    let value = serde_json::from_str(value).unwrap_or_else(|_| value.into());
+    let mut values = Values::new();
+    values.insert(key.to_string(), value);
+    Ok((at, values))
 }
 
 fn number<T: std::str::FromStr>(text: &str) -> Result<T, String> {
@@ -219,6 +270,24 @@ fn run() -> Result<(), String> {
         colours: options.colours,
         palette: options.palette,
         mode: options.mode,
+        wild: roxr_ember::settings::WILD,
+        drift: true,
+    };
+
+    // The settings at the start go through the renderer's reading of
+    // hello's, so a key or a value it wouldn't take is said and left out.
+    let mut chosen = Chosen::default();
+    chosen.take(&scene::values(&setup.settings()));
+    for (_, values) in options.sets.iter().filter(|(at, _)| at.is_none()) {
+        chosen.take(values);
+    }
+    let start = chosen.now();
+    let setup = Setup {
+        mode: start.mode,
+        colours: start.colours,
+        wild: start.wild,
+        drift: start.drift,
+        ..setup
     };
 
     if options.bursts {
@@ -298,7 +367,7 @@ fn headless(
     out: &Path,
 ) -> Result<(), String> {
     std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
-    let (width, height) = options.size;
+    let (mut width, mut height) = options.size;
 
     let (gpu, name) = Gpu::new()?;
     eprintln!("{name}, {width}x{height}");
@@ -330,8 +399,35 @@ fn headless(
     let mut costs = [0.0f64; 4];
     let mut sampled = 0u32;
 
+    // What --resize and --set change partway through, in the render's
+    // seconds from --start, each taken at the first step at or past it.
+    let mut resizes = options.resizes.iter().peekable();
+    let mut sets = options
+        .sets
+        .iter()
+        .filter_map(|(at, values)| Some((at.as_ref()?, values)))
+        .peekable();
+
     for step in 0..warm + frames {
         let at = first + f64::from(step) * f64::from(DT);
+        let into = at - options.start;
+        while let Some((_, size)) = resizes.next_if(|(when, _)| *when <= into) {
+            scene.resize(size.0, size.1);
+            (width, height) = *size;
+            eprintln!("{into:6.1} s: drawing at {width}x{height}");
+        }
+        while let Some((_, values)) = sets.next_if(|(when, _)| **when <= into) {
+            scene.take_settings(values);
+            let now = scene.settings();
+            eprintln!(
+                "{into:6.1} s: mode {}, colours from {}, calm to wild {:.0}, camera drift {}",
+                now.mode.name(),
+                now.colours.name(),
+                now.wild,
+                now.drift
+            );
+        }
+
         let drive = scene.step(track, Some(at), None, false);
         let buffer = scene.draw(&drive);
 

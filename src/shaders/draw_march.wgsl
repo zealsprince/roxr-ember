@@ -317,8 +317,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     if (lit) {
         // Ink particles cover what's behind them by how densely they lie,
         // in their own lit colour: they're the fine edges of the plumes the
-        // grid is too coarse to hold.
-        let cover = 1.0 - exp(-count * params.ink.z);
+        // grid is too coarse to hold. They aren't sorted against the grid's
+        // ink, so a sheet deep inside a plume, lit dark by the plume's own
+        // shadow, would paint over its lit face as a thin dark arc. Where
+        // the grid's ink already hides what's behind it, they're hidden as
+        // much; at a plume's thin edges, where they belong, they show whole.
+        let cover = (1.0 - exp(-count * params.ink.z)) * through;
         colour = mix(light_sum + through * behind, hue, cover);
     } else {
         let particles = (hue * shine + vec3<f32>(white)) * params.resolve.x + haze * params.resolve.w;

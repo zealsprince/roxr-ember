@@ -82,6 +82,18 @@ impl Writer {
     /// is this process, and only through this value.
     pub fn open(handle: u64, layout: Layout) -> Result<Writer, String> {
         let base = os::map(handle, layout.block_bytes())?;
+        Writer::checked(base, layout)
+    }
+
+    /// Maps the block at `fd`, the way [`Writer::open`] maps the one rox
+    /// lent as `ROX_FRAMES_FD`, and checks its header.
+    #[cfg(unix)]
+    pub fn open_fd(fd: i32, layout: Layout) -> Result<Writer, String> {
+        let base = os::map_fd(fd, layout.block_bytes())?;
+        Writer::checked(base, layout)
+    }
+
+    fn checked(base: *mut u8, layout: Layout) -> Result<Writer, String> {
         let writer = Writer { base, layout };
 
         // SAFETY: the view is block_bytes long, past the header.
@@ -96,16 +108,38 @@ impl Writer {
         Ok(writer)
     }
 
-    /// Writes frame `n` into slot `n % 2` and returns the slot. `draw` fills
-    /// the pixels: `stride * height` bytes, top row first, no row padding.
+    /// Writes frame `n` into slot `n % 2` at the mapping's own size and
+    /// returns the slot. `draw` fills the pixels: `stride * height` bytes,
+    /// top row first, no row padding.
     pub fn frame(&mut self, n: u64, draw: impl FnOnce(&mut [u8])) -> u32 {
+        let Layout { width, height } = self.layout;
+        self.frame_at(n, width, height, draw)
+    }
+
+    /// Writes frame `n` drawn at `width` by `height`, which a renderer that
+    /// resizes draws at once rox has told it a size: the slot's size words
+    /// say it, and `draw` fills `width * 4 * height` bytes from the slot's
+    /// start, rows packed at that width. The rest of the slot is left as it
+    /// was. A size past the mapping's is held to it, since rox refuses one.
+    pub fn frame_at(
+        &mut self,
+        n: u64,
+        width: u32,
+        height: u32,
+        draw: impl FnOnce(&mut [u8]),
+    ) -> u32 {
+        let width = width.clamp(1, self.layout.width);
+        let height = height.clamp(1, self.layout.height);
+        let bytes = width as usize * 4 * height as usize;
+
         let slot = (n % 2) as u32;
         let at = self.layout.slot_offset(slot);
         let writing = n.wrapping_mul(2).wrapping_add(1);
 
         // SAFETY: every offset is inside the slot by the layout's
-        // arithmetic, and the slot starts 4096-aligned, so the u64 and u32
-        // stores are aligned.
+        // arithmetic, `bytes` is at most the layout's own pixel bytes, and
+        // the slot starts 4096-aligned, so the u64 and u32 stores are
+        // aligned.
         unsafe {
             let slot_base = self.base.add(at);
             store_u64(slot_base.add(SEQ), writing);
@@ -113,11 +147,11 @@ impl Writer {
             // The odd counter is visible before any pixel.
             fence(Ordering::Release);
 
-            store_u32(slot_base.add(SLOT_WIDTH), self.layout.width);
-            store_u32(slot_base.add(SLOT_HEIGHT), self.layout.height);
+            store_u32(slot_base.add(SLOT_WIDTH), width);
+            store_u32(slot_base.add(SLOT_HEIGHT), height);
             draw(std::slice::from_raw_parts_mut(
                 slot_base.add(SLOT_HEADER),
-                self.layout.pixel_bytes(),
+                bytes,
             ));
             store_u64(slot_base.add(STAMP_NS), clock_ns());
 
@@ -127,6 +161,11 @@ impl Writer {
         }
 
         slot
+    }
+
+    /// The mapping's size: the most a frame can be.
+    pub fn layout(&self) -> Layout {
+        self.layout
     }
 }
 
@@ -141,9 +180,17 @@ pub fn announce(n: u64, slot: u32) -> String {
     format!("f {n} {slot}\n")
 }
 
-/// The line that announces frame `n`, drawn into rox's GPU texture.
+/// The line that announces frame `n`, drawn into the whole of rox's GPU
+/// texture.
 pub fn announce_texture(n: u64) -> String {
     format!("t {n}\n")
+}
+
+/// The line that announces frame `n`, drawn into the top-left `width` by
+/// `height` of rox's GPU texture. A renderer that resizes names the size on
+/// every frame, since rox can't read one off GPU memory.
+pub fn announce_texture_sized(n: u64, width: u32, height: u32) -> String {
+    format!("t {n} {width} {height}\n")
 }
 
 unsafe fn store_u64(at: *mut u8, value: u64) {
@@ -191,7 +238,10 @@ mod os {
             .ok()
             .and_then(|v| v.parse().ok())
             .ok_or("ROX_FRAMES_FD isn't set to a number")?;
+        map_fd(fd, len)
+    }
 
+    pub fn map_fd(fd: i32, len: usize) -> Result<*mut u8, String> {
         // rox sealed the block's size, but a block shorter than the layout
         // would fault on the first write past its end, so check.
         // SAFETY: fstat writes one stat we own.

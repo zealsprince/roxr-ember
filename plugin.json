@@ -23,6 +23,52 @@
       "cover": true,
       "spectrum": true,
       "gpu": true,
+      "resizes": true,
+      "settings": [
+        {
+          "key": "mode",
+          "type": "enum",
+          "title": "Scene",
+          "choices": [
+            { "value": "jets", "label": "Jets" },
+            { "value": "row", "label": "Row" },
+            { "value": "ribbons", "label": "Ribbons" },
+            { "value": "head", "label": "Head" },
+            { "value": "ink", "label": "Ink" }
+          ],
+          "default": "jets",
+          "apply": "line"
+        },
+        {
+          "key": "colours",
+          "type": "enum",
+          "title": "Colours",
+          "choices": [
+            { "value": "cover", "label": "Cover" },
+            { "value": "palette", "label": "Theme" },
+            { "value": "own", "label": "Ember's Own" }
+          ],
+          "default": "cover",
+          "apply": "line"
+        },
+        {
+          "key": "wild",
+          "type": "number",
+          "title": "Calm to Wild",
+          "min": 0,
+          "max": 100,
+          "step": 10,
+          "default": 50,
+          "apply": "line"
+        },
+        {
+          "key": "camera_drift",
+          "type": "bool",
+          "title": "Camera Drift",
+          "default": true,
+          "apply": "line"
+        }
+      ],
       "signals": [
         { "kind": "band", "low": 30, "high": 120, "name": "Bass", "response": 30, "threshold": 0 },
         { "kind": "band", "low": 250, "high": 2000, "name": "Mids", "response": 30, "threshold": 0 },

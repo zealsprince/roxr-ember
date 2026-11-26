@@ -14,6 +14,7 @@ pub mod head;
 pub mod mode;
 pub mod readback;
 pub mod render;
+pub mod settings;
 pub mod sim;
 pub mod slices;
 pub mod spectrum;

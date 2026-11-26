@@ -336,27 +336,30 @@ fn default_emitters() -> Vec<Emitter> {
         .collect()
 }
 
-pub struct Render {
-    gpu: Gpu,
-    output: Output,
-    params: wgpu::Buffer,
-    filtered: wgpu::Sampler,
-
-    light_pipeline: wgpu::ComputePipeline,
+/// The compute pipelines and the particles' render pipeline. They don't
+/// depend on the output's size, so a resize keeps them.
+struct Pipelines {
+    light: wgpu::ComputePipeline,
     /// The light volume's pass for lit smoke: shadows towards the key light
     /// in place of the jets' coloured light.
-    shadow_pipeline: wgpu::ComputePipeline,
-    march_pipeline: wgpu::ComputePipeline,
-    prefilter_pipeline: wgpu::ComputePipeline,
-    down_pipeline: wgpu::ComputePipeline,
-    up_pipeline: wgpu::ComputePipeline,
-    post_pipeline: wgpu::ComputePipeline,
-    particle_pipeline: wgpu::RenderPipeline,
-    veil_across_pipeline: wgpu::ComputePipeline,
-    veil_down_pipeline: wgpu::ComputePipeline,
+    shadow: wgpu::ComputePipeline,
+    march: wgpu::ComputePipeline,
+    prefilter: wgpu::ComputePipeline,
+    down: wgpu::ComputePipeline,
+    up: wgpu::ComputePipeline,
+    post: wgpu::ComputePipeline,
+    particles: wgpu::RenderPipeline,
+    veil_across: wgpu::ComputePipeline,
+    veil_down: wgpu::ComputePipeline,
+}
 
-    _light_texture: wgpu::Texture,
-    light: wgpu::TextureView,
+/// Everything the draw keeps at the output's size: the images each pass
+/// writes and the bind groups that name them. None of it carries anything
+/// from one frame to the next, the density starting from clear and every
+/// other image written whole, so a resize swaps all of it for a new set and
+/// the next frame draws as if it had always been that size.
+struct Targets {
+    output: Output,
     hdr: Image,
     down: Vec<Image>,
     up: Vec<Image>,
@@ -369,7 +372,7 @@ pub struct Render {
     veil: Image,
 
     /// The bloom chain and post pass bind only images made here, so their
-    /// groups are made once.
+    /// groups are made with them.
     prefilter_group: wgpu::BindGroup,
     down_groups: Vec<wgpu::BindGroup>,
     up_groups: Vec<wgpu::BindGroup>,
@@ -378,6 +381,158 @@ pub struct Render {
     /// The post pass writing into an image lent from outside, rox's GPU
     /// texture, in place of `output`.
     lent_group: Option<wgpu::BindGroup>,
+}
+
+impl Targets {
+    fn new(
+        gpu: &Gpu,
+        pipes: &Pipelines,
+        params: &wgpu::Buffer,
+        filtered: &wgpu::Sampler,
+        (width, height): (u32, u32),
+        lent: Option<&wgpu::TextureView>,
+    ) -> Targets {
+        let output = Output::new(gpu, width, height);
+        let hdr = Image::new(gpu, "draw hdr", width, height);
+        let down: Vec<Image> = bloom_sizes(width, height)
+            .into_iter()
+            .map(|(w, h)| Image::new(gpu, "draw bloom down", w, h))
+            .collect();
+        // up[i] is down[i] with everything smaller added, so the smallest
+        // level has none.
+        let up: Vec<Image> = down[..down.len() - 1]
+            .iter()
+            .map(|level| Image::new(gpu, "draw bloom up", level.width, level.height))
+            .collect();
+
+        let density = Image::new(gpu, "draw density", width, height);
+        let (half_w, half_h) = ((width / 2).max(1), (height / 2).max(1));
+        let (quarter_w, quarter_h) = ((width / 4).max(1), (height / 4).max(1));
+        let density_half = Image::new(gpu, "draw density half", half_w, half_h);
+        let density_quarter = Image::new(gpu, "draw density quarter", quarter_w, quarter_h);
+        let veil_across = Image::new(gpu, "draw veil across", quarter_w, quarter_h);
+        let veil = Image::new(gpu, "draw veil", quarter_w, quarter_h);
+
+        let view = wgpu::BindingResource::TextureView;
+        // The density goes down by the bloom's own unweighted downsample,
+        // then is blurred across and down at a quarter of the size.
+        let chain = |pipeline: &wgpu::ComputePipeline, from: &Image, to: &Image| {
+            gpu.bind(
+                pipeline,
+                &[
+                    params.as_entire_binding(),
+                    wgpu::BindingResource::TextureView(&from.view),
+                    wgpu::BindingResource::Sampler(filtered),
+                    wgpu::BindingResource::TextureView(&to.view),
+                ],
+            )
+        };
+        let blur = |pipeline: &wgpu::ComputePipeline, from: &Image, to: &Image| {
+            gpu.bind(
+                pipeline,
+                &[
+                    wgpu::BindingResource::TextureView(&from.view),
+                    wgpu::BindingResource::Sampler(filtered),
+                    wgpu::BindingResource::TextureView(&to.view),
+                ],
+            )
+        };
+        let veil_groups = [
+            chain(&pipes.down, &density, &density_half),
+            chain(&pipes.down, &density_half, &density_quarter),
+            blur(&pipes.veil_across, &density_quarter, &veil_across),
+            blur(&pipes.veil_down, &veil_across, &veil),
+        ];
+
+        let prefilter_group = gpu.bind(
+            &pipes.prefilter,
+            &[
+                params.as_entire_binding(),
+                view(&hdr.view),
+                wgpu::BindingResource::Sampler(filtered),
+                view(&down[0].view),
+            ],
+        );
+        let down_groups = down
+            .windows(2)
+            .map(|pair| {
+                gpu.bind(
+                    &pipes.down,
+                    &[
+                        params.as_entire_binding(),
+                        view(&pair[0].view),
+                        wgpu::BindingResource::Sampler(filtered),
+                        view(&pair[1].view),
+                    ],
+                )
+            })
+            .collect();
+        let up_groups = (0..up.len())
+            .map(|i| {
+                let smaller = up.get(i + 1).unwrap_or(&down[i + 1]);
+                gpu.bind(
+                    &pipes.up,
+                    &[
+                        params.as_entire_binding(),
+                        view(&smaller.view),
+                        wgpu::BindingResource::Sampler(filtered),
+                        view(&up[i].view),
+                        view(&down[i].view),
+                    ],
+                )
+            })
+            .collect();
+
+        // The post pass reads the HDR image and the bloom's top level and
+        // writes the output, or the lent image when there is one. It writes
+        // only the output's size, so a lent image larger than that has its
+        // top-left corner drawn and the rest left alone.
+        let bloom = up.first().unwrap_or(&down[0]);
+        let post = |into: &wgpu::TextureView| {
+            gpu.bind(
+                &pipes.post,
+                &[
+                    params.as_entire_binding(),
+                    wgpu::BindingResource::TextureView(&hdr.view),
+                    wgpu::BindingResource::TextureView(&bloom.view),
+                    wgpu::BindingResource::Sampler(filtered),
+                    wgpu::BindingResource::TextureView(into),
+                ],
+            )
+        };
+        let post_group = post(&output.view);
+        let lent_group = lent.map(post);
+
+        Targets {
+            output,
+            hdr,
+            down,
+            up,
+            density,
+            density_half,
+            density_quarter,
+            veil_across,
+            veil,
+            prefilter_group,
+            down_groups,
+            up_groups,
+            post_group,
+            veil_groups,
+            lent_group,
+        }
+    }
+}
+
+pub struct Render {
+    gpu: Gpu,
+    params: wgpu::Buffer,
+    filtered: wgpu::Sampler,
+    pipes: Pipelines,
+    _light_texture: wgpu::Texture,
+    light: wgpu::TextureView,
+    targets: Targets,
+    /// The image lent from outside, kept so a resize can bind it again.
+    lent: Option<wgpu::TextureView>,
 
     /// GPU timestamps at the first pass's start and the last pass's end,
     /// when the device has them.
@@ -414,17 +569,18 @@ impl Render {
         // The veil needs nothing in common, not even the uniform.
         let veil_source = include_str!("shaders/draw_veil.wgsl");
 
-        let light_pipeline = gpu.compute("draw light", &light_source, "main");
-        let shadow_pipeline = gpu.compute("draw shadow", &light_source, "shadow");
-        let march_pipeline = gpu.compute("draw march", &march_source, "main");
-        let prefilter_pipeline = gpu.compute("draw bloom prefilter", &bloom_source, "prefilter");
-        let down_pipeline = gpu.compute("draw bloom down", &bloom_source, "down");
-        let up_pipeline = gpu.compute("draw bloom up", &bloom_source, "up");
-        let post_pipeline = gpu.compute("draw post", &post_source, "main");
-        let particle_pipeline =
-            particle_pipeline(gpu, &shader(include_str!("shaders/draw_particles.wgsl")));
-        let veil_across_pipeline = gpu.compute("draw veil across", veil_source, "across");
-        let veil_down_pipeline = gpu.compute("draw veil down", veil_source, "down");
+        let pipes = Pipelines {
+            light: gpu.compute("draw light", &light_source, "main"),
+            shadow: gpu.compute("draw shadow", &light_source, "shadow"),
+            march: gpu.compute("draw march", &march_source, "main"),
+            prefilter: gpu.compute("draw bloom prefilter", &bloom_source, "prefilter"),
+            down: gpu.compute("draw bloom down", &bloom_source, "down"),
+            up: gpu.compute("draw bloom up", &bloom_source, "up"),
+            post: gpu.compute("draw post", &post_source, "main"),
+            particles: particle_pipeline(gpu, &shader(include_str!("shaders/draw_particles.wgsl"))),
+            veil_across: gpu.compute("draw veil across", veil_source, "across"),
+            veil_down: gpu.compute("draw veil down", veil_source, "down"),
+        };
 
         let params = gpu.uniform("draw params", &Params::zeroed());
         let filtered = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
@@ -450,107 +606,7 @@ impl Render {
         });
         let light = light_texture.create_view(&Default::default());
 
-        let output = Output::new(gpu, width, height);
-        let hdr = Image::new(gpu, "draw hdr", width, height);
-        let down: Vec<Image> = bloom_sizes(width, height)
-            .into_iter()
-            .map(|(w, h)| Image::new(gpu, "draw bloom down", w, h))
-            .collect();
-        // up[i] is down[i] with everything smaller added, so the smallest
-        // level has none.
-        let up: Vec<Image> = down[..down.len() - 1]
-            .iter()
-            .map(|level| Image::new(gpu, "draw bloom up", level.width, level.height))
-            .collect();
-
-        let density = Image::new(gpu, "draw density", width, height);
-        let (half_w, half_h) = ((width / 2).max(1), (height / 2).max(1));
-        let (quarter_w, quarter_h) = ((width / 4).max(1), (height / 4).max(1));
-        let density_half = Image::new(gpu, "draw density half", half_w, half_h);
-        let density_quarter = Image::new(gpu, "draw density quarter", quarter_w, quarter_h);
-        let veil_across = Image::new(gpu, "draw veil across", quarter_w, quarter_h);
-        let veil = Image::new(gpu, "draw veil", quarter_w, quarter_h);
-
-        let view = wgpu::BindingResource::TextureView;
-        // The density goes down by the bloom's own unweighted downsample,
-        // then is blurred across and down at a quarter of the size.
-        let chain = |pipeline: &wgpu::ComputePipeline, from: &Image, to: &Image| {
-            gpu.bind(
-                pipeline,
-                &[
-                    params.as_entire_binding(),
-                    wgpu::BindingResource::TextureView(&from.view),
-                    wgpu::BindingResource::Sampler(&filtered),
-                    wgpu::BindingResource::TextureView(&to.view),
-                ],
-            )
-        };
-        let blur = |pipeline: &wgpu::ComputePipeline, from: &Image, to: &Image| {
-            gpu.bind(
-                pipeline,
-                &[
-                    wgpu::BindingResource::TextureView(&from.view),
-                    wgpu::BindingResource::Sampler(&filtered),
-                    wgpu::BindingResource::TextureView(&to.view),
-                ],
-            )
-        };
-        let veil_groups = [
-            chain(&down_pipeline, &density, &density_half),
-            chain(&down_pipeline, &density_half, &density_quarter),
-            blur(&veil_across_pipeline, &density_quarter, &veil_across),
-            blur(&veil_down_pipeline, &veil_across, &veil),
-        ];
-
-        let prefilter_group = gpu.bind(
-            &prefilter_pipeline,
-            &[
-                params.as_entire_binding(),
-                view(&hdr.view),
-                wgpu::BindingResource::Sampler(&filtered),
-                view(&down[0].view),
-            ],
-        );
-        let down_groups = down
-            .windows(2)
-            .map(|pair| {
-                gpu.bind(
-                    &down_pipeline,
-                    &[
-                        params.as_entire_binding(),
-                        view(&pair[0].view),
-                        wgpu::BindingResource::Sampler(&filtered),
-                        view(&pair[1].view),
-                    ],
-                )
-            })
-            .collect();
-        let up_groups = (0..up.len())
-            .map(|i| {
-                let smaller = up.get(i + 1).unwrap_or(&down[i + 1]);
-                gpu.bind(
-                    &up_pipeline,
-                    &[
-                        params.as_entire_binding(),
-                        view(&smaller.view),
-                        wgpu::BindingResource::Sampler(&filtered),
-                        view(&up[i].view),
-                        view(&down[i].view),
-                    ],
-                )
-            })
-            .collect();
-        let bloom = up.first().unwrap_or(&down[0]);
-        let post_group = gpu.bind(
-            &post_pipeline,
-            &[
-                params.as_entire_binding(),
-                view(&hdr.view),
-                view(&bloom.view),
-                wgpu::BindingResource::Sampler(&filtered),
-                view(&output.view),
-            ],
-        );
+        let targets = Targets::new(gpu, &pipes, &params, &filtered, (width, height), None);
 
         let timer = gpu
             .device
@@ -561,35 +617,13 @@ impl Render {
         Render {
             gpu: gpu.clone(),
             timer,
-            output,
             params,
             filtered,
-            light_pipeline,
-            shadow_pipeline,
-            march_pipeline,
-            prefilter_pipeline,
-            down_pipeline,
-            up_pipeline,
-            post_pipeline,
-            particle_pipeline,
-            veil_across_pipeline,
-            veil_down_pipeline,
+            pipes,
             _light_texture: light_texture,
             light,
-            hdr,
-            down,
-            up,
-            density,
-            density_half,
-            density_quarter,
-            veil_across,
-            veil,
-            prefilter_group,
-            down_groups,
-            up_groups,
-            post_group,
-            veil_groups,
-            lent_group: None,
+            targets,
+            lent: None,
             emitters: default_emitters(),
             radius: SPHERE_RADIUS,
             fade: Mode::Jets.fade_power(),
@@ -602,6 +636,46 @@ impl Render {
             clock: 0.0,
             flash: 0.0,
             level: 0.0,
+        }
+    }
+
+    /// The size the draw writes, width then height.
+    pub fn size(&self) -> (u32, u32) {
+        (self.targets.output.width, self.targets.output.height)
+    }
+
+    /// Draws at `width` by `height` from the next frame on. The images at
+    /// the old size go and a set at the new one takes their place; the
+    /// pipelines, the light volume and everything the draw has eased stay,
+    /// so the frame after a resize carries on from the one before it. The
+    /// same size again changes nothing.
+    pub fn resize(&mut self, width: u32, height: u32) {
+        let (width, height) = (width.max(1), height.max(1));
+        if self.size() == (width, height) {
+            return;
+        }
+
+        // The old images go before the new ones are made, so the new ones
+        // can take their memory instead of adding to it. A one-pixel set
+        // stands in meanwhile. The renderer waits for every frame, so the
+        // poll finds the old set unused and frees it there and then.
+        let make = |size| {
+            Targets::new(
+                &self.gpu,
+                &self.pipes,
+                &self.params,
+                &self.filtered,
+                size,
+                self.lent.as_ref(),
+            )
+        };
+        self.targets = make((1, 1));
+        let _ = self.gpu.device.poll(wgpu::PollType::Poll);
+        self.targets = make((width, height));
+
+        // A held draw keeps its uniform, which names the old size.
+        if let Some(held) = &mut self.held {
+            held.size = [width, height];
         }
     }
 
@@ -643,20 +717,19 @@ impl Render {
 
     /// Has the post pass write into `view` in place of the image read
     /// back, from [`Render::record_lent`]. `view` is an `Rgba8Unorm`
-    /// storage view at the output's size.
+    /// storage view at least the output's size: the draw fills its
+    /// top-left corner at the output's size, whatever that is after a
+    /// resize.
     pub fn lend(&mut self, view: &wgpu::TextureView) {
-        let view_binding = wgpu::BindingResource::TextureView;
-        let bloom = self.up.first().unwrap_or(&self.down[0]);
-        self.lent_group = Some(self.gpu.bind(
-            &self.post_pipeline,
-            &[
-                self.params.as_entire_binding(),
-                view_binding(&self.hdr.view),
-                view_binding(&bloom.view),
-                wgpu::BindingResource::Sampler(&self.filtered),
-                view_binding(view),
-            ],
-        ));
+        self.lent = Some(view.clone());
+        self.targets = Targets::new(
+            &self.gpu,
+            &self.pipes,
+            &self.params,
+            &self.filtered,
+            self.size(),
+            self.lent.as_ref(),
+        );
     }
 
     /// Draws the frame and submits it with its copy into the readback
@@ -664,16 +737,16 @@ impl Render {
     pub fn draw(&mut self, fields: &Fields, drive: &Drive, camera: &Camera) -> &wgpu::Buffer {
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         self.record(&mut encoder, fields, drive, camera);
-        self.output.copy(&mut encoder);
+        self.targets.output.copy(&mut encoder);
         self.gpu.queue.submit([encoder.finish()]);
 
-        &self.output.buffer
+        &self.targets.output.buffer
     }
 
     /// The final rgba8 image, sRGB-encoded, which a window can show in
     /// place of reading it back.
     pub fn image(&self) -> &wgpu::TextureView {
-        &self.output.view
+        &self.targets.output.view
     }
 
     /// Records the frame's passes into `encoder`, ending with the final
@@ -735,15 +808,15 @@ impl Render {
             ],
         );
         let march_group = self.gpu.bind(
-            &self.march_pipeline,
+            &self.pipes.march,
             &[
                 self.params.as_entire_binding(),
                 view(smoke),
                 view(&self.light),
                 sampler,
-                view(&self.hdr.view),
-                view(&self.density.view),
-                view(&self.veil.view),
+                view(&self.targets.hdr.view),
+                view(&self.targets.density.view),
+                view(&self.targets.veil.view),
             ],
         );
 
@@ -752,7 +825,7 @@ impl Render {
             .device
             .create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("draw particles"),
-                layout: &self.particle_pipeline.get_bind_group_layout(0),
+                layout: &self.pipes.particles.get_bind_group_layout(0),
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
@@ -773,9 +846,9 @@ impl Render {
                 ],
             });
 
-        let post = match &self.lent_group {
+        let post = match &self.targets.lent_group {
             Some(group) if lent => group,
-            _ => &self.post_group,
+            _ => &self.targets.post_group,
         };
         // The particles go first: the veil and the march read their density.
         self.draw_particles(encoder, &particle_group);
@@ -810,9 +883,9 @@ impl Render {
     /// The light volume's pass for the mode's style.
     fn light(&self) -> &wgpu::ComputePipeline {
         if self.style.lit {
-            &self.shadow_pipeline
+            &self.pipes.shadow
         } else {
-            &self.light_pipeline
+            &self.pipes.light
         }
     }
 
@@ -830,7 +903,7 @@ impl Render {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("particles"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &self.density.view,
+                view: &self.targets.density.view,
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
@@ -841,7 +914,7 @@ impl Render {
             timestamp_writes,
             ..Default::default()
         });
-        pass.set_pipeline(&self.particle_pipeline);
+        pass.set_pipeline(&self.pipes.particles);
         pass.set_bind_group(0, group, &[]);
         pass.draw(0..2 * PARTICLES, 0..1);
     }
@@ -874,14 +947,22 @@ impl Render {
     ) -> Vec<Step<'a>> {
         let light = LIGHT_N.div_ceil(4);
         let veil = [
-            ("veil half", &self.down_pipeline, &self.density_half),
-            ("veil quarter", &self.down_pipeline, &self.density_quarter),
-            ("veil across", &self.veil_across_pipeline, &self.veil_across),
-            ("veil down", &self.veil_down_pipeline, &self.veil),
+            ("veil half", &self.pipes.down, &self.targets.density_half),
+            (
+                "veil quarter",
+                &self.pipes.down,
+                &self.targets.density_quarter,
+            ),
+            (
+                "veil across",
+                &self.pipes.veil_across,
+                &self.targets.veil_across,
+            ),
+            ("veil down", &self.pipes.veil_down, &self.targets.veil),
         ];
         let mut steps: Vec<Step<'a>> = veil
             .into_iter()
-            .zip(&self.veil_groups)
+            .zip(&self.targets.veil_groups)
             .map(|((label, pipeline, image), group)| Step {
                 label,
                 pipeline,
@@ -898,32 +979,32 @@ impl Render {
             },
             Step {
                 label: "march",
-                pipeline: &self.march_pipeline,
+                pipeline: &self.pipes.march,
                 group: march_group,
-                groups: tiles(self.hdr.width, self.hdr.height),
+                groups: tiles(self.targets.hdr.width, self.targets.hdr.height),
             },
             Step {
                 label: "bloom prefilter",
-                pipeline: &self.prefilter_pipeline,
-                group: &self.prefilter_group,
-                groups: tiles(self.down[0].width, self.down[0].height),
+                pipeline: &self.pipes.prefilter,
+                group: &self.targets.prefilter_group,
+                groups: tiles(self.targets.down[0].width, self.targets.down[0].height),
             },
         ]);
 
-        for (group, level) in self.down_groups.iter().zip(&self.down[1..]) {
+        for (group, level) in self.targets.down_groups.iter().zip(&self.targets.down[1..]) {
             steps.push(Step {
                 label: "bloom down",
-                pipeline: &self.down_pipeline,
+                pipeline: &self.pipes.down,
                 group,
                 groups: tiles(level.width, level.height),
             });
         }
 
         // Smallest first: each level up adds the one below it.
-        for (group, level) in self.up_groups.iter().zip(&self.up).rev() {
+        for (group, level) in self.targets.up_groups.iter().zip(&self.targets.up).rev() {
             steps.push(Step {
                 label: "bloom up",
-                pipeline: &self.up_pipeline,
+                pipeline: &self.pipes.up,
                 group,
                 groups: tiles(level.width, level.height),
             });
@@ -931,9 +1012,9 @@ impl Render {
 
         steps.push(Step {
             label: "post",
-            pipeline: &self.post_pipeline,
+            pipeline: &self.pipes.post,
             group: post_group,
-            groups: tiles(self.output.width, self.output.height),
+            groups: tiles(self.targets.output.width, self.targets.output.height),
         });
         steps
     }
@@ -966,9 +1047,9 @@ impl Render {
 
         // The streaks fill in the same at any size: a line's pixels grow
         // with the height and the lines per pixel fall with its square.
-        let height = self.output.height as f32;
+        let height = self.targets.output.height as f32;
         let lines = (height / 1080.0).clamp(0.25, 2.0);
-        let pixel = 2.0 * (camera.fov_y * 0.5).tan() * camera.eye.length() / height;
+        let pixel = 2.0 * (camera.fov() * 0.5).tan() * camera.eye.length() / height;
 
         let style = self.style;
         let flash_bloom = if style.lit { 0.0 } else { FLASH_BLOOM };
@@ -998,7 +1079,7 @@ impl Render {
             inverse_view_projection: view_projection.inverse().to_cols_array_2d(),
             view_projection: view_projection.to_cols_array_2d(),
             eye: camera.eye.extend(self.clock).to_array(),
-            size: [self.output.width, self.output.height],
+            size: [self.targets.output.width, self.targets.output.height],
             frame: self.frame,
             emitter_count: self.emitters.len() as u32,
             radius: self.radius,
@@ -1021,7 +1102,7 @@ impl Render {
             bloom: [
                 BLOOM_THRESHOLD,
                 BLOOM_KNEE,
-                (BLOOM + flash_bloom * flash) * style.bloom / self.down.len() as f32,
+                (BLOOM + flash_bloom * flash) * style.bloom / self.targets.down.len() as f32,
                 256.0,
             ],
             post: [EXPOSURE, 1.4 / 255.0, style.vignette, 1.0],
@@ -1276,6 +1357,40 @@ mod tests {
                 white < total / 50,
                 "{mode:?}: {white} of {total} clip to white"
             );
+        }
+    }
+
+    #[test]
+    fn a_resize_draws_the_next_frame_whole_at_the_new_size() {
+        let (gpu, _) = Gpu::new().expect("this test needs a GPU");
+        let fields = Fields::new(&gpu);
+        known_field(&gpu, &fields);
+        let mut render = Render::new(&gpu, 320, 180);
+        let mut camera = Camera::new(320.0 / 180.0);
+        let drive = Drive {
+            level: 0.5,
+            ..Drive::default()
+        };
+
+        // A width whose rows pad in the readback, then back to the first.
+        for (width, height) in [(320, 180), (200, 120), (320, 180)] {
+            render.resize(width, height);
+            camera.set_aspect(width as f32 / height as f32);
+            assert_eq!(render.size(), (width, height));
+
+            let frame = render.frame;
+            let buffer = render.draw(&fields, &drive, &camera);
+            let pixels = frame_of(&gpu, buffer, width, height);
+            assert_eq!(render.frame, frame + 1, "the draw's own state carries on");
+
+            let px = pixels.as_chunks::<4>().0;
+            assert_eq!(px.len(), (width * height) as usize);
+            assert!(
+                px.iter().all(|p| p[3] == 255),
+                "{width}x{height}: alpha isn't 255"
+            );
+            let lit = px.iter().filter(|p| p[..3].iter().any(|&c| c > 40)).count();
+            assert!(lit > px.len() / 50, "{width}x{height}: only {lit} lit");
         }
     }
 

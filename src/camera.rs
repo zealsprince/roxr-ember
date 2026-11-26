@@ -71,6 +71,11 @@ const PITCH_LIMIT: f32 = 1.25;
 /// Seconds for a released drag to fall to about a third of itself.
 const EASE: f32 = 1.1;
 
+/// The widest a tall picture's vertical field of view opens, in radians.
+/// Past this the perspective bends the scene at the top and bottom more
+/// than the extra height is worth.
+const TALL_FOV: f32 = 1.75;
+
 /// Where a drag started: the pointer, and the offset the orbit had then.
 #[derive(Clone, Copy, Debug)]
 struct Grab {
@@ -82,7 +87,8 @@ pub struct Camera {
     pub eye: Vec3,
     pub target: Vec3,
     pub up: Vec3,
-    /// Vertical field of view, in radians.
+    /// Vertical field of view in a picture at least as wide as it's tall,
+    /// in radians. A taller one widens it, see [`Camera::fov`].
     pub fov_y: f32,
     /// Width over height of the output.
     pub aspect: f32,
@@ -96,6 +102,9 @@ pub struct Camera {
     grab: Option<Grab>,
     /// The point a following camera is told to keep in frame.
     follow: Vec3,
+    /// Whether the idle motion runs. Off, the eye holds where the motion
+    /// had it and moves only for a drag or the point it follows.
+    drift: bool,
 }
 
 impl Camera {
@@ -116,6 +125,7 @@ impl Camera {
             offset: Vec2::ZERO,
             grab: None,
             follow: Vec3::ZERO,
+            drift: true,
         };
         camera.place();
         camera
@@ -132,6 +142,19 @@ impl Camera {
         self.view
     }
 
+    /// Lets the idle motion run, or holds it where it is. Either way the
+    /// eye doesn't jump: the motion stops or starts again from here.
+    pub fn set_drift(&mut self, on: bool) {
+        self.drift = on;
+    }
+
+    /// The width over height of the picture, from the next update on.
+    pub fn set_aspect(&mut self, aspect: f32) {
+        if aspect.is_finite() && aspect > 0.0 {
+            self.aspect = aspect;
+        }
+    }
+
     /// The point a following camera keeps in frame, in sides. Other views
     /// look at the centre whatever this says.
     pub fn follow(&mut self, point: Vec3) {
@@ -142,8 +165,10 @@ impl Camera {
     /// is pressed over the target the orbit turns with it, and a press that
     /// wanders off the target holds where it got to.
     pub fn update(&mut self, drive: &Drive, dt: f32) {
-        self.clock += dt;
-        self.turn = (self.turn + IDLE_TURN * dt) % TAU;
+        if self.drift {
+            self.clock += dt;
+            self.turn = (self.turn + IDLE_TURN * dt) % TAU;
+        }
 
         match (drive.pressed, drive.pointer) {
             (true, Some([x, y])) => {
@@ -205,10 +230,23 @@ impl Camera {
         self.up = turn * Vec3::Y;
     }
 
+    /// The vertical field of view the picture is drawn with. In a picture
+    /// taller than it's wide it opens up, so the width still takes in what
+    /// a square picture's does and a tall pane doesn't crop the scene to a
+    /// sliver of its middle.
+    pub fn fov(&self) -> f32 {
+        if self.aspect >= 1.0 {
+            return self.fov_y;
+        }
+
+        let half = (self.fov_y * 0.5).tan() / self.aspect.max(0.05);
+        (2.0 * half.atan()).min(TALL_FOV)
+    }
+
     pub fn view_projection(&self) -> Mat4 {
         let view = view::look_at_mat4(self.eye, self.target, self.up);
         // NDC y up and z from 0 to 1, as the march unprojects it.
-        let projection = proj::directx::perspective(self.fov_y, self.aspect, 0.01, 10.0);
+        let projection = proj::directx::perspective(self.fov(), self.aspect, 0.01, 10.0);
         projection * view
     }
 }
@@ -245,6 +283,18 @@ mod tests {
 
         assert!((clip.x / clip.w).abs() < 1e-5);
         assert!((clip.y / clip.w).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_tall_picture_keeps_a_square_ones_width() {
+        let wide = Camera::new(16.0 / 9.0);
+        assert_eq!(wide.fov(), wide.fov_y);
+
+        // Half as wide as tall: the width sees what a square's does.
+        let tall = Camera::new(0.5);
+        let across = (tall.fov() * 0.5).tan() * tall.aspect;
+        assert!((across - (tall.fov_y * 0.5).tan()).abs() < 1e-5);
+        assert!(Camera::new(0.01).fov() <= TALL_FOV);
     }
 
     #[test]
@@ -311,6 +361,26 @@ mod tests {
             last = now;
         }
         assert!(last < 0.02, "still {last} from the idle orbit");
+    }
+
+    #[test]
+    fn drift_off_holds_the_eye_and_on_carries_on_from_there() {
+        let mut camera = Camera::new(1.0);
+        for _ in 0..60 {
+            camera.update(&Drive::default(), DT);
+        }
+
+        camera.set_drift(false);
+        let held = camera.eye;
+        for _ in 0..120 {
+            camera.update(&Drive::default(), DT);
+        }
+        assert!(camera.eye.distance(held) < 1e-6, "{held} to {}", camera.eye);
+
+        camera.set_drift(true);
+        camera.update(&Drive::default(), DT);
+        let moved = camera.eye.distance(held);
+        assert!(moved > 0.0 && moved < 0.01, "a jump of {moved}");
     }
 
     #[test]

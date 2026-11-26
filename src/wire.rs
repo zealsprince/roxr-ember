@@ -61,6 +61,25 @@ struct Line {
     texture: Option<TextureHello>,
     spectrum: Option<SpectrumHello>,
     palette: Option<PaletteLine>,
+    /// hello's `frames`, the mapping's size, from a rox told the renderer
+    /// resizes.
+    frames: Option<Size>,
+    /// A size to draw at from the next frame on.
+    size: Option<Size>,
+    /// Every setting the manifest declares, in hello or on a line of its own.
+    settings: Option<Values>,
+}
+
+/// The settings rox sends, by key, each value as the manifest's type has it.
+pub type Values = serde_json::Map<String, serde_json::Value>;
+
+/// A width and a height, as `frames` and a `size` line carry them.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct Size {
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
 }
 
 fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<serde_json::Value>, D::Error> {
@@ -184,6 +203,13 @@ pub struct Hello {
     pub texture: Option<TextureHello>,
     /// Where the spectrum is, for a renderer granted it.
     pub spectrum: Option<SpectrumHello>,
+    /// The mapping's size, the most a frame can be drawn at, from a rox
+    /// that knows Ember resizes. None from an older rox, whose mapping is
+    /// `width` by `height`.
+    pub frames: Option<Size>,
+    /// The target's settings, every one the manifest declares. None from a
+    /// rox that doesn't send them.
+    pub settings: Option<Values>,
 }
 
 /// The theme's lines since the main loop last looked.
@@ -822,6 +848,9 @@ struct Inbox {
     mapper: Mapper,
     hello: Option<Hello>,
     themes: Themes,
+    /// The newest `size` and `settings` lines the main loop hasn't taken.
+    size: Option<Size>,
+    settings: Option<Values>,
     paused: bool,
     closed: bool,
 }
@@ -845,7 +874,14 @@ impl Inbox {
                 cover,
                 texture: line.texture,
                 spectrum: line.spectrum,
+                frames: line.frames,
+                settings: line.settings,
             });
+        } else if let Some(size) = line.size {
+            self.size = Some(size);
+        } else if let Some(settings) = line.settings {
+            // Always the whole set, so the newest replaces any unread one.
+            self.settings = Some(settings);
         } else if let Some(cover) = line.cover {
             // A counter, or null for no cover. Anything else isn't a cover
             // line this version knows.
@@ -985,6 +1021,29 @@ impl Wire {
     /// The newest whole write of the spectrum, for the next take.
     pub fn spectrum(&self, snapshot: Snapshot, age: Option<f32>) {
         self.shared.0.lock().unwrap().mapper.spectrum(snapshot, age);
+    }
+
+    /// The newest size rox told since the last call, if it told one.
+    pub fn size(&self) -> Option<Size> {
+        self.shared.0.lock().unwrap().size.take()
+    }
+
+    /// The newest settings since the last call, if any came.
+    pub fn settings(&self) -> Option<Values> {
+        self.shared.0.lock().unwrap().settings.take()
+    }
+
+    /// Takes `line` as if rox had written it, on this thread and at once,
+    /// for a test or a preview standing in for rox.
+    pub fn line(&self, line: &[u8]) {
+        let (inbox, wake) = &*self.shared;
+        inbox.lock().unwrap().take(line);
+        wake.notify_all();
+    }
+
+    /// A wire that reads `reader` in place of stdin.
+    pub fn reading(reader: impl BufRead + Send + 'static) -> Wire {
+        Wire::spawn(move || reader)
     }
 }
 

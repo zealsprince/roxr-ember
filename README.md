@@ -4,7 +4,7 @@ Ember is a renderer for [rox](https://github.com/zealsprince/rox), a desktop mus
 
 ## Requirements
 
-- Linux, with a GPU and Vulkan driver that can bind `R16Float` 3D textures for storage. Each render target takes about 730 MB of video memory.
+- Linux, with a GPU and Vulkan driver that can bind `R16Float` 3D textures for storage. Each render target takes about 480 MB of video memory drawing at 1280x720 and about 740 MB at 3840x2160. Once a target has drawn at a size it keeps that much until it stops.
 - macOS (Metal) and Windows (Direct3D 12) are untested. Ember has code for both that draws through rox's shared memory, but it has never been built or run on either.
 - To build it: Nix with flakes, or Rust 1.90 or later. Without Nix, the binary needs the system's Vulkan loader (`libvulkan.so.1`), and the preview needs `pkg-config` and ALSA's development files. The flake's dev shell has all of these.
 
@@ -35,10 +35,23 @@ This builds `roxr-ember` in release and lays out the same package in `dist/roxr-
    ```
 3. Ember lists on the Renderers page, switched off.
 4. Give it somewhere to draw. A Renderer panel shows it filling a panel: with design mode on, the Panels menu lists Renderer under Visualizers, and Pick a Renderer offers Ember. Or add a Canvas panel, right-click its empty stage in design mode and pick Add Render Target > Ember.
-5. Ember's card comes up. It lists the signals Ember follows and says it gets the theme's colours, the playing track's cover and the music's spectrum. Switch it on there.
+5. Ember's card comes up. It lists the signals Ember follows, says it gets the theme's colours, the playing track's cover and the music's spectrum, and says whether it runs in rox's sandbox. Switch it on there.
 6. On a canvas, rox offers to add the signals below that its pool doesn't have yet. Accept, leave design mode and play something.
 
 The plugins folder has to be on a filesystem that lets programs run. On one mounted `noexec` the start fails with "Permission denied".
+
+## Settings
+
+Each render target has its own settings, in the canvas inspector or a Renderer panel's settings, and a change shows on the next frame without starting Ember again:
+
+| Setting | Does |
+|---|---|
+| Scene | Which scene Ember draws, as under Modes. The gas carries over to the new scene, the camera glides to its view and the colours ease over a second |
+| Colours | Where the colours come from: the cover, the theme, or Ember's own, as under Colours |
+| Calm to Wild | How hard the music moves the scene, 0 to 100. At 50 it's Ember as designed. Towards Calm a quiet passage sinks and soft hits don't flare; towards Wild a quiet passage lifts and soft hits flare too |
+| Camera Drift | Whether the camera moves on its own. Off, it holds where it is and moves only when you drag it, or in Head to follow the head |
+
+Ember draws at the size of its pane or item, and follows it when it's resized, without starting again. The simulation carries on through a resize.
 
 ## What it reacts to
 
@@ -76,13 +89,13 @@ Without the spectrum each band is read against its own range the same way, and E
 
 ## Colours
 
-Each jet takes a colour from its place along the spectrum, and its gas keeps that colour, so jets stay told apart where they cross. Every jet's light runs from a deep shade of its colour at the edges to near white at its hottest root. Where the colours come from is the `EMBER_COLOURS` setting:
+Each jet takes a colour from its place along the spectrum, and its gas keeps that colour, so jets stay told apart where they cross. Every jet's light runs from a deep shade of its colour at the edges to near white at its hottest root. Where the colours come from is the Colours setting:
 
-| Value | Colours |
-|---|---|
-| `cover` (the default) | The playing track's cover, then rox's theme, then Ember's own |
-| `palette` | rox's theme alone, then Ember's own |
-| `own` | Ember's own, which each mode has its own of |
+| Choice | Value | Colours |
+|---|---|---|
+| Cover (the default) | `cover` | The playing track's cover, then rox's theme, then Ember's own |
+| Theme | `palette` | rox's theme alone, then Ember's own |
+| Ember's Own | `own` | Ember's own, which each mode has its own of |
 
 Ember's own colours, from the bass to the highs:
 
@@ -97,7 +110,7 @@ From a cover, Ember takes its dominant colours, orders them round the colour whe
 
 ## Modes
 
-The `EMBER_MODE` setting picks the scene:
+The Scene setting picks the scene:
 
 | Value | Scene |
 |---|---|
@@ -130,8 +143,9 @@ It reads MP3, FLAC, WAV, Ogg Vorbis and AAC in MP4, and themes itself from the f
 | `--cover IMAGE` | Themes from a JPEG or PNG instead of the file's cover |
 | `--no-cover` | Draws as if the track had no cover |
 | `--palette ACCENT,HIGHLIGHT[,BACKGROUND]` | Stands in for rox's theme with these colours, as `#rrggbb`: dark, or light when the background is |
-| `--colours cover\|palette\|own` | Where colours come from, as `EMBER_COLOURS` |
-| `--mode jets\|row\|ribbons\|head\|ink` | The scene, as `EMBER_MODE` |
+| `--colours cover\|palette\|own` | Where colours come from, as the Colours setting |
+| `--mode jets\|row\|ribbons\|head\|ink` | The scene, as the Scene setting |
+| `--set KEY=VALUE` | A setting as rox sends it, by its key: `mode`, `colours`, `wild` from 0 to 100, `camera_drift` as `true` or `false`. Repeat it for more than one |
 | `--no-beat` | Leaves Ember's own beat out, so flares come from the onset alone |
 | `--no-spectrum` | Leaves the spectrum out, so the jets follow the three bands as with a rox that doesn't lend it |
 | `--reduce peak\|mean` | Has every jet follow its slice's loudest note, or how much of it sounds, instead of the two mixed |
@@ -145,26 +159,30 @@ ffmpeg -framerate 30 -i frames/frame-%05d.ppm -c:v libx264 -pix_fmt yuv420p trac
 
 `--frames` counts 60 Hz steps from `--start` seconds, and `--every 2` keeps every second one, so this is 30 seconds of video at 30 frames a second. The images are PPM, numbered from `frame-00001.ppm`. `--size` runs from 16x16 to 3840x2160 and defaults to 1280x720. A file's render stops three seconds after the track ends.
 
+In a render, `--resize WxH@SECONDS` draws at another size from that many seconds after `--start`, as a resized pane would, and `--set KEY=VALUE@SECONDS` changes a setting then. Both repeat, and the images after a resize are the new size.
+
 Given a file and `--bursts` instead, the preview draws nothing. It runs the track five ways, the three bands with rox's onset alone and with Ember's beat, and the spectrum with each jet reading its slice's mean, its peak and the mix Ember uses. For each it counts the flares and says how far every jet swings in a typical second, how often it sits pinned at the top, how many jets move in a typical second, and how alike neighbouring jets move. `--start` and `--frames` narrow it to a passage. Given `--row SECONDS`, it prints the 128 values of the spectrum's log row it works out at that point of the file, to hold against the row rox writes.
 
 ## Environment variables
 
 Under rox, Ember reads these from rox's environment. rox hands a renderer only a fixed list of its variables, so start rox with the ones you set named in `ROX_PLUGIN_ENV`, as in `ROX_PLUGIN_ENV=EMBER_MODE,EMBER_NO_SPECTRUM`.
 
+`EMBER_MODE` and `EMBER_COLOURS` are for development: set, each wins over its setting on every target, and the log says so once.
+
 | Variable | Does |
 |---|---|
-| `EMBER_COLOURS=cover\|palette\|own` | Where the jets' colours come from, as under Colours |
-| `EMBER_MODE=jets\|row\|ribbons\|head\|ink` | The scene, as under Modes |
+| `EMBER_COLOURS=cover\|palette\|own` | Where the jets' colours come from, over the Colours setting |
+| `EMBER_MODE=jets\|row\|ribbons\|head\|ink` | The scene, over the Scene setting |
 | `EMBER_NO_TEXTURE=1` | Draws into rox's shared memory even when rox lends a GPU texture |
 | `EMBER_NO_SPECTRUM=1` | Leaves rox's spectrum alone, so the jets follow the three bands, for comparing the two |
 | `EMBER_FREEZE=<seconds>` | Holds the scene still from that many seconds on. With nothing playing and ten seconds or more, the frame is usually the same on every run, so the two ways of drawing can be compared pixel for pixel. Sooner, it still holds gas coloured while rox's theme eased in, which lands at a slightly different moment each run |
 | `WGPU_BACKEND`, `WGPU_ADAPTER_NAME` | wgpu's own: the graphics API (`vulkan`, `metal`, `dx12`) and part of the GPU's name. They apply whenever Ember isn't drawing into rox's texture. The preview window reads only `WGPU_BACKEND` |
 
-Every ten seconds Ember writes a line to rox's log with its frame rate, its GPU timings, which way the frames went, the range each signal covered, the flares, and with the spectrum how many writes it read a second, how old they were when read, and each jet's range.
+Every ten seconds Ember writes a line to rox's log with its frame rate, its GPU timings, which way the frames went and at what size, the range each signal covered, the flares, and with the spectrum how many writes it read a second, how old they were when read, and each jet's range.
 
 ## How it works
 
-The gas is a fluid simulation on a 3D grid around the sphere, stepped on the GPU on Ember's own 60 Hz clock: the jets push it out, curl noise and vorticity confinement fold it, and nothing pulls it any one way. Four million particles ride the gas, laid in order along a few lines across each jet's root, so the flow draws them out into thin sheets that fold and roll. Each frame adds up how densely they lie on every pixel, and that density is what glows: bright where a sheet folds or is seen edge on, faint where it's seen face on. The grid is ray-marched beneath them as a thin haze, and a blurred copy of the density fills the gaps with a soft veil. Each step reads rox's spectrum once, from a block of shared memory rox writes on its own clock, and holds the last write when rox hasn't made a new one. rox lends Ember a block of shared memory for frames and, on Linux, a GPU texture. When the texture can be used, the draw's last pass writes straight into it and rox shows it with no copy through the CPU. Otherwise Ember reads each frame back from the GPU into the shared memory. The protocol is rox's renderer guide, `docs/03-implementation/11-renderers.md` in the rox repository. Ember implements it on its own and uses none of rox's code. Its own code opens no files and no network connections.
+The gas is a fluid simulation on a 3D grid around the sphere, stepped on the GPU on Ember's own 60 Hz clock: the jets push it out, curl noise and vorticity confinement fold it, and nothing pulls it any one way. Four million particles ride the gas, laid in order along a few lines across each jet's root, so the flow draws them out into thin sheets that fold and roll. Each frame adds up how densely they lie on every pixel, and that density is what glows: bright where a sheet folds or is seen edge on, faint where it's seen face on. The grid is ray-marched beneath them as a thin haze, and a blurred copy of the density fills the gaps with a soft veil. Each step reads rox's spectrum once, from a block of shared memory rox writes on its own clock, and holds the last write when rox hasn't made a new one. rox lends Ember a block of shared memory for frames and, on Linux, a GPU texture, both at the largest size the target can reach. When the texture can be used, the draw's last pass writes straight into its top-left corner at the target's size and rox shows that corner with no copy through the CPU. Otherwise Ember reads each frame back from the GPU into the shared memory, at the frame's own size. When the target is resized the draw makes its images again at the new size; the simulation's grid and particles don't depend on the size and carry on as they were. The protocol is rox's renderer guide, `docs/03-implementation/11-renderers.md` in the rox repository. Ember implements it on its own and uses none of rox's code. Its own code opens no files and no network connections.
 
 ## Licence
 

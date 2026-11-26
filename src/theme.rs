@@ -86,7 +86,7 @@ const JET_CHROMA: f32 = 0.11;
 /// printed matter and their colours read dull as light.
 const CHROMA_BOOST: f32 = 1.5;
 
-/// Where colours come from, the `EMBER_COLOURS` setting.
+/// Where colours come from: the Colours setting, or `EMBER_COLOURS`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Colours {
     /// The cover, then rox's theme, then Ember's own spectrum.
@@ -113,16 +113,13 @@ impl Colours {
             .find(|c| c.name() == name)
     }
 
-    /// The setting `EMBER_COLOURS` names, or the cover. A name Ember
-    /// doesn't know is said in the log and the cover used.
-    pub fn from_env() -> Colours {
-        match std::env::var("EMBER_COLOURS") {
-            Ok(name) => Colours::from_name(name.trim()).unwrap_or_else(|| {
-                log::info!("EMBER_COLOURS={name} isn't cover, palette or own, using the cover");
-                Colours::Cover
-            }),
-            Err(_) => Colours::Cover,
-        }
+    /// What `EMBER_COLOURS=name` names, or the cover. A name Ember doesn't
+    /// know is said in the log and the cover used.
+    pub fn from_env_value(name: &str) -> Colours {
+        Colours::from_name(name.trim()).unwrap_or_else(|| {
+            log::info!("EMBER_COLOURS={name} isn't cover, palette or own, using the cover");
+            Colours::Cover
+        })
     }
 }
 

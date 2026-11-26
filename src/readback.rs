@@ -99,12 +99,13 @@ pub struct Cost {
     pub copy: Duration,
 }
 
-/// Waits for `buffer`, which the draw submitted a copy into, and writes it
-/// to rox's slot as frame `n`. Returns the slot and what it cost.
+/// Waits for `buffer`, which the draw submitted a copy of a `width` by
+/// `height` frame into, and writes it to rox's slot as frame `n` at that
+/// size. Returns the slot and what it cost.
 pub fn publish(
     gpu: &Gpu,
     buffer: &wgpu::Buffer,
-    width: u32,
+    (width, height): (u32, u32),
     writer: &mut Writer,
     n: u64,
 ) -> Result<(u32, Cost), String> {
@@ -131,7 +132,7 @@ pub fn publish(
         let row = width as usize * 4;
         let padded = padded_row(width) as usize;
 
-        writer.frame(n, |pixels| {
+        writer.frame_at(n, width, height, |pixels| {
             if row == padded {
                 pixels.copy_from_slice(&data[..pixels.len()]);
             } else {
