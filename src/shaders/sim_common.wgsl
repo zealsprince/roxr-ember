@@ -52,8 +52,9 @@ struct Params {
 
     lifetime: u32,
     particles: u32,
-    _pad0: u32,
-    _pad1: u32,
+    // The fade's norm: 2 a sphere, higher a box with rounded corners.
+    fade_power: f32,
+    _pad: u32,
 
     // xyz the origin in cells from the centre, w the energy, a flare over 1.
     origins: array<vec4<f32>, 12>,
@@ -86,7 +87,8 @@ fn clamped(id: vec3<i32>) -> vec3<i32> {
 // How much jet `e` covers the point p, 0..1: full along its axis at the
 // root, falling off across its width and out to its depth. It starts a
 // cell and a half behind the origin, so the root sits on the sphere with no
-// gap.
+// gap. With no sphere to hide where it starts, it swells in over most of
+// its depth instead, so the root isn't a hard-edged lump of glow.
 fn jet(e: u32, p: vec3<f32>) -> f32 {
     let d = p - params.origins[e].xyz;
     let dir = params.directions[e].xyz;
@@ -96,14 +98,22 @@ fn jet(e: u32, p: vec3<f32>) -> f32 {
     }
 
     let across = length(d - dir * along) / params.jet_width;
-    let start = smoothstep(-1.5, 0.0, along);
+    let swell = select(0.0, 0.6 * params.jet_depth, params.radius <= 0.0);
+    let start = smoothstep(-1.5, swell, along);
     let end = 1.0 - smoothstep(0.4 * params.jet_depth, params.jet_depth, along);
     return exp(-across * across) * start * end;
 }
 
-// How far into the fade towards the faces p is, 0..1.
+// How far into the fade towards the faces p is, 0..1, by the mode's norm.
 fn faded(p: vec3<f32>) -> f32 {
-    return smoothstep(params.fade_from, params.fade_to, length(p));
+    var d = length(p);
+    if (params.fade_power > 2.0) {
+        let half = 0.5 * f32(params.n);
+        let a = abs(p) / half;
+        let k = params.fade_power;
+        d = half * pow(pow(a.x, k) + pow(a.y, k) + pow(a.z, k), 1.0 / k);
+    }
+    return smoothstep(params.fade_from, params.fade_to, d);
 }
 
 // The velocity's curl at a cell, by central differences, with the grid's

@@ -89,7 +89,7 @@ impl Scene {
 
         let sim = Sim::with_mode(gpu, setup.mode);
         let mut render = Render::new(gpu, width, height);
-        render.set_sphere(sim.radius());
+        render.set_mode(sim.mode());
 
         Scene {
             gpu: gpu.clone(),
@@ -107,7 +107,7 @@ impl Scene {
     /// A new output size. The simulation carries on.
     pub fn resize(&mut self, width: u32, height: u32) {
         self.render = Render::new(&self.gpu, width, height);
-        self.render.set_sphere(self.sim.radius());
+        self.render.set_mode(self.sim.mode());
         self.camera.aspect = width as f32 / height as f32;
     }
 

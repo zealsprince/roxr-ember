@@ -5,13 +5,16 @@
 // misses it. Density absorbs and scatters the vents' light, heat glows
 // along the ramp in the gas's own colour. Each ray starts at a random
 // fraction of a step, new every frame, so the steps show as grain instead
-// of bands. The particles are added over this afterwards.
+// of bands. The particles' light, resolved from their density image and
+// its veil, is added over the result.
 
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var smoke: texture_3d<f32>;
 @group(0) @binding(2) var light: texture_3d<f32>;
 @group(0) @binding(3) var filtered: sampler;
 @group(0) @binding(4) var hdr: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(5) var density: texture_2d<f32>;
+@group(0) @binding(6) var veil: texture_2d<f32>;
 
 // The heat below which gas stops glowing. Up, jets end sooner and their
 // trails go dark; down, every wisp keeps a faint glow.
@@ -20,16 +23,25 @@ const FLAME_FLOOR: f32 = 0.06;
 // How close to the eye the gas fades out, from gone to full, in sides.
 const NEAR: vec2<f32> = vec2<f32>(0.4, 0.62);
 
-// Enough for the ball's diameter at the shortest step.
-const MAX_STEPS: u32 = u32(2.0 * FADED / CELL) + 1u;
+// Enough for the box's diagonal at the shortest step.
+const MAX_STEPS: u32 = u32(3.47 * FADED / CELL) + 1u;
 
 // The radius past which everything has faded out, in sides.
 const FADED: f32 = 0.49;
 
-// Where a ray enters and leaves the ball everything visible lies in, as
-// distances along it: the cube's corners hold nothing, so no step is spent
-// there. A miss is an empty span.
+// Where a ray enters and leaves the shape everything visible lies in, as
+// distances along it: a ball for a round fade, so the cube's corners cost
+// no steps, and the box itself for a boxy one. A miss is an empty span.
 fn cube(origin: vec3<f32>, dir: vec3<f32>) -> vec2<f32> {
+    if (params.fade.x > 2.0) {
+        let inverse = 1.0 / dir;
+        let a = (vec3<f32>(-FADED) - origin) * inverse;
+        let b = (vec3<f32>(FADED) - origin) * inverse;
+        let near = max(max(min(a.x, b.x), min(a.y, b.y)), min(a.z, b.z));
+        let far = min(min(max(a.x, b.x), max(a.y, b.y)), max(a.z, b.z));
+        return vec2<f32>(max(near, 0.0), far);
+    }
+
     let b = dot(origin, dir);
     let h = b * b - (dot(origin, origin) - FADED * FADED);
     if (h < 0.0) {
@@ -101,6 +113,26 @@ fn surface(n: vec3<f32>, dir: vec3<f32>, beside: vec3<f32>) -> vec3<f32> {
     let lit = tint * threads * params.sphere.x * (0.15 + min(wide.w, 1.5));
     let rim = tint * pow(1.0 - facing, 4.0) * params.sphere.y * min(wide.w + 0.2, 1.0);
     return body + vent + lit + rim;
+}
+
+// The density below which particles fade faster than their count: a lone
+// particle or a thin scatter sinks into the dark while a fold, where many
+// lie, shines at its full count. Up, more black between strands; down,
+// every grain shows.
+const KNEE: f32 = 0.6;
+
+// The density image over a 3x3 tent round a pixel, so one particle spreads
+// over its neighbours and reads as glow instead of a dot.
+fn tent(pixel: vec2<i32>) -> vec4<f32> {
+    let last = vec2<i32>(params.size) - 1;
+    var sum = vec4<f32>(0.0);
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let w = f32((2 - abs(x)) * (2 - abs(y)));
+            sum += textureLoad(density, clamp(pixel + vec2<i32>(x, y), vec2<i32>(0), last), 0) * w;
+        }
+    }
+    return sum / 16.0;
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -178,7 +210,23 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
 
-    let colour = light_sum + through * behind;
+    // The particles' light, from how densely they lie on this pixel: their
+    // average colour times their count, burning towards white where the
+    // count runs past the resolve's knee, and the blurred count as a veil
+    // round them. They're light in the gas, so the smoke doesn't hide
+    // them, and the sphere already left out the ones behind it.
+    let d = tent(vec2<i32>(id.xy));
+    let count = d.a;
+    let hue = d.rgb / max(count, 1e-5);
+    let lit = count * count / (count + KNEE);
+    // White grows with the count past the knee but levels off, so a few
+    // pixels where strands happen to cross can't flare into specks.
+    let over = max(count - params.resolve.y, 0.0);
+    let white = over / (1.0 + over) * params.resolve.z;
+    let haze = textureSampleLevel(veil, filtered, uv, 0.0).rgb;
+    let particles = (hue * lit + vec3<f32>(white)) * params.resolve.x + haze * params.resolve.w;
+
+    let colour = light_sum + through * behind + particles;
     let safe = clamp(finite(colour), vec3<f32>(0.0), vec3<f32>(params.bloom.w));
     textureStore(hdr, vec2<i32>(id.xy), vec4<f32>(safe, 1.0));
 }

@@ -352,14 +352,14 @@ fn time(gpu: &Gpu) {
         } else {
             String::new()
         };
-        println!("  {name:<10} {:.3}{note}", sum / runs);
+        println!("  {name:<16} {:.3}{note}", sum / runs);
     }
     println!(
-        "  step       {:.3} first pass start to last pass end, worst {worst:.3}",
+        "  step             {:.3} first pass start to last pass end, worst {worst:.3}",
         total / runs
     );
     println!(
-        "  wall       {:.3} encode, submit and wait, on the CPU's clock",
+        "  wall             {:.3} encode, submit and wait, on the CPU's clock",
         wall / runs
     );
 }

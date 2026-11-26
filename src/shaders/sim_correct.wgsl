@@ -1,12 +1,14 @@
-// The MacCormack correction of the smoke's advection, right after it. The
-// plain pass sampled the old smoke at the traced point, and trilinear
-// sampling blurs. Here the advected smoke is traced forward again, and half
-// the difference between where that lands and the old smoke is the blur,
-// which is added back. Where the result leaves the range of the old smoke's
-// cells around the traced point, the plain answer stands instead: clamping
-// there leaves combs of stripes across fast flames, and falling back
-// doesn't. Reads velocity (the old one), the old smoke and the
-// advected smoke, writes the step's smoke.
+// The MacCormack correction of a field's advection, right after it, run
+// once for the smoke and once for the velocity. `LIMIT`, the bound the
+// result is kept in, is prepended per field. The plain pass sampled the old
+// field at the traced point, and trilinear sampling blurs. Here the
+// advected field is traced forward again, and half the difference between
+// where that lands and the old field is the blur, which is added back.
+// Where the result leaves the range of the old field's cells around the
+// traced point, the plain answer stands instead: clamping there leaves
+// combs of stripes across fast flames, and falling back doesn't. Reads
+// velocity (the old one), the old field and the advected one, writes the
+// step's field.
 
 @group(0) @binding(1) var velocity_in: texture_3d<f32>;
 @group(0) @binding(2) var smoke_in: texture_3d<f32>;
@@ -64,6 +66,5 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let outside = any(corrected < low) || any(corrected > high);
     corrected = select(corrected, plain, outside);
 
-    let limit = max(params.max_density, params.max_heat);
-    textureStore(smoke_out, id, tame(corrected, 2.0 * limit));
+    textureStore(smoke_out, id, tame(corrected, LIMIT));
 }

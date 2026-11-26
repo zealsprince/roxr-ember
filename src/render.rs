@@ -1,9 +1,10 @@
-//! The draw: a light volume, the volume march into an HDR image, the
-//! particles added over it as streaks, a bloom chain and the post pass into
-//! the rgba8 image the readback maps. The march, the light and the bloom are
-//! compute, each step in a pass of its own, since wgpu puts no barrier
-//! between dispatches in one pass. The particles are lines in a render pass,
-//! blended additively into the HDR image.
+//! The draw: the particles added up into a density image, a blurred copy
+//! of it for the veil, a light volume, the volume march into an HDR image
+//! with the particles' light resolved from their density, a bloom chain and
+//! the post pass into the rgba8 image the readback maps. Everything but the
+//! particles is compute, each step in a pass of its own, since wgpu puts no
+//! barrier between dispatches in one pass. The particles are lines in a
+//! render pass, blended additively into the density image.
 //!
 //! The sphere at the centre is dark. The jets light it at their vents and
 //! light the smoke near their roots, each in its own colour, and the gas
@@ -46,8 +47,8 @@ const STEP: f32 = 1.5 * CELL;
 // The look. Each says what an eye sees change when it moves.
 
 /// How bright gas glows per unit of heat. Up, the volume's haze brightens
-/// against the streaks; down, it sinks behind them.
-const EMISSION: f32 = 18.0;
+/// against the particles' strands; down, it sinks behind them.
+const EMISSION: f32 = 3.0;
 /// What a pulse's flash adds to `EMISSION` for its few frames.
 const FLASH_EMISSION: f32 = 3.0;
 /// How steeply brightness follows heat. Higher, only the jets' hot cores
@@ -66,18 +67,35 @@ const VENT_GLOW: f32 = 2.2;
 /// How much light smoke scatters rather than absorbs.
 const ALBEDO: f32 = 0.6;
 /// How quickly smoke blocks light, per unit of density. Low: the volume is
-/// a thin veil under the streaks rather than fog over them.
+/// a thin veil under the strands rather than fog over them.
 const EXTINCTION: f32 = 9.0;
-/// A particle's brightness at 1080 lines, scaled with the image's height so
-/// the streaks fill in the same at any size. Up, the jets go solid light;
-/// down, they thin to separate hairs.
-const PARTICLE_GLOW: f32 = 0.1;
+/// A particle's weight in the density image at 1080 lines, scaled with the
+/// image's height so the count per pixel is the same at any size. Up, it's
+/// as if there were more of them: strands brighten and more of them pass
+/// the knees towards white; down, the thin ones sink into the dark.
+const PARTICLE_WEIGHT: f32 = 0.05;
+/// How bright a unit of particle density shines. Up, every strand
+/// brightens and the faint veils between folds come up out of the dark;
+/// down, only the folds and the roots show.
+const DENSITY_GLOW: f32 = 2.6;
+/// The density past which strands burn towards white, and how fast. Down,
+/// whole jets wash out pale; up, only the root and the densest crossings
+/// go white and the body keeps its colour.
+const WHITE_FROM: f32 = 1.2;
+const WHITE_GAIN: f32 = 1.2;
+/// How bright the veil, the blurred density, is added back. Up, a soft
+/// glow fills the gaps between strands; down, the gaps go black.
+const VEIL: f32 = 0.3;
 /// How long a streak is, in seconds of the particle's motion. Up, fast
 /// particles at the root draw long rays; down, everything is short dashes.
 const STREAK: f32 = 0.012;
-/// Energy to a place on the ramp for a particle. Up, more of the streaks
-/// burn white; down, they keep their hue.
-const PARTICLE_RAMP: f32 = 1.2;
+/// The place on the ramp a particle's colour is taken at. Up, paler and
+/// brighter; down, deeper and darker. White comes from density instead.
+const PARTICLE_RAMP: f32 = 0.9;
+/// Where the draw's fade towards the cube's faces starts and where it's
+/// full, in sides by the mode's norm. Down, the gas and the strands die out
+/// closer in; up, they run towards the frame's edges.
+const FADE: (f32, f32) = (0.37, 0.485);
 /// Where bloom starts, in HDR brightness, and how soft the start is. Down,
 /// more of the picture glows; up, only the roots do.
 const BLOOM_THRESHOLD: f32 = 0.9;
@@ -107,6 +125,8 @@ struct Params {
     bloom: [f32; 4],
     post: [f32; 4],
     particle: [f32; 4],
+    resolve: [f32; 4],
+    fade: [f32; 4],
     emitters: [[f32; 4]; MAX_JETS],
     colours: [[f32; 4]; MAX_JETS],
     back: [[f32; 4]; 2],
@@ -133,7 +153,7 @@ impl Image {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: HDR,
-            // A render target too, for the particles' streaks.
+            // A render target too, for the particles' density.
             usage: wgpu::TextureUsages::STORAGE_BINDING
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -207,12 +227,21 @@ pub struct Render {
     up_pipeline: wgpu::ComputePipeline,
     post_pipeline: wgpu::ComputePipeline,
     particle_pipeline: wgpu::RenderPipeline,
+    veil_across_pipeline: wgpu::ComputePipeline,
+    veil_down_pipeline: wgpu::ComputePipeline,
 
     _light_texture: wgpu::Texture,
     light: wgpu::TextureView,
     hdr: Image,
     down: Vec<Image>,
     up: Vec<Image>,
+    /// The particles' density at the output's size, its half and quarter,
+    /// and the quarter blurred across and then down, which is the veil.
+    density: Image,
+    density_half: Image,
+    density_quarter: Image,
+    veil_across: Image,
+    veil: Image,
 
     /// The bloom chain and post pass bind only images made here, so their
     /// groups are made once.
@@ -220,6 +249,7 @@ pub struct Render {
     down_groups: Vec<wgpu::BindGroup>,
     up_groups: Vec<wgpu::BindGroup>,
     post_group: wgpu::BindGroup,
+    veil_groups: [wgpu::BindGroup; 4],
     /// The post pass writing into an image lent from outside, rox's GPU
     /// texture, in place of `output`.
     lent_group: Option<wgpu::BindGroup>,
@@ -231,6 +261,7 @@ pub struct Render {
     /// What `set_emitters` last gave.
     emitters: Vec<Emitter>,
     radius: f32,
+    fade: f32,
     look: Look,
     /// Whether the draw is held, and the uniform it holds once it has one.
     holding: bool,
@@ -253,6 +284,8 @@ impl Render {
         let march_source = shader(include_str!("shaders/draw_march.wgsl"));
         let bloom_source = shader(include_str!("shaders/draw_bloom.wgsl"));
         let post_source = shader(include_str!("shaders/draw_post.wgsl"));
+        // The veil needs nothing in common, not even the uniform.
+        let veil_source = include_str!("shaders/draw_veil.wgsl");
 
         let light_pipeline = gpu.compute("draw light", &light_source, "main");
         let march_pipeline = gpu.compute("draw march", &march_source, "main");
@@ -262,6 +295,8 @@ impl Render {
         let post_pipeline = gpu.compute("draw post", &post_source, "main");
         let particle_pipeline =
             particle_pipeline(gpu, &shader(include_str!("shaders/draw_particles.wgsl")));
+        let veil_across_pipeline = gpu.compute("draw veil across", veil_source, "across");
+        let veil_down_pipeline = gpu.compute("draw veil down", veil_source, "down");
 
         let params = gpu.uniform("draw params", &Params::zeroed());
         let filtered = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
@@ -300,7 +335,45 @@ impl Render {
             .map(|level| Image::new(gpu, "draw bloom up", level.width, level.height))
             .collect();
 
+        let density = Image::new(gpu, "draw density", width, height);
+        let (half_w, half_h) = ((width / 2).max(1), (height / 2).max(1));
+        let (quarter_w, quarter_h) = ((width / 4).max(1), (height / 4).max(1));
+        let density_half = Image::new(gpu, "draw density half", half_w, half_h);
+        let density_quarter = Image::new(gpu, "draw density quarter", quarter_w, quarter_h);
+        let veil_across = Image::new(gpu, "draw veil across", quarter_w, quarter_h);
+        let veil = Image::new(gpu, "draw veil", quarter_w, quarter_h);
+
         let view = wgpu::BindingResource::TextureView;
+        // The density goes down by the bloom's own unweighted downsample,
+        // then is blurred across and down at a quarter of the size.
+        let chain = |pipeline: &wgpu::ComputePipeline, from: &Image, to: &Image| {
+            gpu.bind(
+                pipeline,
+                &[
+                    params.as_entire_binding(),
+                    wgpu::BindingResource::TextureView(&from.view),
+                    wgpu::BindingResource::Sampler(&filtered),
+                    wgpu::BindingResource::TextureView(&to.view),
+                ],
+            )
+        };
+        let blur = |pipeline: &wgpu::ComputePipeline, from: &Image, to: &Image| {
+            gpu.bind(
+                pipeline,
+                &[
+                    wgpu::BindingResource::TextureView(&from.view),
+                    wgpu::BindingResource::Sampler(&filtered),
+                    wgpu::BindingResource::TextureView(&to.view),
+                ],
+            )
+        };
+        let veil_groups = [
+            chain(&down_pipeline, &density, &density_half),
+            chain(&down_pipeline, &density_half, &density_quarter),
+            blur(&veil_across_pipeline, &density_quarter, &veil_across),
+            blur(&veil_down_pipeline, &veil_across, &veil),
+        ];
+
         let prefilter_group = gpu.bind(
             &prefilter_pipeline,
             &[
@@ -370,18 +443,27 @@ impl Render {
             up_pipeline,
             post_pipeline,
             particle_pipeline,
+            veil_across_pipeline,
+            veil_down_pipeline,
             _light_texture: light_texture,
             light,
             hdr,
             down,
             up,
+            density,
+            density_half,
+            density_quarter,
+            veil_across,
+            veil,
             prefilter_group,
             down_groups,
             up_groups,
             post_group,
+            veil_groups,
             lent_group: None,
             emitters: default_emitters(),
             radius: SPHERE_RADIUS,
+            fade: Mode::Jets.fade_power(),
             look: Look::DEFAULT,
             holding: false,
             held: None,
@@ -400,9 +482,11 @@ impl Render {
             .extend(emitters.iter().take(MAX_JETS).copied());
     }
 
-    /// The sphere's radius in sides, 0 for none, as the mode has it.
-    pub fn set_sphere(&mut self, radius: f32) {
-        self.radius = radius.max(0.0);
+    /// Draws the mode's scene: its sphere, if it has one, and the shape
+    /// everything fades out on.
+    pub fn set_mode(&mut self, mode: Mode) {
+        self.radius = mode.sphere(SPHERE_RADIUS);
+        self.fade = mode.fade_power();
     }
 
     /// Holds the draw on its last frame, grain and all, so every draw from
@@ -519,6 +603,8 @@ impl Render {
                 view(&self.light),
                 sampler,
                 view(&self.hdr.view),
+                view(&self.density.view),
+                view(&self.veil.view),
             ],
         );
 
@@ -544,14 +630,17 @@ impl Render {
             Some(group) if lent => group,
             _ => &self.post_group,
         };
+        // The particles go first: the veil and the march read their density.
+        self.draw_particles(encoder, &particle_group);
+
         let steps = self.steps(&light_group, &march_group, post);
         let last = steps.len() - 1;
         for (i, step) in steps.iter().enumerate() {
             let timestamp_writes = self.timer.as_ref().and_then(|timer| {
-                (i == 0 || i == last).then_some(wgpu::ComputePassTimestampWrites {
+                (i == last).then_some(wgpu::ComputePassTimestampWrites {
                     query_set: &timer.set,
-                    beginning_of_pass_write_index: (i == 0).then_some(0),
-                    end_of_pass_write_index: (i == last).then_some(1),
+                    beginning_of_pass_write_index: None,
+                    end_of_pass_write_index: Some(1),
                 })
             });
             {
@@ -564,36 +653,32 @@ impl Render {
                 let [x, y, z] = step.groups;
                 pass.dispatch_workgroups(x, y, z);
             }
-
-            // The streaks go over the march's image, before the bloom reads it.
-            if step.label == "march" {
-                self.draw_particles(encoder, &particle_group);
-            }
         }
         if let Some(timer) = &self.timer {
-            encoder.resolve_query_set(&timer.set, 0..4, &timer.resolve, 0);
+            encoder.resolve_query_set(&timer.set, 0..QUERIES, &timer.resolve, 0);
             encoder.copy_buffer_to_buffer(&timer.resolve, 0, &timer.read, 0, None);
         }
     }
 
-    /// The particles as lines, two vertices each, added into the HDR image.
+    /// The particles as lines, two vertices each, added into the density
+    /// image from clear. The draw's first pass, so its start is the draw's.
     fn draw_particles(&self, encoder: &mut wgpu::CommandEncoder, group: &wgpu::BindGroup) {
         let timestamp_writes = self
             .timer
             .as_ref()
             .map(|timer| wgpu::RenderPassTimestampWrites {
                 query_set: &timer.set,
-                beginning_of_pass_write_index: Some(2),
-                end_of_pass_write_index: Some(3),
+                beginning_of_pass_write_index: Some(0),
+                end_of_pass_write_index: Some(2),
             });
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("particles"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &self.hdr.view,
+                view: &self.density.view,
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                     store: wgpu::StoreOp::Store,
                 },
             })],
@@ -620,10 +705,11 @@ impl Render {
         let ticks: Vec<u64> = bytemuck::pod_collect_to_vec(&bytes);
         let period = f64::from(self.gpu.queue.get_timestamp_period());
         let ms = |a: u64, b: u64| b.saturating_sub(a) as f64 * period / 1e6;
-        Some((ms(ticks[0], ticks[1]), ms(ticks[2], ticks[3])))
+        Some((ms(ticks[0], ticks[1]), ms(ticks[0], ticks[2])))
     }
 
-    /// The passes in order: light, march, the bloom chain down and up, post.
+    /// The compute passes in order: the veil, light, march, the bloom chain
+    /// down and up, post.
     fn steps<'a>(
         &'a self,
         light_group: &'a wgpu::BindGroup,
@@ -631,7 +717,23 @@ impl Render {
         post_group: &'a wgpu::BindGroup,
     ) -> Vec<Step<'a>> {
         let light = LIGHT_N.div_ceil(4);
-        let mut steps = vec![
+        let veil = [
+            ("veil half", &self.down_pipeline, &self.density_half),
+            ("veil quarter", &self.down_pipeline, &self.density_quarter),
+            ("veil across", &self.veil_across_pipeline, &self.veil_across),
+            ("veil down", &self.veil_down_pipeline, &self.veil),
+        ];
+        let mut steps: Vec<Step<'a>> = veil
+            .into_iter()
+            .zip(&self.veil_groups)
+            .map(|((label, pipeline, image), group)| Step {
+                label,
+                pipeline,
+                group,
+                groups: tiles(image.width, image.height),
+            })
+            .collect();
+        steps.extend([
             Step {
                 label: "light",
                 pipeline: &self.light_pipeline,
@@ -650,7 +752,7 @@ impl Render {
                 group: &self.prefilter_group,
                 groups: tiles(self.down[0].width, self.down[0].height),
             },
-        ];
+        ]);
 
         for (group, level) in self.down_groups.iter().zip(&self.down[1..]) {
             steps.push(Step {
@@ -744,7 +846,9 @@ impl Render {
                 256.0,
             ],
             post: [EXPOSURE, 1.4 / 255.0, 0.35, 1.0],
-            particle: [PARTICLE_GLOW * lines, STREAK, 1.5 * pixel, PARTICLE_RAMP],
+            particle: [PARTICLE_WEIGHT * lines, STREAK, 1.5 * pixel, PARTICLE_RAMP],
+            resolve: [DENSITY_GLOW, WHITE_FROM, WHITE_GAIN, VEIL],
+            fade: [self.fade, FADE.0, FADE.1, 0.0],
             emitters,
             colours,
             back: self.look.back.map(|c| c.extend(0.0).to_array()),
@@ -787,7 +891,7 @@ fn particle_pipeline(gpu: &Gpu, source: &str) -> wgpu::RenderPipeline {
                         color: add,
                         alpha: add,
                     }),
-                    write_mask: wgpu::ColorWrites::COLOR,
+                    write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
             primitive: wgpu::PrimitiveState {
@@ -801,8 +905,11 @@ fn particle_pipeline(gpu: &Gpu, source: &str) -> wgpu::RenderPipeline {
         })
 }
 
-/// Four timestamps, the draw's ends and the particle pass's, and the
-/// buffers they're read back through.
+/// The draw's timestamps: its start, which is the particle pass's, its
+/// end, and the particle pass's end.
+const QUERIES: u32 = 3;
+
+/// The draw's timestamps and the buffers they're read back through.
 struct Timer {
     set: wgpu::QuerySet,
     resolve: wgpu::Buffer,
@@ -811,7 +918,7 @@ struct Timer {
 
 impl Timer {
     fn new(gpu: &Gpu) -> Timer {
-        let size = 4 * wgpu::QUERY_SIZE as u64;
+        let size = u64::from(QUERIES) * wgpu::QUERY_SIZE as u64;
         let buffer = |label: &str, usage: wgpu::BufferUsages| {
             gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -825,7 +932,7 @@ impl Timer {
             set: gpu.device.create_query_set(&wgpu::QuerySetDescriptor {
                 label: Some("draw timestamps"),
                 ty: wgpu::QueryType::Timestamp,
-                count: 4,
+                count: QUERIES,
             }),
             resolve: buffer(
                 "draw timestamps resolve",

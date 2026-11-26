@@ -1,6 +1,6 @@
 //! The simulation: an incompressible gas on the grid, in the semi-Lagrangian
 //! stable-fluids form, each stage a compute pass over the fields' 3D
-//! textures, and a million particles the gas carries. A step advects,
+//! textures, and four million particles the gas carries. A step advects,
 //! injects and applies the forces, projects the velocity to be divergence
 //! free, then moves the particles through it.
 //!
@@ -32,9 +32,22 @@ const CURL_N: u32 = 64;
 /// quiet passages dim every jet further; zero, the bands alone set them.
 const LEVEL_SHARE: f32 = 0.35;
 
+/// How loud a jet is at the top of its breath once nothing has played for a
+/// while, in place of the tuning's idle. Up, the resting jets reach further
+/// and glow brighter; down, the scene sinks towards the dark sphere alone.
+/// Music, however quiet, goes back to the tuning's idle, so this never
+/// flattens a quiet passage.
+const REST_ENERGY: f32 = 0.55;
+
+/// How long silence takes to count as rest, and music to end it, to 1/e in
+/// seconds. Up, the jets swell slowly once the music stops; down, they jump.
+const REST_EASE: f32 = 1.2;
+
 /// How many steps a particle lives at most. Each step respawns one particle
-/// in this many, so the whole buffer turns over every three seconds.
-const LIFETIME: u32 = 180;
+/// in this many, so the whole buffer turns over every six seconds. Up, the
+/// sheets are drawn out further along a jet and roll up before they go;
+/// down, jets end short and every particle is young and straight.
+const LIFETIME: u32 = 360;
 
 /// Every constant the simulation runs on. Lengths are in sides of the cube
 /// and times in seconds, so they read the same at any `N`.
@@ -56,7 +69,7 @@ pub struct Tuning {
     /// The heat a jet at full holds its root at. Heat is what glows.
     pub jet_heat: f32,
     /// The smoke a jet at full holds its root at. Smoke is what the volume
-    /// shows as haze between the streaks.
+    /// shows as haze between the particles' strands.
     pub jet_smoke: f32,
     /// How loud a jet is with no music, before its breathing.
     pub idle: f32,
@@ -148,12 +161,14 @@ pub struct Tuning {
     /// gas exactly.
     pub particle_drag: f32,
     /// How hard fine curl noise shakes the particles, sides a second. It
-    /// adds the curls finer than the grid: up, streaks fray into hairs.
+    /// adds the curls finer than the grid: up, sheets fray into hairs;
+    /// down, they stay smooth to the grid's own folds.
     pub particle_turbulence: f32,
     /// The fine noise's feature size in sides.
     pub particle_scale: f32,
-    /// How fast a particle dims, a rate a second, varied per particle.
-    /// Up, streaks die near the root; down, they glow out to the fade.
+    /// How fast a particle dims, a rate a second, the same for all, so a
+    /// sheet dims as one. Up, jets die near the root; down, they glow out
+    /// to the fade.
     pub particle_decay: f32,
 }
 
@@ -195,7 +210,7 @@ impl Default for Tuning {
             turbulence: 2.5,
             high_turbulence: 1.5,
             kick_turbulence: 2.5,
-            turbulence_scale: 0.09,
+            turbulence_scale: 0.13,
             turbulence_rate: 0.5,
             calm_root: 0.1,
             velocity_decay: 0.6,
@@ -204,10 +219,10 @@ impl Default for Tuning {
             max_heat: 1.6,
             iterations: 30,
 
-            particle_drag: 4.0,
-            particle_turbulence: 0.1,
+            particle_drag: 6.0,
+            particle_turbulence: 0.015,
             particle_scale: 0.018,
-            particle_decay: 0.35,
+            particle_decay: 0.3,
         }
     }
 }
@@ -274,7 +289,8 @@ struct Params {
 
     lifetime: u32,
     particles: u32,
-    _pad: [u32; 2],
+    fade_power: f32,
+    _pad: u32,
 
     /// xyz the origin in cells from the centre, w the energy.
     origins: [[f32; 4]; MAX_JETS],
@@ -286,9 +302,10 @@ struct Params {
 }
 
 /// The stages in the order a step runs them, for the timings.
-const STAGES: [&str; 8] = [
+const STAGES: [&str; 9] = [
     "advect",
     "correct",
+    "correct velocity",
     "curl",
     "forces",
     "divergence",
@@ -300,6 +317,7 @@ const STAGES: [&str; 8] = [
 struct Pipelines {
     advect: wgpu::ComputePipeline,
     correct: wgpu::ComputePipeline,
+    correct_velocity: wgpu::ComputePipeline,
     curl: wgpu::ComputePipeline,
     forces: wgpu::ComputePipeline,
     divergence: wgpu::ComputePipeline,
@@ -338,6 +356,9 @@ pub struct Sim {
     flare: f32,
     /// A hit's kick to the swirl and the stirring, decaying.
     kick: f32,
+    /// How far into rest the scene is, 0 with music and 1 after a while of
+    /// silence.
+    rest: f32,
     /// The colours the jets take by their place on the spectrum.
     look: Look,
     emitters: Vec<Emitter>,
@@ -358,7 +379,24 @@ impl Sim {
             |label: &str, source: &str| gpu.compute(label, &format!("{common}\n{source}"), "main");
         let pipelines = Pipelines {
             advect: pipeline("sim advect", include_str!("shaders/sim_advect.wgsl")),
-            correct: pipeline("sim correct", include_str!("shaders/sim_correct.wgsl")),
+            // One correction for both fields, told which it's correcting
+            // only for the bound it keeps the result in.
+            correct: pipeline(
+                "sim correct",
+                &format!(
+                    "const LIMIT: f32 = 2.0 * {:?};\n{}",
+                    tuning.max_density.max(tuning.max_heat),
+                    include_str!("shaders/sim_correct.wgsl")
+                ),
+            ),
+            correct_velocity: pipeline(
+                "sim correct velocity",
+                &format!(
+                    "const LIMIT: f32 = 2.0 * {:?};\n{}",
+                    tuning.max_speed * N as f32,
+                    include_str!("shaders/sim_correct.wgsl")
+                ),
+            ),
             curl: pipeline("sim curl", include_str!("shaders/sim_curl.wgsl")),
             forces: pipeline("sim forces", include_str!("shaders/sim_forces.wgsl")),
             divergence: pipeline(
@@ -390,13 +428,13 @@ impl Sim {
         let mut tuning = tuning;
         tuning.iterations = tuning.iterations.max(1);
 
-        // Two timestamps a pass: five stages, the iterations, the
+        // Two timestamps a pass: six stages, the iterations, the
         // projection and the particles.
         let timer = gpu
             .device
             .features()
             .contains(wgpu::Features::TIMESTAMP_QUERY)
-            .then(|| Timer::new(gpu, 2 * (7 + tuning.iterations)));
+            .then(|| Timer::new(gpu, 2 * (8 + tuning.iterations)));
 
         Sim {
             gpu: gpu.clone(),
@@ -415,6 +453,7 @@ impl Sim {
             fired: 0,
             flare: 0.0,
             kick: 0.0,
+            rest: 0.0,
             look: Look::DEFAULT,
             emitters: Vec::new(),
         }
@@ -466,8 +505,8 @@ impl Sim {
         let uniform = || self.params.as_entire_binding();
         let mut slot = 0;
 
-        // Velocity and smoke advect together, both along the old velocity.
-        // The smoke goes to a scratch volume first, for its correction.
+        // Velocity and smoke advect together, both along the old velocity,
+        // each into a scratch volume first, for its correction.
         let group = self.gpu.bind(
             &self.pipelines.advect,
             &[
@@ -475,7 +514,7 @@ impl Sim {
                 view(fields.velocity.read()),
                 view(fields.smoke.read()),
                 wgpu::BindingResource::Sampler(&self.trilinear),
-                view(fields.velocity.write()),
+                view(&fields.advected_velocity),
                 view(&fields.advected),
             ],
         );
@@ -496,6 +535,27 @@ impl Sim {
             ],
         );
         self.dispatch(&mut encoder, &self.pipelines.correct, &group, &mut slot);
+
+        // The velocity gets the same correction, so the small curls the
+        // forces make aren't blurred away by the next step's sampling. Up
+        // close they're what folds the sheets the particles draw.
+        let group = self.gpu.bind(
+            &self.pipelines.correct_velocity,
+            &[
+                uniform(),
+                view(fields.velocity.read()),
+                view(fields.velocity.read()),
+                view(&fields.advected_velocity),
+                wgpu::BindingResource::Sampler(&self.trilinear),
+                view(fields.velocity.write()),
+            ],
+        );
+        self.dispatch(
+            &mut encoder,
+            &self.pipelines.correct_velocity,
+            &group,
+            &mut slot,
+        );
         fields.velocity.swap();
         fields.smoke.swap();
 
@@ -608,14 +668,14 @@ impl Sim {
         let pass = |i: usize| ms(ticks[2 * i], ticks[2 * i + 1]);
 
         let iterations = self.tuning.iterations as usize;
-        let mut stages: Vec<(&'static str, f64)> = STAGES[..5]
+        let mut stages: Vec<(&'static str, f64)> = STAGES[..6]
             .iter()
             .enumerate()
             .map(|(i, &name)| (name, pass(i)))
             .collect();
-        stages.push((STAGES[5], (5..5 + iterations).map(pass).sum()));
-        stages.push((STAGES[6], pass(5 + iterations)));
+        stages.push((STAGES[6], (6..6 + iterations).map(pass).sum()));
         stages.push((STAGES[7], pass(6 + iterations)));
+        stages.push((STAGES[8], pass(7 + iterations)));
 
         let total = ms(ticks[0], ticks[ticks.len() - 1]);
         Some((stages, total))
@@ -670,15 +730,24 @@ impl Sim {
     /// Places the jets for this step, lights them from their bands and
     /// fires a flare on a new pulse.
     fn move_emitters(&mut self, drive: &Drive, dt: f32) {
-        let tuning = &self.tuning;
+        let tuning = self.tuning;
 
         self.flare *= (-dt / tuning.flare_time.max(1e-3)).exp();
         self.kick *= (-dt / tuning.kick_time.max(1e-3)).exp();
-        if self.trigger.fires(drive.pulse, tuning, dt) {
+        if self.trigger.fires(drive.pulse, &tuning, dt) {
             self.fired += 1;
             self.flare = self.flare.max(drive.pulse);
             self.kick = self.kick.max(drive.pulse);
         }
+
+        // Silence is every signal at nothing, not a quiet passage.
+        let silent = drive.level < 0.01
+            && drive.low < 0.01
+            && drive.mid < 0.01
+            && drive.high < 0.01
+            && drive.pulse <= 0.0;
+        let target = if silent { 1.0 } else { 0.0 };
+        self.rest += (target - self.rest) * (1.0 - (-dt / REST_EASE).exp());
 
         // The turn wraps in f64 so hours of play keep it exact.
         let turn = (self.time * f64::from(tuning.drift)
@@ -697,7 +766,7 @@ impl Sim {
             // With nothing playing each jet breathes on its own slow clock,
             // dim but never still. The music lifts it from there.
             let breath = 0.65 + 0.35 * (clock * tuning.breath + i as f32 * 2.4).sin();
-            let idle = tuning.idle * breath;
+            let idle = (tuning.idle + (REST_ENERGY - tuning.idle) * self.rest) * breath;
             // The level scales every jet, so a quiet passage reads quiet
             // whatever its bands do in their own ranges.
             let band = drive.energy(place.at) * (1.0 - LEVEL_SHARE + LEVEL_SHARE * drive.level);
@@ -791,7 +860,8 @@ impl Sim {
 
             lifetime: LIFETIME,
             particles: PARTICLES,
-            _pad: [0; 2],
+            fade_power: self.mode.fade_power(),
+            _pad: 0,
 
             origins,
             directions,
@@ -801,7 +871,7 @@ impl Sim {
 }
 
 /// A jet's share of the new particles by its energy: loud jets take far
-/// more, so they fill in solid while a quiet one keeps a few faint hairs.
+/// more, so they fill in bright while a quiet one keeps a few faint sheets.
 fn share(energy: f32) -> f32 {
     0.02 + energy * energy
 }
@@ -1252,6 +1322,77 @@ mod tests {
         assert!(
             after - before < 0.25 * (peak - before),
             "no fall: {peak} to {after}"
+        );
+    }
+
+    #[test]
+    fn a_frames_new_particles_lie_in_order() {
+        // The particles one step respawns are laid along the jets' chords in
+        // index order, so neighbours in the buffer start as neighbours in
+        // space and the flow can draw them out into sheets.
+        let Some(gpu) = gpu() else { return };
+        let mut fields = Fields::new(&gpu);
+        let mut sim = Sim::new(&gpu);
+        sim.step(&mut fields, &Drive::default(), 1.0 / 60.0);
+
+        let particles = read_particles(&gpu, &fields);
+        let born: Vec<Vec3> = particles
+            .iter()
+            .skip(sim.frame as usize % LIFETIME as usize)
+            .step_by(LIFETIME as usize)
+            .filter(|p| p.energy > 0.0)
+            .map(|p| p.position)
+            .collect();
+        assert!(born.len() > 1000, "only {} born", born.len());
+
+        let median = |mut d: Vec<f32>| {
+            d.sort_by(f32::total_cmp);
+            d[d.len() / 2]
+        };
+        let next = median(born.windows(2).map(|w| w[0].distance(w[1])).collect());
+        let half = born.len() / 2;
+        let apart = median(
+            (0..half)
+                .map(|i| born[i].distance(born[i + half]))
+                .collect(),
+        );
+        eprintln!("median step to the next {next:.5}, to one half the slice on {apart:.5}");
+        assert!(next < 0.1 * apart, "{next} against {apart}");
+    }
+
+    #[test]
+    fn silence_lifts_the_jets_but_a_quiet_passage_doesnt() {
+        let Some(gpu) = gpu() else { return };
+        let mean = |drive: &Drive| {
+            let mut fields = Fields::new(&gpu);
+            let mut sim = Sim::new(&gpu);
+            let mut sum = 0.0;
+            for i in 0..240 {
+                sim.step(&mut fields, drive, 1.0 / 60.0);
+                if i >= 180 {
+                    sum += sim.emitters().iter().map(|e| e.energy).sum::<f32>()
+                        / sim.emitters().len() as f32;
+                }
+            }
+            sum / 60.0
+        };
+
+        let silent = mean(&Drive::default());
+        let quiet = mean(&Drive {
+            low: 0.02,
+            mid: 0.02,
+            high: 0.02,
+            level: 0.05,
+            ..Drive::default()
+        });
+        eprintln!("mean jet energy silent {silent:.3}, quiet {quiet:.3}");
+
+        // A quiet passage sits on the tuning's idle and its own bands alone.
+        let idle = Tuning::default().idle;
+        assert!(quiet < idle + 0.05, "a quiet passage at {quiet}");
+        assert!(
+            silent > 1.6 * quiet,
+            "silence {silent} against quiet {quiet}"
         );
     }
 

@@ -260,7 +260,7 @@ fn main() {
     let mut fields = Fields::new(&gpu);
     let mut sim = Sim::with_mode(&gpu, mode);
     let mut render = Render::new(&gpu, width, height);
-    render.set_sphere(sim.radius());
+    render.set_mode(sim.mode());
     let mut camera = Camera::with_view(width as f32 / height as f32, mode.view());
     let mut mapper = Mapper::default();
     let entries: Vec<PoolEntry> = POOL

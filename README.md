@@ -4,7 +4,7 @@ Ember is a renderer for [rox](https://github.com/zealsprince/rox), a desktop mus
 
 ## Requirements
 
-- Linux, with a GPU and Vulkan driver that can bind `R16Float` 3D textures for storage. Each render target takes about 470 MB of video memory.
+- Linux, with a GPU and Vulkan driver that can bind `R16Float` 3D textures for storage. Each render target takes about 730 MB of video memory.
 - macOS (Metal) and Windows (Direct3D 12) are untested. Ember has code for both that draws through rox's shared memory, but it has never been built or run on either.
 - To build it: Nix with flakes, or Rust 1.90 or later. Without Nix, the binary needs the system's Vulkan loader (`libvulkan.so.1`), and the preview needs `pkg-config` and ALSA's development files. The flake's dev shell has all of these.
 
@@ -53,7 +53,7 @@ rox works out signals from the audio as it plays and keeps them in a pool that e
 
 Each is offered at Response 30% and Threshold 0%. Ember sorts bands by their lower frequency into low, mid and high, whatever they're named. A Trigger or a Beat works in place of the Onset. An aggregate signal, if the pool has one, sets how fast the jets turn round the sphere. Without one they turn with the seconds of music played.
 
-Each band is read against its own range over the last few seconds as well as its value, so on a loud master that holds the bass near the top a kick still swings the bass jets. On such a master rox's onset rarely fires, so Ember also finds a beat of its own in the low band and flares on that. With nothing playing the jets breathe, dim and slow. Dragging over the target turns the camera, and it eases back to its own slow tumble when you let go.
+Each band is read against its own range over the last few seconds as well as its value, so on a loud master that holds the bass near the top a kick still swings the bass jets. On such a master rox's onset rarely fires, so Ember also finds a beat of its own in the low band and flares on that. With nothing playing the jets breathe, slow and calm, a little brighter than in a quiet passage so the scene stays clearly lit. Dragging over the target turns the camera, and it eases back to its own slow tumble when you let go.
 
 ## Colours
 
@@ -117,11 +117,11 @@ Under rox, Ember reads these from rox's environment.
 | `EMBER_COLOURS=cover\|palette\|own` | Where the jets' colours come from, as under Colours |
 | `EMBER_MODE=jets\|row` | The scene, as under Modes |
 | `EMBER_NO_TEXTURE=1` | Draws into rox's shared memory even when rox lends a GPU texture |
-| `EMBER_FREEZE=<seconds>` | Holds the scene still from that many seconds on. With nothing playing the frame is the same on every run, so the two ways of drawing can be compared pixel for pixel |
+| `EMBER_FREEZE=<seconds>` | Holds the scene still from that many seconds on. With nothing playing and ten seconds or more, the frame is usually the same on every run, so the two ways of drawing can be compared pixel for pixel. Sooner, it still holds gas coloured while rox's theme eased in, which lands at a slightly different moment each run |
 | `WGPU_BACKEND`, `WGPU_ADAPTER_NAME` | wgpu's own: the graphics API (`vulkan`, `metal`, `dx12`) and part of the GPU's name. They apply whenever Ember isn't drawing into rox's texture. The preview window reads only `WGPU_BACKEND` |
 
 Every ten seconds Ember writes a line to rox's log with its frame rate, its GPU timings, which way the frames went and the range each signal covered.
 
 ## How it works
 
-The gas is a fluid simulation on a 3D grid around the sphere, stepped on the GPU on Ember's own 60 Hz clock: the jets push it out, curl noise and vorticity confinement fold it, and nothing pulls it any one way. A million particles ride the gas from the jets' roots. Each frame is ray-marched through the grid and the particles are drawn over it as short streaks of light. rox lends Ember a block of shared memory for frames and, on Linux, a GPU texture. When the texture can be used, the draw's last pass writes straight into it and rox shows it with no copy through the CPU. Otherwise Ember reads each frame back from the GPU into the shared memory. The protocol is rox's renderer guide, `docs/03-implementation/11-renderers.md` in the rox repository. Ember implements it on its own and uses none of rox's code. Its own code opens no files and no network connections.
+The gas is a fluid simulation on a 3D grid around the sphere, stepped on the GPU on Ember's own 60 Hz clock: the jets push it out, curl noise and vorticity confinement fold it, and nothing pulls it any one way. Four million particles ride the gas, laid in order along a few lines across each jet's root, so the flow draws them out into thin sheets that fold and roll. Each frame adds up how densely they lie on every pixel, and that density is what glows: bright where a sheet folds or is seen edge on, faint where it's seen face on. The grid is ray-marched beneath them as a thin haze, and a blurred copy of the density fills the gaps with a soft veil. rox lends Ember a block of shared memory for frames and, on Linux, a GPU texture. When the texture can be used, the draw's last pass writes straight into it and rox shows it with no copy through the CPU. Otherwise Ember reads each frame back from the GPU into the shared memory. The protocol is rox's renderer guide, `docs/03-implementation/11-renderers.md` in the rox repository. Ember implements it on its own and uses none of rox's code. Its own code opens no files and no network connections.

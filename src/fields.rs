@@ -4,7 +4,7 @@
 //! pair swaps. The sphere at the origin is a solid boundary to the fluid.
 //!
 //! Beside the grid is a buffer of particles the fluid carries, which the
-//! draw shows as thin streaks of light.
+//! draw shows by how densely they lie.
 //!
 //! The simulation owns how these change and the draw only reads them.
 //! wgpu zero-initialises every texture and buffer before its first use, so
@@ -20,9 +20,10 @@ pub const N: u32 = 160;
 /// the cube to run in.
 pub const SPHERE_RADIUS: f32 = 0.08;
 
-/// Particles the fluid carries. Up, the streaks fill in towards solid
-/// sheets of light; down, they thin out to scattered hairs.
-pub const PARTICLES: u32 = 1 << 20;
+/// Particles the fluid carries. Up, the sheets they draw fill in and the
+/// glow goes smooth; down, it breaks into grain. 4M at 32 bytes is exactly
+/// the 128 MiB storage binding every device allows.
+pub const PARTICLES: u32 = 1 << 22;
 
 /// One particle's bytes: `Particle` in `sim_particles.wgsl`.
 pub const PARTICLE_BYTES: u64 = 32;
@@ -107,6 +108,8 @@ pub struct Fields {
     pub divergence: Pair,
     /// The smoke after the plain advection, before its correction.
     pub advected: Volume,
+    /// The velocity after the plain advection, before its correction.
+    pub advected_velocity: Volume,
     /// The particles, [`PARTICLES`] of [`PARTICLE_BYTES`] each.
     pub particles: wgpu::Buffer,
 }
@@ -119,6 +122,7 @@ impl Fields {
             pressure: Pair::new(gpu, "pressure", SCALAR),
             divergence: Pair::new(gpu, "divergence", SCALAR),
             advected: Volume::new(gpu, "advected", SMOKE),
+            advected_velocity: Volume::new(gpu, "advected velocity", VELOCITY),
             particles: gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("particles"),
                 size: u64::from(PARTICLES) * PARTICLE_BYTES,

@@ -32,9 +32,18 @@ struct Params {
     bloom: vec4<f32>,
     // x exposure, y grain, z vignette, w the upsample's tent radius in texels.
     post: vec4<f32>,
-    // x a particle's brightness, y its streak's length in seconds, z the
-    // shortest streak in sides, w heat to a place on the ramp for particles.
+    // x a particle's weight, y its streak's length in seconds, z the
+    // shortest streak in sides, w the place on the ramp its colour is taken
+    // at.
     particle: vec4<f32>,
+    // How the particles' density turns to light: x the brightness of one
+    // unit of it, y the density past which it burns towards white, z how
+    // fast it does, w the veil's brightness.
+    resolve: vec4<f32>,
+    // The fade's shape: x the norm's power, 2 a sphere and higher a box
+    // with rounded corners, y where it starts and z where it's full, in
+    // sides.
+    fade: vec4<f32>,
     // xyz where a jet leaves from, in sides, w its energy, a flare over 1.
     emitters: array<vec4<f32>, 12>,
     // rgb each jet's colour, linear.
@@ -52,18 +61,34 @@ struct Params {
 // So nothing is read closer to the centre than a cell's reach outside the
 // sphere, where no sample touches a solid cell.
 //
-// Everything fades out on a sphere well inside the cube's faces, so no face
-// ever shows as an edge.
+// Everything fades out well inside the cube's faces, so no face ever shows
+// as an edge, on the shape the mode gives.
 fn smoke_at(smoke: texture_3d<f32>, filtered: sampler, p: vec3<f32>) -> vec4<f32> {
     let r = length(p);
     let reach = params.radius + 0.9 * CELL;
     let q = select(p, p * (reach / max(r, 1e-5)), params.radius > 0.0 && r < reach);
 
-    let fade = 1.0 - smoothstep(0.37, 0.485, r);
+    let fade = fade_at(p);
     let s = textureSampleLevel(smoke, filtered, q + 0.5, 0.0);
     let density = max(s.r, 0.0);
     let colour = s.ba / max(density, 1e-3);
     return vec4<f32>(pow(density, 0.7) * fade, max(s.g, 0.0) * fade, colour);
+}
+
+// The p-norm of p, the distance the fade goes by.
+fn fade_norm(p: vec3<f32>) -> f32 {
+    let power = params.fade.x;
+    if (power <= 2.0) {
+        return length(p);
+    }
+    let a = abs(p) / 0.5;
+    return 0.5 * pow(pow(a.x, power) + pow(a.y, power) + pow(a.z, power), 1.0 / power);
+}
+
+// How much of everything at p is left after the fade, 1 well inside, 0
+// near the faces.
+fn fade_at(p: vec3<f32>) -> f32 {
+    return 1.0 - smoothstep(params.fade.y, params.fade.z, fade_norm(p));
 }
 
 // Oklab to linear sRGB, unclamped.

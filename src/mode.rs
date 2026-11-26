@@ -96,6 +96,16 @@ impl Mode {
         }
     }
 
+    /// The norm everything fades out by towards the cube's faces: 2 is a
+    /// sphere round the jets; the row's is a box with rounded corners, so
+    /// its columns end along the top instead of on a disc's edge.
+    pub fn fade_power(self) -> f32 {
+        match self {
+            Mode::Jets => 2.0,
+            Mode::Row => 8.0,
+        }
+    }
+
     pub fn view(self) -> View {
         match self {
             Mode::Jets => View::Tumble,

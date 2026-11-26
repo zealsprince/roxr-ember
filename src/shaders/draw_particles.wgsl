@@ -1,9 +1,10 @@
-// The particles, drawn as short streaks of light added over the march's
-// image before the bloom, so the brightest of them glow. One line per
-// particle, from where it is back along its velocity, bright at the head
-// and fading to the tail, in its jet's colour on the same ramp as the gas.
-// A particle behind the sphere from the eye is left out; smoke doesn't
-// hide them, they're light in it.
+// The particles, added into the density image the march resolves. Each is
+// a short line from where it is back along its velocity, far too faint to
+// see alone: rgb its jet's colour at full hue times its weight, alpha the
+// weight, so the image holds how many particles lie on each pixel and what
+// colour they average to. Where a sheet of them is seen edge on or folds
+// over itself the count climbs and the pixel lights; face on it stays a
+// faint veil. A particle behind the sphere from the eye is left out.
 
 struct Particle {
     position: vec3<f32>,
@@ -15,9 +16,22 @@ struct Particle {
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read> particles: array<Particle>;
 
+// How far from the sphere a jet's root stays hot, in sides. Up, a longer
+// white stretch out of each vent; down, only the vent itself.
+const ROOT_REACH: f32 = 0.025;
+// How much more a particle weighs at the vent itself. Up, the roots blaze
+// against the jets' bodies; down, a jet is as bright at its root as along.
+const ROOT_GLOW: f32 = 2.0;
+// How far up the ramp, towards white, a particle's colour goes at the vent.
+const ROOT_RAMP: f32 = 0.6;
+// How far a jet with no sphere behind it takes to fade in from its root, in
+// sides. Up, the row's columns rise out of the dark softly; down, they
+// start at a hard line.
+const OPEN_ROOT: f32 = 0.05;
+
 struct Out {
     @builtin(position) clip: vec4<f32>,
-    @location(0) colour: vec3<f32>,
+    @location(0) colour: vec4<f32>,
 }
 
 // Whether the sphere stands between the eye and p.
@@ -44,7 +58,7 @@ fn vs(@builtin(vertex_index) vertex: u32) -> Out {
     // nothing.
     if (q.energy <= 0.0 || hidden(q.position)) {
         out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
-        out.colour = vec3<f32>(0.0);
+        out.colour = vec4<f32>(0.0);
         return out;
     }
 
@@ -56,14 +70,29 @@ fn vs(@builtin(vertex_index) vertex: u32) -> Out {
     let p = q.position - dir * streak * tail;
     out.clip = params.view_projection * vec4<f32>(p, 1.0);
 
-    let fade = 1.0 - smoothstep(0.37, 0.485, length(q.position));
-    let ab = unpack2x16float(q.colour);
-    let glow = ramp(q.energy * params.particle.w, ab) * sqrt(q.energy) * fade * params.particle.x;
-    out.colour = glow * (1.0 - 0.85 * tail);
+    // Near the sphere a jet is white-hot: the first stretch out of a vent
+    // weighs more and takes its colour further up the ramp. With no sphere
+    // to hide where they start, the row's jets fade in from their roots
+    // instead of starting at full light.
+    var heat = 0.0;
+    var start = 1.0;
+    if (params.radius > 0.0) {
+        heat = exp(-(length(q.position) - params.radius) / ROOT_REACH);
+    } else {
+        var near = 1e3;
+        for (var i = 0u; i < params.emitter_count; i++) {
+            near = min(near, distance(q.position, params.emitters[i].xyz));
+        }
+        start = smoothstep(0.0, OPEN_ROOT, near);
+    }
+
+    let w = q.energy * fade_at(q.position) * params.particle.x * (1.0 - 0.6 * tail) * (1.0 + ROOT_GLOW * heat) * start;
+    let hue = ramp(params.particle.w + ROOT_RAMP * heat, unpack2x16float(q.colour));
+    out.colour = vec4<f32>(hue * w, w);
     return out;
 }
 
 @fragment
 fn fs(in: Out) -> @location(0) vec4<f32> {
-    return vec4<f32>(in.colour, 1.0);
+    return in.colour;
 }
