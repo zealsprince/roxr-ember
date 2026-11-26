@@ -5,9 +5,15 @@
 //!
 //! `--frames N --out DIR` renders N frames to numbered PPM images without
 //! a window or a sound card, on a clock of its own, so the same command
-//! works on any track.
+//! works on any track. `--bursts` counts the bursts a track throws, with and
+//! without Ember's own beat, without drawing anything.
+//!
+//! The scene takes its colours from `--cover`, or else from the track's own
+//! embedded cover, the way the renderer takes them from rox's.
 
+mod art;
 mod audio;
+mod bursts;
 mod scene;
 mod signals;
 mod window;
@@ -21,14 +27,20 @@ use ember::gpu::Gpu;
 use ember::readback::padded_row;
 
 use audio::{Clock, Player, Track};
-use scene::{DT, Scene};
+use scene::{DT, Scene, Setup};
 
-const USAGE: &str = "usage: ember-preview [FILE] [--mute] [--no-audio-device]
-       ember-preview [FILE] --frames N --out DIR [--size WxH] [--start SECONDS] [--every K]";
+const USAGE: &str = "usage: ember-preview [FILE] [--mute] [--no-audio-device] [LOOK]
+       ember-preview [FILE] --frames N --out DIR [--size WxH] [--start SECONDS] [--every K] [LOOK]
+       ember-preview FILE --bursts
+LOOK:  [--cover IMAGE | --no-cover] [--no-beat]";
 
 /// What the command line asked for.
 struct Options {
     file: Option<PathBuf>,
+    cover: Option<PathBuf>,
+    no_cover: bool,
+    no_beat: bool,
+    bursts: bool,
     mute: bool,
     no_device: bool,
     frames: Option<u32>,
@@ -41,6 +53,10 @@ struct Options {
 fn options() -> Result<Options, String> {
     let mut options = Options {
         file: None,
+        cover: None,
+        no_cover: false,
+        no_beat: false,
+        bursts: false,
         mute: false,
         no_device: false,
         frames: None,
@@ -54,6 +70,10 @@ fn options() -> Result<Options, String> {
     while let Some(arg) = args.next() {
         let mut value = |name: &str| args.next().ok_or(format!("{name} needs a value"));
         match arg.as_str() {
+            "--cover" => options.cover = Some(PathBuf::from(value("--cover")?)),
+            "--no-cover" => options.no_cover = true,
+            "--no-beat" => options.no_beat = true,
+            "--bursts" => options.bursts = true,
             "--mute" => options.mute = true,
             "--no-audio-device" => options.no_device = true,
             "--frames" => options.frames = Some(number(&value("--frames")?)?),
@@ -78,6 +98,12 @@ fn options() -> Result<Options, String> {
     if options.frames.is_some() != options.out.is_some() {
         return Err(format!("--frames and --out go together\n{USAGE}"));
     }
+    if options.bursts && options.file.is_none() {
+        return Err(format!("--bursts needs a file\n{USAGE}"));
+    }
+    if options.cover.is_some() && options.no_cover {
+        return Err(format!("--cover and --no-cover don't go together\n{USAGE}"));
+    }
     Ok(options)
 }
 
@@ -95,10 +121,11 @@ fn main() {
 fn run() -> Result<(), String> {
     let options = options()?;
 
-    let track = Arc::new(match &options.file {
+    let (track, embedded) = match &options.file {
         Some(path) => audio::decode(path)?,
-        None => audio::synthetic(),
-    });
+        None => (audio::synthetic(), None),
+    };
+    let track = Arc::new(track);
     eprintln!(
         "{}: {:.1} s, {} Hz, {} channels",
         options
@@ -110,8 +137,18 @@ fn run() -> Result<(), String> {
         track.channels
     );
 
+    if options.bursts {
+        bursts::report(&track);
+        return Ok(());
+    }
+
+    let setup = Setup {
+        cover: cover(&options, embedded)?,
+        beat: !options.no_beat,
+    };
+
     if let (Some(frames), Some(out)) = (options.frames, &options.out) {
-        return headless(&track, &options, frames, out);
+        return headless(&track, &options, setup, frames, out);
     }
 
     let clock = if options.no_device {
@@ -121,19 +158,64 @@ fn run() -> Result<(), String> {
     };
 
     eprintln!("drag to orbit, space pauses the audio, R resets the smoke, Escape quits");
-    window::run(track, clock)
+    window::run(track, clock, setup)
+}
+
+/// The cover's hues: `--cover`'s image, or the track's own, or none.
+fn cover(
+    options: &Options,
+    embedded: Option<Vec<u8>>,
+) -> Result<Option<ember::theme::Hues>, String> {
+    if options.no_cover {
+        return Ok(None);
+    }
+
+    let (bytes, from) = match &options.cover {
+        Some(path) => (
+            std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?,
+            path.display().to_string(),
+        ),
+        None => match embedded {
+            Some(bytes) => (bytes, "the track's own cover".to_string()),
+            None => return Ok(None),
+        },
+    };
+
+    let square = art::square(&art::decode(&bytes)?);
+    let hues = ember::theme::cover_hues(&square);
+    match &hues {
+        Some(hues) => eprintln!(
+            "colours from {from}: main {:.0}°, vivid {:.0}°, light {:.0}°, second {}, strength {:.2}",
+            hues.main.h.to_degrees().rem_euclid(360.0),
+            hues.vivid.h.to_degrees().rem_euclid(360.0),
+            hues.light.h.to_degrees().rem_euclid(360.0),
+            hues.second.map_or("none".into(), |s| format!(
+                "{:.0}°",
+                s.h.to_degrees().rem_euclid(360.0)
+            )),
+            hues.strength
+        ),
+        None => eprintln!("{from} has no colour to take"),
+    }
+    Ok(hues)
 }
 
 /// Renders `frames` frames from `--start` to numbered PPM images in `out`,
 /// on a clock that's the frame count. The scene runs up to five seconds
 /// before the start first, so smoke from the music before it is there.
-fn headless(track: &Track, options: &Options, frames: u32, out: &Path) -> Result<(), String> {
+fn headless(
+    track: &Track,
+    options: &Options,
+    setup: Setup,
+    frames: u32,
+    out: &Path,
+) -> Result<(), String> {
     std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
     let (width, height) = options.size;
 
     let (gpu, name) = Gpu::new()?;
     eprintln!("{name}, {width}x{height}");
-    let mut scene = Scene::new(&gpu, track, width, height);
+    let mut scene = Scene::new(&gpu, track, width, height, setup);
 
     // A file stops three seconds after it ends, long enough to watch the
     // scene settle.
@@ -208,14 +290,15 @@ fn headless(track: &Track, options: &Options, frames: u32, out: &Path) -> Result
 
     let range = |(low, high): (f32, f32)| format!("{:.2}-{:.2}", low.min(high), high);
     eprintln!(
-        "{written} images in {} in {:.1} s, low {} mid {} high {} level {}, bursts {}",
+        "{written} images in {} in {:.1} s, low {} mid {} high {} level {}, bursts {} ({} on Ember's beat)",
         out.display(),
         started.elapsed().as_secs_f32(),
         range(ranges[0]),
         range(ranges[1]),
         range(ranges[2]),
         range(ranges[3]),
-        scene.bursts()
+        scene.bursts(),
+        scene.beats()
     );
     Ok(())
 }

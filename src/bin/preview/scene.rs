@@ -1,7 +1,8 @@
 //! Ember's scene driven by audio heard here instead of rox's lines. The
 //! analyser's five values go through the wire's own [`Mapper`], as one
-//! `signals` line a step with the five-signal pool from the README, so the
-//! easing and the stale-signal rule are the renderer's, not a copy.
+//! `signals` line a step with the five-signal pool the manifest asks for,
+//! so the easing, the beat and the stale-signal rule are the renderer's,
+//! not a copy. A cover goes through the renderer's own theming.
 
 use ember::camera::Camera;
 use ember::drive::Drive;
@@ -9,6 +10,7 @@ use ember::fields::Fields;
 use ember::gpu::Gpu;
 use ember::render::Render;
 use ember::sim::Sim;
+use ember::theme::{Hues, Theme};
 use ember::wire::{Mapper, PoolEntry};
 
 use crate::audio::Track;
@@ -21,8 +23,8 @@ pub const DT: f32 = 1.0 / 60.0;
 /// signals settle, then none.
 const SETTLE: f32 = 1.0;
 
-/// The README's pool: three bands, the level, an onset on the low band.
-fn pool() -> Vec<PoolEntry> {
+/// The manifest's pool: three bands, the level, an onset on the low band.
+pub fn pool() -> Vec<PoolEntry> {
     let band = |name: &str, kind: &str, (low, high): (f32, f32)| PoolEntry {
         name: name.to_string(),
         kind: Some(kind.to_string()),
@@ -43,6 +45,14 @@ fn pool() -> Vec<PoolEntry> {
     ]
 }
 
+/// How the scene looks and fires: the cover's hues, if any, and whether
+/// Ember's own beat adds to rox's onset.
+#[derive(Clone, Copy, Debug)]
+pub struct Setup {
+    pub cover: Option<Hues>,
+    pub beat: bool,
+}
+
 pub struct Scene {
     gpu: Gpu,
     fields: Fields,
@@ -51,14 +61,25 @@ pub struct Scene {
     pub camera: Camera,
     mapper: Mapper,
     analyser: Analyser,
+    theme: Theme,
     /// Seconds since the music last played.
     stopped: f32,
 }
 
 impl Scene {
-    pub fn new(gpu: &Gpu, track: &Track, width: u32, height: u32) -> Scene {
-        let mut mapper = Mapper::default();
+    pub fn new(gpu: &Gpu, track: &Track, width: u32, height: u32, setup: Setup) -> Scene {
+        let mut mapper = if setup.beat {
+            Mapper::default()
+        } else {
+            Mapper::without_beat()
+        };
         mapper.pool(&pool());
+
+        // The cover is there from the start, as it is when rox starts a
+        // renderer for a track already playing.
+        let mut theme = Theme::default();
+        theme.cover(setup.cover);
+        theme.step(ember::theme::EASE);
 
         Scene {
             gpu: gpu.clone(),
@@ -68,6 +89,7 @@ impl Scene {
             camera: Camera::new(width as f32 / height as f32),
             mapper,
             analyser: Analyser::new(track.rate),
+            theme,
             stopped: SETTLE,
         }
     }
@@ -111,6 +133,7 @@ impl Scene {
         drive.pointer = pointer;
         drive.pressed = pressed;
 
+        self.render.set_look(&self.theme.step(DT));
         self.camera.update(&drive, DT);
         self.sim.step(&mut self.fields, &drive, DT);
         let emitters: Vec<_> = self
@@ -144,5 +167,10 @@ impl Scene {
 
     pub fn bursts(&self) -> u64 {
         self.sim.fired()
+    }
+
+    /// How many of the pulses were Ember's own beat.
+    pub fn beats(&self) -> u64 {
+        self.mapper.beats()
     }
 }

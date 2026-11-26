@@ -36,6 +36,14 @@ struct Params {
     post: vec4<f32>,
     // xyz a unit direction from the centre, w its heat 0..1.
     emitters: array<vec4<f32>, 8>,
+    // The look, from the cover and the theme. rgb of each: the fire ramp's
+    // stops after black, coolest first, and the sphere's own.
+    fire_stops: array<vec4<f32>, 5>,
+    glow_stops: array<vec4<f32>, 5>,
+    // rgb the light from above, which tints smoke away from the fire.
+    sky: vec4<f32>,
+    // rgb the background at the top of the image, then at the bottom.
+    back: array<vec4<f32>, 2>,
 }
 
 // The smoke at p in the cube around the origin: r density, g temperature,
@@ -66,28 +74,31 @@ fn smoke_at(smoke: texture_3d<f32>, filtered: sampler, p: vec3<f32>) -> vec3<f32
     return vec3<f32>(pow(s.r, 0.7), s.g, s.b) * fade;
 }
 
-// Heat to colour, blackbody-like: black, deep red, saturated orange, then
-// yellow, reaching yellow-white only past 1.1 so just the hottest base of a
-// burst gets there. Intensity is the caller's.
+// Heat to colour, blackbody-like: black, a deep shade, the saturated
+// colour, then lighter, reaching near-white only past 1.1 so just the
+// hottest base of a burst gets there. Built in, that's deep red, orange,
+// yellow. Intensity is the caller's.
 fn fire(t: f32) -> vec3<f32> {
     let x = clamp(t, 0.0, 1.5);
-    var c = mix(vec3<f32>(0.0), vec3<f32>(0.5, 0.03, 0.006), smoothstep(0.0, 0.18, x));
-    c = mix(c, vec3<f32>(1.0, 0.16, 0.015), smoothstep(0.15, 0.42, x));
-    c = mix(c, vec3<f32>(1.0, 0.4, 0.04), smoothstep(0.38, 0.68, x));
-    c = mix(c, vec3<f32>(1.0, 0.66, 0.16), smoothstep(0.62, 0.95, x));
-    c = mix(c, vec3<f32>(1.0, 0.88, 0.6), smoothstep(1.1, 1.5, x));
+    let s = params.fire_stops;
+    var c = mix(vec3<f32>(0.0), s[0].rgb, smoothstep(0.0, 0.18, x));
+    c = mix(c, s[1].rgb, smoothstep(0.15, 0.42, x));
+    c = mix(c, s[2].rgb, smoothstep(0.38, 0.68, x));
+    c = mix(c, s[3].rgb, smoothstep(0.62, 0.95, x));
+    c = mix(c, s[4].rgb, smoothstep(1.1, 1.5, x));
     return c * params.fire_tint.rgb;
 }
 
-// The sphere's own colour for its threads and rim, warmer and whiter than
-// the flames' ramp, so the sphere reads as gold beside orange fire.
+// The sphere's own colour for its threads and rim, lighter than the flames'
+// ramp, so the sphere reads as gold beside orange fire.
 fn glow(t: f32) -> vec3<f32> {
     let x = clamp(t, 0.0, 1.6);
-    var c = mix(vec3<f32>(0.0), vec3<f32>(0.42, 0.025, 0.008), smoothstep(0.0, 0.25, x));
-    c = mix(c, vec3<f32>(1.0, 0.2, 0.03), smoothstep(0.2, 0.5, x));
-    c = mix(c, vec3<f32>(1.0, 0.52, 0.12), smoothstep(0.45, 0.78, x));
-    c = mix(c, vec3<f32>(1.0, 0.82, 0.5), smoothstep(0.72, 1.05, x));
-    c = mix(c, vec3<f32>(1.0, 0.95, 0.86), smoothstep(1.0, 1.6, x));
+    let s = params.glow_stops;
+    var c = mix(vec3<f32>(0.0), s[0].rgb, smoothstep(0.0, 0.25, x));
+    c = mix(c, s[1].rgb, smoothstep(0.2, 0.5, x));
+    c = mix(c, s[2].rgb, smoothstep(0.45, 0.78, x));
+    c = mix(c, s[3].rgb, smoothstep(0.72, 1.05, x));
+    c = mix(c, s[4].rgb, smoothstep(1.0, 1.6, x));
     return c * params.fire_tint.rgb;
 }
 

@@ -18,6 +18,7 @@ use crate::drive::Drive;
 use crate::fields::{Fields, N, SPHERE_RADIUS};
 use crate::gpu::Gpu;
 use crate::readback::Output;
+use crate::theme::Look;
 
 /// The light volume's cells a side: half the grid's.
 const LIGHT_N: u32 = N / 2;
@@ -112,6 +113,10 @@ struct Params {
     bloom: [f32; 4],
     post: [f32; 4],
     emitters: [[f32; 4]; MAX_EMITTERS],
+    fire_stops: [[f32; 4]; 5],
+    glow_stops: [[f32; 4]; 5],
+    sky: [f32; 4],
+    back: [[f32; 4]; 2],
 }
 
 /// A 2D image a pass writes and later passes sample.
@@ -215,6 +220,9 @@ pub struct Render {
     down_groups: Vec<wgpu::BindGroup>,
     up_groups: Vec<wgpu::BindGroup>,
     post_group: wgpu::BindGroup,
+    /// The post pass writing into an image lent from outside, rox's GPU
+    /// texture, in place of `output`.
+    lent_group: Option<wgpu::BindGroup>,
 
     /// GPU timestamps at the first pass's start and the last pass's end,
     /// when the device has them.
@@ -222,6 +230,10 @@ pub struct Render {
 
     /// What `set_emitters` last gave, or `None` for the defaults.
     emitters: Option<Vec<(Vec3, f32)>>,
+    look: Look,
+    /// Whether the draw is held, and the uniform it holds once it has one.
+    holding: bool,
+    held: Option<Params>,
     frame: u32,
     clock: f32,
     flash: f32,
@@ -363,7 +375,11 @@ impl Render {
             down_groups,
             up_groups,
             post_group,
+            lent_group: None,
             emitters: None,
+            look: Look::DEFAULT,
+            holding: false,
+            held: None,
             frame: 0,
             clock: 0.0,
             flash: 0.0,
@@ -383,6 +399,38 @@ impl Render {
                 .take(MAX_EMITTERS)
                 .map(|&(direction, heat)| (direction.normalize_or(Vec3::Y), heat.clamp(0.0, 1.0))),
         );
+    }
+
+    /// Holds the draw on its last frame, grain and all, so every draw from
+    /// here writes the same pixels, or lets it move on again.
+    pub fn hold(&mut self, on: bool) {
+        if !on {
+            self.held = None;
+        }
+        self.holding = on;
+    }
+
+    /// The colours to draw with from the next frame on.
+    pub fn set_look(&mut self, look: &Look) {
+        self.look = *look;
+    }
+
+    /// Has the post pass write into `view` in place of the image read
+    /// back, from [`Render::record_lent`]. `view` is an `Rgba8Unorm`
+    /// storage view at the output's size.
+    pub fn lend(&mut self, view: &wgpu::TextureView) {
+        let view_binding = wgpu::BindingResource::TextureView;
+        let bloom = self.up.first().unwrap_or(&self.down[0]);
+        self.lent_group = Some(self.gpu.bind(
+            &self.post_pipeline,
+            &[
+                self.params.as_entire_binding(),
+                view_binding(&self.hdr.view),
+                view_binding(&bloom.view),
+                wgpu::BindingResource::Sampler(&self.filtered),
+                view_binding(view),
+            ],
+        ));
     }
 
     /// Draws the frame and submits it with its copy into the readback
@@ -411,7 +459,36 @@ impl Render {
         drive: &Drive,
         camera: &Camera,
     ) {
-        let params = self.advance(drive, camera);
+        self.record_to(encoder, fields, drive, camera, false);
+    }
+
+    /// Records the frame's passes with the last one writing the image
+    /// [`Render::lend`] was given. Without one it writes the output image.
+    pub fn record_lent(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        fields: &Fields,
+        drive: &Drive,
+        camera: &Camera,
+    ) {
+        self.record_to(encoder, fields, drive, camera, true);
+    }
+
+    fn record_to(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        fields: &Fields,
+        drive: &Drive,
+        camera: &Camera,
+        lent: bool,
+    ) {
+        let params = match self.held {
+            Some(params) => params,
+            None => self.advance(drive, camera),
+        };
+        if self.holding {
+            self.held = Some(params);
+        }
         self.gpu
             .queue
             .write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
@@ -441,7 +518,11 @@ impl Render {
             ],
         );
 
-        let steps = self.steps(&light_group, &march_group);
+        let post = match &self.lent_group {
+            Some(group) if lent => group,
+            _ => &self.post_group,
+        };
+        let steps = self.steps(&light_group, &march_group, post);
         let last = steps.len() - 1;
         for (i, step) in steps.iter().enumerate() {
             let timestamp_writes = self.timer.as_ref().and_then(|timer| {
@@ -482,6 +563,7 @@ impl Render {
         &'a self,
         light_group: &'a wgpu::BindGroup,
         march_group: &'a wgpu::BindGroup,
+        post_group: &'a wgpu::BindGroup,
     ) -> Vec<Step<'a>> {
         let light = LIGHT_N.div_ceil(4);
         let mut steps = vec![
@@ -527,7 +609,7 @@ impl Render {
         steps.push(Step {
             label: "post",
             pipeline: &self.post_pipeline,
-            group: &self.post_group,
+            group: post_group,
             groups: tiles(self.output.width, self.output.height),
         });
         steps
@@ -571,11 +653,13 @@ impl Render {
             *slot = direction.extend(heat).to_array();
         }
 
-        // The low band deepens the fire to crimson, the high band cools its
-        // top towards white.
-        let tint = Vec3::ONE.lerp(Vec3::new(1.0, 0.78, 0.7), low * LOW_CRIMSON)
-            * Vec3::ONE.lerp(Vec3::new(0.92, 1.0, 1.18), high * 0.6);
-        let lamp = Vec3::new(1.0, 0.5, 0.2).lerp(Vec3::new(1.0, 0.56, 0.28), flash);
+        // The low band deepens the fire towards its base's colour, crimson
+        // built in, and the high band cools its top towards white.
+        let look = &self.look;
+        let tint =
+            Vec3::ONE.lerp(look.crimson, low * LOW_CRIMSON) * Vec3::ONE.lerp(look.cool, high * 0.6);
+        let lamp = look.lamp.lerp(look.lamp_flash, flash);
+        let stops = |ramp: &[Vec3; 5]| ramp.map(|c| c.extend(0.0).to_array());
 
         Params {
             inverse_view_projection: camera.view_projection().inverse().to_cols_array_2d(),
@@ -610,6 +694,10 @@ impl Render {
             ],
             post: [EXPOSURE, 1.4 / 255.0, 0.35, 1.0],
             emitters: packed,
+            fire_stops: stops(&look.fire),
+            glow_stops: stops(&look.glow),
+            sky: look.sky.extend(0.0).to_array(),
+            back: look.back.map(|c| c.extend(0.0).to_array()),
         }
     }
 }

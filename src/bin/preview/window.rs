@@ -14,16 +14,17 @@ use winit::window::{Window, WindowId};
 use ember::gpu::Gpu;
 
 use crate::audio::{Clock, Track};
-use crate::scene::{DT, Scene};
+use crate::scene::{DT, Scene, Setup};
 
 /// The most steps one redraw catches up on.
 const MAX_STEPS: u32 = 3;
 
-pub fn run(track: Arc<Track>, clock: Clock) -> Result<(), String> {
+pub fn run(track: Arc<Track>, clock: Clock, setup: Setup) -> Result<(), String> {
     let event_loop = EventLoop::new().map_err(|e| format!("no window system: {e}"))?;
     let mut app = App {
         track,
         clock,
+        setup,
         state: None,
         error: None,
     };
@@ -37,6 +38,7 @@ pub fn run(track: Arc<Track>, clock: Clock) -> Result<(), String> {
 struct App {
     track: Arc<Track>,
     clock: Clock,
+    setup: Setup,
     state: Option<State>,
     error: Option<String>,
 }
@@ -63,7 +65,7 @@ impl ApplicationHandler for App {
             return;
         }
 
-        match State::new(event_loop, &self.track) {
+        match State::new(event_loop, &self.track, self.setup) {
             Ok(state) => self.state = Some(state),
             Err(why) => {
                 self.error = Some(why);
@@ -136,7 +138,7 @@ impl ApplicationHandler for App {
 }
 
 impl State {
-    fn new(event_loop: &ActiveEventLoop, track: &Track) -> Result<State, String> {
+    fn new(event_loop: &ActiveEventLoop, track: &Track, setup: Setup) -> Result<State, String> {
         let attributes = Window::default_attributes()
             .with_title("Ember")
             .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 720.0));
@@ -190,7 +192,7 @@ impl State {
         };
         surface.configure(&gpu.device, &config);
 
-        let scene = Scene::new(&gpu, track, width, height);
+        let scene = Scene::new(&gpu, track, width, height, setup);
         let present = Present::new(&gpu, view_format, scene.render.image());
 
         Ok(State {

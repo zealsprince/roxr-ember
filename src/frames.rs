@@ -141,6 +141,11 @@ pub fn announce(n: u64, slot: u32) -> String {
     format!("f {n} {slot}\n")
 }
 
+/// The line that announces frame `n`, drawn into rox's GPU texture.
+pub fn announce_texture(n: u64) -> String {
+    format!("t {n}\n")
+}
+
 unsafe fn store_u64(at: *mut u8, value: u64) {
     // SAFETY: the caller's alignment and bounds.
     unsafe { at.cast::<u64>().write_volatile(value.to_le()) }

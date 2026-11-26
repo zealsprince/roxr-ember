@@ -351,8 +351,7 @@ pub struct Sim {
 
     /// Ember's own clock, so the scene moves with no music.
     time: f64,
-    /// The earlier pulses, decayed, which a new one has to beat to fire.
-    held: f32,
+    trigger: Trigger,
     /// The next emitter a burst fires.
     next: usize,
     /// Bursts fired since the start, for the log.
@@ -410,7 +409,7 @@ impl Sim {
             trilinear,
             timer,
             time: 0.0,
-            held: 0.0,
+            trigger: Trigger::default(),
             next: 0,
             fired: 0,
             bursts: [0.0; MAX_EMITTERS],
@@ -626,7 +625,7 @@ impl Sim {
             *burst *= decay;
         }
 
-        if drive.pulse >= tuning.pulse_threshold && drive.pulse > self.held {
+        if self.trigger.fires(drive.pulse, tuning, dt) {
             self.fired += 1;
             for _ in 0..tuning.burst_emitters.min(tuning.emitters) {
                 let burst = &mut self.bursts[self.next];
@@ -634,8 +633,6 @@ impl Sim {
                 self.next = (self.next + 1) % count;
             }
         }
-        let hold = (-dt / tuning.pulse_hold.max(1e-3)).exp();
-        self.held = (self.held * hold).max(drive.pulse);
 
         self.seep = tuning.idle_seep + (1.0 - tuning.idle_seep) * drive.low;
 
@@ -739,6 +736,31 @@ impl Sim {
 
             emitters,
         }
+    }
+}
+
+/// Which pulses fire a burst: one at least `pulse_threshold` that beats the
+/// earlier ones decayed over `pulse_hold`, so a held or decaying pulse fires
+/// once. On the CPU alone, so a burst count can be worked out without a GPU.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Trigger {
+    /// The earlier pulses, decayed, which a new one has to beat to fire.
+    held: f32,
+}
+
+impl Trigger {
+    /// Whether `pulse`, this step's, fires a burst.
+    pub fn fires(&mut self, pulse: f32, tuning: &Tuning, dt: f32) -> bool {
+        let pulse = if pulse.is_finite() {
+            pulse.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let fires = pulse >= tuning.pulse_threshold && pulse > self.held;
+
+        let hold = (-dt / tuning.pulse_hold.max(1e-3)).exp();
+        self.held = (self.held * hold).max(pulse);
+        fires
     }
 }
 

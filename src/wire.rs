@@ -1,9 +1,10 @@
 //! rox's lines on stdin, read on a thread of their own so a frame never
 //! waits on one, and mapped into a [`Drive`].
 //!
-//! A renderer can't ask for signals: the pool is the user's, and only the
-//! `pool` line says what each value means. An entry with a `kind` (and `low`
-//! and `high` for a band) says it outright. Without one, the name is read:
+//! The pool is the user's. The manifest asks for five signals and rox
+//! offers to add them, but the user may say no, rename them or edit them,
+//! so only the `pool` line says what each value means. An entry with a
+//! `kind` (and `low` and `high` for a band) says it outright. Without one, the name is read:
 //! names rox words itself (`band 30-120 Hz`, `level`, `onset ...`,
 //! `trigger ...`, `total of <id>`) give their kind, and a pool of names the
 //! user typed gives none, so its first three values stand in for the bands.
@@ -12,15 +13,21 @@
 //! range, so a loud master that holds them near 1 still moves the scene.
 //! Each value is then eased on its way into the drive, quick to rise and
 //! slower to fall, so one frame's reading never pops the scene. The pulse isn't:
-//! it's an event, and easing would blunt it.
+//! it's an event, and easing would blunt it. Ember's own beat (`beat.rs`)
+//! listens to the low band here and adds its pulses to rox's onset.
+//!
+//! The theme's lines, `palette` and `cover`, wait in the inbox for the main
+//! loop, which works out the scene's colours from them.
 
 use std::io::BufRead;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
+use crate::beat::{Beat, Reading};
 use crate::drive::Drive;
+use crate::theme::{self, Palette};
 
 /// A line from rox, as far as Ember reads it. Unknown keys are skipped, so a
 /// newer rox's additions pass through.
@@ -35,6 +42,85 @@ struct Line {
     time: Option<f32>,
     pointer: Option<Pointer>,
     pause: Option<bool>,
+    /// An object in hello, a counter or `null` on its own line. `null`
+    /// means something here, so a key that's there is told from one that
+    /// isn't.
+    #[serde(default, deserialize_with = "present")]
+    cover: Option<serde_json::Value>,
+    texture: Option<TextureHello>,
+    palette: Option<PaletteLine>,
+}
+
+fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<serde_json::Value>, D::Error> {
+    serde_json::Value::deserialize(d).map(Some)
+}
+
+/// hello's `cover`: where the cover block is.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct CoverHello {
+    /// The fd on Unix.
+    pub fd: Option<i32>,
+    /// The section's handle value on Windows.
+    pub handle: Option<u64>,
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
+}
+
+/// hello's `texture`: the image rox made, as raw Vulkan numbers, for the
+/// import to repeat exactly (the guide's "hello's texture").
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct TextureHello {
+    pub fd: i32,
+    pub width: u32,
+    pub height: u32,
+    pub allocation_size: u64,
+    pub memory_type: u32,
+    pub handle_type: String,
+    pub format: i32,
+    #[serde(default)]
+    pub view_formats: Vec<i32>,
+    pub flags: u32,
+    pub usage: u32,
+    pub tiling: i32,
+    pub layout: i32,
+    pub device_uuid: String,
+    pub driver_uuid: String,
+}
+
+/// A `palette` line's colours, as `#rrggbb`.
+#[derive(Clone, Debug, Default, Deserialize)]
+struct PaletteLine {
+    #[serde(default)]
+    background: String,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    accent: String,
+    #[serde(default)]
+    highlight: String,
+    #[serde(default)]
+    dark: Option<bool>,
+    art_primary: Option<String>,
+    art_secondary: Option<String>,
+}
+
+impl PaletteLine {
+    /// The palette, or `None` when a colour Ember draws with isn't a colour.
+    fn palette(&self) -> Option<Palette> {
+        let optional = |text: &Option<String>| text.as_deref().and_then(theme::hex);
+
+        Some(Palette {
+            background: theme::hex(&self.background)?,
+            text: theme::hex(&self.text)?,
+            accent: theme::hex(&self.accent)?,
+            highlight: theme::hex(&self.highlight).unwrap_or(theme::hex(&self.accent)?),
+            dark: self.dark.unwrap_or(true),
+            art_primary: optional(&self.art_primary),
+            art_secondary: optional(&self.art_secondary),
+        })
+    }
 }
 
 /// One pool signal. `kind`, `low` and `high` come from a rox that sends
@@ -59,12 +145,27 @@ struct Pointer {
 }
 
 /// What `hello` said.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Hello {
     pub width: u32,
     pub height: u32,
     /// The mapping's handle on Windows, 0 elsewhere.
     pub handle: u64,
+    /// Where the cover is, for a renderer granted it.
+    pub cover: Option<CoverHello>,
+    /// The GPU texture, for a session lent one.
+    pub texture: Option<TextureHello>,
+}
+
+/// The theme's lines since the main loop last looked.
+#[derive(Debug, Default, PartialEq)]
+pub struct Themes {
+    /// The newest palette, if one came. `Some(None)` is a palette line Ember
+    /// couldn't read.
+    pub palette: Option<Option<Palette>>,
+    /// The newest `cover` line, if one came: its counter, or `None` for no
+    /// cover.
+    pub cover: Option<Option<u64>>,
 }
 
 /// What a pool signal is.
@@ -112,6 +213,9 @@ fn kind_of(entry: &PoolEntry) -> Kind {
         Kind::Named
     }
 }
+
+/// A pulse from rox this high, jumping up, counts as its onset firing.
+const ONSET_FIRES: f32 = 0.15;
 
 /// How fast each input eases toward its reading, as time constants in
 /// seconds: rising, then falling. rox has already smoothed a signal by its
@@ -227,9 +331,29 @@ pub struct Mapper {
     level: Eased,
     /// The recent ranges of low, mid, high and level.
     ranges: [Range; 4],
+    beat: Beat,
+    /// Off, the pulse is rox's onset alone, for comparing the two.
+    no_beat: bool,
+    /// The pulse the last take got from rox, to tell a new one.
+    last_pulse: f32,
+    /// Beats of Ember's own that reached the drive, for the log.
+    beats: u64,
 }
 
 impl Mapper {
+    /// A mapper whose pulse is rox's onset alone, without Ember's beat.
+    pub fn without_beat() -> Mapper {
+        Mapper {
+            no_beat: true,
+            ..Mapper::default()
+        }
+    }
+
+    /// How many beats of Ember's own have gone into the drive.
+    pub fn beats(&self) -> u64 {
+        self.beats
+    }
+
     pub fn pool(&mut self, entries: &[PoolEntry]) {
         self.kinds = entries.iter().map(kind_of).collect();
 
@@ -352,11 +476,30 @@ impl Mapper {
         }
         let [low, mid, high, level] = adapted;
 
+        // rox's onset fired when its pulse jumps, not while it decays.
+        let onset = read.pulse >= ONSET_FIRES && read.pulse > self.last_pulse + 0.05;
+        self.last_pulse = read.pulse;
+
+        let own = self.beat.step(
+            Reading {
+                low: read.low,
+                level: read.level,
+                place: low,
+                onset,
+            },
+            dt,
+        );
+        let own = if self.no_beat { 0.0 } else { own };
+        if own > 0.0 {
+            self.beats += 1;
+        }
+
         let drive = Drive {
             low: self.low.toward(low, LOW_EASE, dt),
             mid: self.mid.toward(mid, MID_EASE, dt),
             high: self.high.toward(high, HIGH_EASE, dt),
             level: self.level.toward(level, LEVEL_EASE, dt),
+            pulse: read.pulse.max(own),
             ..read
         };
 
@@ -369,6 +512,7 @@ impl Mapper {
 struct Inbox {
     mapper: Mapper,
     hello: Option<Hello>,
+    themes: Themes,
     paused: bool,
     closed: bool,
 }
@@ -382,11 +526,27 @@ impl Inbox {
         };
 
         if line.hello.is_some() {
+            let cover = line
+                .cover
+                .and_then(|value| serde_json::from_value::<CoverHello>(value).ok());
             self.hello = Some(Hello {
                 width: line.width.unwrap_or(0),
                 height: line.height.unwrap_or(0),
                 handle: line.handle.unwrap_or(0),
+                cover,
+                texture: line.texture,
             });
+        } else if let Some(cover) = line.cover {
+            // A counter, or null for no cover. Anything else isn't a cover
+            // line this version knows.
+            if cover.is_null() {
+                self.themes.cover = Some(None);
+            } else if let Some(seq) = cover.as_u64() {
+                self.themes.cover = Some(Some(seq));
+            }
+        }
+        if let Some(palette) = line.palette {
+            self.themes.palette = Some(palette.palette());
         }
         if let Some(pool) = line.pool {
             self.mapper.pool(&pool);
@@ -456,7 +616,10 @@ impl Wire {
                 i.hello.is_none() && !i.closed
             })
             .unwrap();
-        inbox.hello.ok_or_else(|| "no hello from rox".to_string())
+        inbox
+            .hello
+            .clone()
+            .ok_or_else(|| "no hello from rox".to_string())
     }
 
     /// Sleeps until `until`. While paused it sleeps until rox unpauses,
@@ -487,6 +650,16 @@ impl Wire {
     /// This step's drive, `dt` seconds after the last.
     pub fn take(&self, dt: f32) -> Drive {
         self.shared.0.lock().unwrap().mapper.take(dt)
+    }
+
+    /// The theme's lines since the last call.
+    pub fn themes(&self) -> Themes {
+        std::mem::take(&mut self.shared.0.lock().unwrap().themes)
+    }
+
+    /// How many beats of Ember's own have gone into the drive.
+    pub fn beats(&self) -> u64 {
+        self.shared.0.lock().unwrap().mapper.beats()
     }
 }
 
@@ -762,9 +935,91 @@ mod tests {
             Some(Hello {
                 width: 64,
                 height: 32,
-                handle: 0
+                ..Hello::default()
             })
         );
+    }
+
+    #[test]
+    fn hello_says_where_the_cover_and_the_texture_are() {
+        let inbox = mapped(&[
+            r#"{"hello":1,"width":1920,"height":1080,"handle":0,"cover":{"fd":4,"width":256,"height":256},"texture":{"fd":5,"width":1920,"height":1080,"allocation_size":8847360,"memory_type":0,"handle_type":"opaque-fd","format":37,"view_formats":[43,37],"flags":8,"usage":31,"tiling":0,"layout":1,"device_uuid":"00000000100000000000000000000000","driver_uuid":"414d442d4d4553412d44525600000000"}}"#,
+        ]);
+        let hello = inbox.hello.unwrap();
+
+        assert_eq!(
+            hello.cover,
+            Some(CoverHello {
+                fd: Some(4),
+                handle: None,
+                width: 256,
+                height: 256
+            })
+        );
+        let texture = hello.texture.unwrap();
+        assert_eq!((texture.fd, texture.format, texture.usage), (5, 37, 31));
+        assert_eq!(texture.view_formats, [43, 37]);
+        assert_eq!(texture.allocation_size, 8_847_360);
+    }
+
+    #[test]
+    fn a_plain_hello_has_neither() {
+        let inbox = mapped(&[r#"{"hello":1,"width":1280,"height":720,"handle":0}"#]);
+        let hello = inbox.hello.unwrap();
+        assert_eq!((hello.cover, hello.texture), (None, None));
+        assert_eq!(inbox.themes, Themes::default());
+    }
+
+    #[test]
+    fn cover_lines_say_a_counter_or_none() {
+        let mut inbox = mapped(&[r#"{"cover":2}"#]);
+        assert_eq!(std::mem::take(&mut inbox.themes).cover, Some(Some(2)));
+
+        inbox.take(br#"{"cover":null}"#);
+        assert_eq!(std::mem::take(&mut inbox.themes).cover, Some(None));
+    }
+
+    #[test]
+    fn a_palette_line_is_read_whole() {
+        let inbox = mapped(&[
+            r##"{"palette":{"background":"#121212","surface":"#181818","text":"#c0c0c0","muted":"#808080","accent":"#ffb300","highlight":"#facc15","dark":true,"art_primary":"#3050d0"}}"##,
+        ]);
+        let palette = inbox.themes.palette.unwrap().unwrap();
+
+        assert!(palette.dark);
+        assert_eq!(palette.background, theme::hex("#121212").unwrap());
+        assert_eq!(palette.art_primary, theme::hex("#3050d0"));
+        assert_eq!(palette.art_secondary, None);
+    }
+
+    #[test]
+    fn a_ringing_kick_fires_bursts_rox_onset_misses() {
+        // A loud master: the low band jumps to 0.98 on each kick at 140
+        // bpm and only falls to 0.86 between them, the level held high.
+        // rox's onset never fires on it, so every pulse is Ember's own.
+        let mut inbox = mapped(&[
+            r#"{"pool":[{"id":1,"name":"band 30-120 Hz"},{"id":2,"name":"level"},{"id":3,"name":"onset 30-120 Hz"}]}"#,
+        ]);
+        let mut trigger = crate::sim::Trigger::default();
+        let tuning = crate::sim::Tuning::default();
+        let period = 60.0 / 140.0;
+        let mut band = 0.86f32;
+        let mut bursts = 0;
+
+        for frame in 0..60 * 10 {
+            let since = (frame as f32 * DT) % period;
+            let raw = 0.86 + 0.12 * (-since / 0.25).exp();
+            let rate = if raw > band { 21.5 } else { 5.7 };
+            band += (raw - band) * (rate * DT).min(1.0);
+
+            inbox.take(format!(r#"{{"signals":[{band},0.9,0.0],"time":1.0}}"#).as_bytes());
+            let drive = inbox.mapper.take(DT);
+            bursts += usize::from(trigger.fires(drive.pulse, &tuning, DT));
+        }
+
+        // 23 kicks in ten seconds. The first few go to the ranges settling.
+        assert!((18..=24).contains(&bursts), "{bursts} bursts");
+        assert_eq!(inbox.mapper.beats() as usize, bursts);
     }
 
     #[test]

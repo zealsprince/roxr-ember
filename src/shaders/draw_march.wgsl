@@ -123,7 +123,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let dir = normalize(near.xyz / near.w - origin);
 
     // What the ray ends on: the sphere, or the dark behind everything.
-    var behind = mix(vec3<f32>(0.0015, 0.0012, 0.0024), vec3<f32>(0.0045, 0.003, 0.006), uv.y);
+    var behind = mix(params.back[0].rgb, params.back[1].rgb, uv.y);
     let hit = sphere(origin, dir);
     var span = cube(origin, dir);
     var far = 4.0;
@@ -144,7 +144,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let albedo = params.shape.w;
     let r2 = params.radius * params.radius;
     let lamp = params.lamp_colour.rgb * params.lamp;
-    let sky = vec3<f32>(0.3, 0.42, 0.75) * params.lamp_colour.w;
+    let sky = params.sky.rgb * params.lamp_colour.w;
 
     var light_sum = vec3<f32>(0.0);
     var through = 1.0;

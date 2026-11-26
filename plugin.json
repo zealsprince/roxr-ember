@@ -14,9 +14,21 @@
   },
   "meta": {
     "author": "zealsprince",
-    "description": "Smoke and flame around a glowing sphere, simulated and drawn on the GPU. The bass swells the smoke, onsets throw tongues of flame, the mids wind it and the highs stir it."
+    "description": "Smoke and flame around a glowing sphere, simulated and drawn on the GPU and coloured from the playing track's cover. The bass swells the smoke, hits throw tongues of flame, the mids wind it and the highs stir it."
   },
   "capabilities": {
-    "renderer": { "label": "Ember" }
+    "renderer": {
+      "label": "Ember",
+      "palette": true,
+      "cover": true,
+      "gpu": true,
+      "signals": [
+        { "kind": "band", "low": 30, "high": 120, "name": "Bass", "response": 30, "threshold": 0 },
+        { "kind": "band", "low": 250, "high": 2000, "name": "Mids", "response": 30, "threshold": 0 },
+        { "kind": "band", "low": 2000, "high": 8000, "name": "Highs", "response": 30, "threshold": 0 },
+        { "kind": "level", "name": "Level", "response": 30, "threshold": 0 },
+        { "kind": "onset", "low": 30, "high": 120, "name": "Kick", "response": 30, "threshold": 0 }
+      ]
+    }
   }
 }

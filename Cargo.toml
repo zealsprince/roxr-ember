@@ -40,12 +40,25 @@ symphonia = { version = "0.6.1", optional = true, default-features = false, feat
     "vorbis",
     "isomp4",
     "aac",
+    "id3v2",
 ] }
 cpal = { version = "0.18.2", optional = true }
 realfft = { version = "3.5.1", optional = true }
+# The cover the preview themes from, from a file or the track's own art:
+# covers are JPEG or PNG. The renderer gets its cover from rox as pixels and
+# decodes nothing.
+zune-jpeg = { version = "0.5.15", optional = true }
+png = { version = "0.18.1", optional = true }
 
 [features]
-preview = ["dep:winit", "dep:symphonia", "dep:cpal", "dep:realfft"]
+preview = [
+    "dep:winit",
+    "dep:symphonia",
+    "dep:cpal",
+    "dep:realfft",
+    "dep:zune-jpeg",
+    "dep:png",
+]
 
 [[bin]]
 name = "ember"
@@ -56,9 +69,16 @@ name = "ember-preview"
 path = "src/bin/preview/main.rs"
 required-features = ["preview"]
 
-# Mapping the frame block rox lends as fd 3.
+# Mapping the frame block rox lends as fd 3, and the cover as fd 4.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
+
+# Importing the GPU texture rox lends, through wgpu-hal's Vulkan objects. The
+# same ash wgpu-hal is built on, so it adds no crate, only a name for it.
+# Only where the Vulkan backend is the one in use: Metal and DX12 builds
+# draw into the slots.
+[target.'cfg(all(unix, not(target_vendor = "apple")))'.dependencies]
+ash = { version = "0.38", default-features = false, features = ["std"] }
 
 # Mapping the section handle rox duplicates into the process.
 [target.'cfg(windows)'.dependencies]

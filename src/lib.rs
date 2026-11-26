@@ -1,9 +1,11 @@
 //! Ember's scene: the GPU, the smoke simulation, the draw and its readback,
-//! the camera, and the mapping from rox's lines to what drives them. The
-//! renderer rox runs (`src/main.rs`), the standalone preview and the
-//! examples all build on it.
+//! the camera, the mapping from rox's lines to what drives them, and the
+//! colours the cover and the theme give it. The renderer rox runs
+//! (`src/main.rs`), the standalone preview and the examples all build on it.
 
+pub mod beat;
 pub mod camera;
+pub mod cover;
 pub mod drive;
 pub mod fields;
 pub mod frames;
@@ -11,4 +13,10 @@ pub mod gpu;
 pub mod readback;
 pub mod render;
 pub mod sim;
+pub mod theme;
 pub mod wire;
+
+/// Drawing into the GPU texture rox lends, on Vulkan. Metal and Direct3D 12
+/// builds draw into the slots alone.
+#[cfg(all(unix, not(target_vendor = "apple")))]
+pub mod shared_texture;

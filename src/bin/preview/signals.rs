@@ -1,6 +1,6 @@
-//! The five values rox would send for the signals Ember's README asks for,
-//! worked out from the audio here: three bands, the level and an onset on
-//! the low band, each at Response 30% and Threshold 0.
+//! The five values rox would send for the signals Ember's manifest asks
+//! for, worked out from the audio here: three bands, the level and an onset
+//! on the low band, each at Response 30% and Threshold 0.
 //!
 //! Written from rox's renderers guide, "The signal values". A band is the
 //! loudest bin of a 2048-point FFT of the mono mix between its two
@@ -9,13 +9,12 @@
 //! fall. An onset jumps to 1 when its band leaps above its own slow average
 //! and then decays.
 //!
-//! Where the guide gives only the ends of a range, this guesses the middle:
-//! rates at Response 30% are taken geometrically between the ends, and a
-//! rate is an exponential approach at that many per second. The onset's
-//! slow average and how close the band has to fall to re-arm it aren't in
-//! the guide either. Those are the approximations, and a scene tuned here
-//! may read a little differently in rox where they matter: how fast a band
-//! falls, and how often a dense kick pattern fires an onset.
+//! The guide gives Response's rates only at 0% and 100% and leaves out how
+//! fast the onset's average moves and when it re-arms. Those come from
+//! rox's own signal code: a rate in between is taken geometrically, each
+//! frame moves a value by its rate times the frame's length, the average
+//! climbs at 2.5 a second and falls at 2, and the onset re-arms once the
+//! band is back within 0.06 of it.
 
 use std::sync::Arc;
 
@@ -50,10 +49,10 @@ const DECAY: (f32, f32) = (16.0, 1.5);
 /// above `ONSET_FLOOR`.
 const ONSET_JUMP: f32 = 0.12;
 const ONSET_FLOOR: f32 = 0.15;
-/// The slow average's time constant, in seconds. A guess.
-const ONSET_AVERAGE: f32 = 0.5;
-/// How close above its average the band has to fall to fire again. A guess.
-const ONSET_REARM: f32 = 0.04;
+/// How fast the slow average climbs and falls, a second.
+const ONSET_AVERAGE: (f32, f32) = (2.5, 2.0);
+/// How close above its average the band has to fall to fire again.
+const ONSET_REARM: f32 = 0.06;
 
 /// The rate at Response `RESPONSE` between the rates at 0% and 100%.
 fn at_response((zero, full): (f32, f32)) -> f32 {
@@ -120,19 +119,25 @@ impl Analyser {
         let (rise, fall) = (at_response(RISE), at_response(FALL));
         for (value, raw) in self.values.iter_mut().zip(raw) {
             let rate = if raw > *value { rise } else { fall };
-            *value += (raw - *value) * (1.0 - (-rate * dt).exp());
+            *value += (raw - *value) * (rate * dt).min(1.0);
         }
 
-        // The onset listens to the low band before Response smooths it.
+        // The onset listens to the low band before Response smooths it, and
+        // tests it against the average before the average moves.
         let low = raw[0];
-        self.onset *= (-at_response(DECAY) * dt).exp();
+        self.onset -= self.onset * (at_response(DECAY) * dt).min(1.0);
         if self.armed && low > ONSET_FLOOR && low - self.average > ONSET_JUMP {
             self.onset = 1.0;
             self.armed = false;
         } else if !self.armed && low < self.average + ONSET_REARM {
             self.armed = true;
         }
-        self.average += (low - self.average) * (1.0 - (-dt / ONSET_AVERAGE).exp());
+        let rate = if low > self.average {
+            ONSET_AVERAGE.0
+        } else {
+            ONSET_AVERAGE.1
+        };
+        self.average += (low - self.average) * (rate * dt).min(1.0);
 
         let [l, m, h, level] = self.values;
         [l, m, h, level, self.onset]

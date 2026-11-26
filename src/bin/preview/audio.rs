@@ -17,7 +17,7 @@ use symphonia::core::errors::Error;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::MediaSourceStream;
-use symphonia::core::meta::MetadataOptions;
+use symphonia::core::meta::{MetadataOptions, StandardVisualKey, Visual};
 
 /// Decoded audio, interleaved.
 pub struct Track {
@@ -66,9 +66,10 @@ impl Track {
     }
 }
 
-/// Decodes a whole file. The formats are the ones symphonia is built with
-/// in Cargo.toml.
-pub fn decode(path: &Path) -> Result<Track, String> {
+/// Decodes a whole file, and returns its embedded front cover's bytes too
+/// when it has one. The formats are the ones symphonia is built with in
+/// Cargo.toml.
+pub fn decode(path: &Path) -> Result<(Track, Option<Vec<u8>>), String> {
     let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let stream = MediaSourceStream::new(Box::new(file), Default::default());
 
@@ -85,6 +86,14 @@ pub fn decode(path: &Path) -> Result<Track, String> {
             MetadataOptions::default(),
         )
         .map_err(|e| format!("{}: {e}", path.display()))?;
+
+    // An ID3v2 tag, a FLAC picture block or an MP4 cover, whichever the
+    // file holds, read as the probe found it.
+    let art = format.metadata().skip_to_latest().and_then(|revision| {
+        let per_track = revision.per_track.iter().flat_map(|t| &t.metadata.visuals);
+        front_cover(revision.media.visuals.iter().chain(per_track))
+    });
+
     let track = format
         .default_track(TrackType::Audio)
         .ok_or_else(|| format!("{}: no audio track", path.display()))?;
@@ -129,12 +138,24 @@ pub fn decode(path: &Path) -> Result<Track, String> {
         return Err(format!("{}: no audio decoded", path.display()));
     }
 
-    Ok(Track {
-        rate,
-        channels,
-        samples,
-        looped: false,
-    })
+    Ok((
+        Track {
+            rate,
+            channels,
+            samples,
+            looped: false,
+        },
+        art,
+    ))
+}
+
+/// The front cover among a file's pictures, or the first one.
+fn front_cover<'a>(visuals: impl Iterator<Item = &'a Visual> + Clone) -> Option<Vec<u8>> {
+    visuals
+        .clone()
+        .find(|v| v.usage == Some(StandardVisualKey::FrontCover))
+        .or_else(|| visuals.into_iter().next())
+        .map(|v| v.data.to_vec())
 }
 
 /// A 48 second loop, stereo at 48 kHz, in the shape of the clip example's
