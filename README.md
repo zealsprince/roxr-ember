@@ -147,3 +147,7 @@ Every ten seconds Ember writes a line to rox's log with its frame rate, its GPU 
 ## How it works
 
 The gas is a fluid simulation on a 3D grid around the sphere, stepped on the GPU on Ember's own 60 Hz clock: the jets push it out, curl noise and vorticity confinement fold it, and nothing pulls it any one way. Four million particles ride the gas, laid in order along a few lines across each jet's root, so the flow draws them out into thin sheets that fold and roll. Each frame adds up how densely they lie on every pixel, and that density is what glows: bright where a sheet folds or is seen edge on, faint where it's seen face on. The grid is ray-marched beneath them as a thin haze, and a blurred copy of the density fills the gaps with a soft veil. Each step reads rox's spectrum once, from a block of shared memory rox writes on its own clock, and holds the last write when rox hasn't made a new one. rox lends Ember a block of shared memory for frames and, on Linux, a GPU texture. When the texture can be used, the draw's last pass writes straight into it and rox shows it with no copy through the CPU. Otherwise Ember reads each frame back from the GPU into the shared memory. The protocol is rox's renderer guide, `docs/03-implementation/11-renderers.md` in the rox repository. Ember implements it on its own and uses none of rox's code. Its own code opens no files and no network connections.
+
+## Licence
+
+MIT or Apache-2.0, at your option. See `LICENSE-MIT` and `LICENSE-APACHE`.
