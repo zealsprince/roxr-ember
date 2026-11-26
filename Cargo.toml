@@ -1,5 +1,5 @@
 [package]
-name = "ember"
+name = "roxr-ember"
 version = "0.1.0"
 edition = "2024"
 publish = false
@@ -29,7 +29,7 @@ log = "0.4.35"
 
 # The preview's window, the audio file it decodes, plays and analyses. None
 # of it is in the renderer rox runs: these only build with `--features
-# preview`, and only ember-preview uses them.
+# preview`, and only roxr-ember-preview uses them.
 winit = { version = "0.30", optional = true }
 symphonia = { version = "0.6.1", optional = true, default-features = false, features = [
     "mp3",
@@ -61,11 +61,11 @@ preview = [
 ]
 
 [[bin]]
-name = "ember"
+name = "roxr-ember"
 path = "src/main.rs"
 
 [[bin]]
-name = "ember-preview"
+name = "roxr-ember-preview"
 path = "src/bin/preview/main.rs"
 required-features = ["preview"]
 

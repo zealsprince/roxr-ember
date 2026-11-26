@@ -2,17 +2,13 @@
 // from the velocity so what's left is close to divergence free, then takes
 // out any flow into the sphere along its surface. Reads velocity and
 // pressure, writes the step's final velocity. Pressure across the sphere's
-// wall and past the top and bottom faces mirrors this cell's, past the side
-// faces it's zero.
+// wall mirrors this cell's, past the faces it's zero.
 
 @group(0) @binding(1) var velocity_in: texture_3d<f32>;
 @group(0) @binding(2) var pressure_in: texture_3d<f32>;
 @group(0) @binding(3) var velocity_out: texture_storage_3d<rgba16float, write>;
 
 fn pressure(id: vec3<i32>, own: f32) -> f32 {
-    if (capped(id)) {
-        return own;
-    }
     if (outside(id)) {
         return 0.0;
     }
@@ -48,7 +44,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // In the cells touching the wall, nothing heads inward.
     let p = centre(id);
     let r = length(p);
-    if (r < params.radius + 1.5) {
+    if (params.radius > 0.0 && r < params.radius + 1.5) {
         let normal = p / r;
         v -= normal * min(dot(v, normal), 0.0);
     }

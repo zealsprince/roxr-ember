@@ -11,21 +11,21 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-cargo build --release --bin ember
+cargo build --release --bin roxr-ember
 
-bin=ember
+bin=roxr-ember
 case "$(uname -s)" in
-    MINGW* | MSYS* | CYGWIN*) bin=ember.exe ;;
+    MINGW* | MSYS* | CYGWIN*) bin=roxr-ember.exe ;;
 esac
 
-rm -rf dist/ember
-mkdir -p dist/ember
-cp plugin.json dist/ember/
-cp "target/release/$bin" dist/ember/
+rm -rf dist/roxr-ember
+mkdir -p dist/roxr-ember
+cp plugin.json dist/roxr-ember/
+cp "target/release/$bin" dist/roxr-ember/
 
 if [ -n "${EMBER_RUNPATH:-}" ]; then
-    patchelf --add-rpath "$EMBER_RUNPATH" "dist/ember/$bin"
-    echo "runpath: $(patchelf --print-rpath "dist/ember/$bin")"
+    patchelf --add-rpath "$EMBER_RUNPATH" "dist/roxr-ember/$bin"
+    echo "runpath: $(patchelf --print-rpath "dist/roxr-ember/$bin")"
 fi
 
-echo "package: dist/ember"
+echo "package: dist/roxr-ember"

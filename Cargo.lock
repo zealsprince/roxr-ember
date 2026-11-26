@@ -458,28 +458,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
-name = "ember"
-version = "0.1.0"
-dependencies = [
- "ash",
- "bytemuck",
- "cpal",
- "glam",
- "libc",
- "log",
- "png",
- "pollster",
- "realfft",
- "serde",
- "serde_json",
- "symphonia",
- "wgpu",
- "windows-sys 0.61.2",
- "winit",
- "zune-jpeg",
-]
-
-[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1622,6 +1600,28 @@ name = "renderdoc-sys"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
+
+[[package]]
+name = "roxr-ember"
+version = "0.1.0"
+dependencies = [
+ "ash",
+ "bytemuck",
+ "cpal",
+ "glam",
+ "libc",
+ "log",
+ "png",
+ "pollster",
+ "realfft",
+ "serde",
+ "serde_json",
+ "symphonia",
+ "wgpu",
+ "windows-sys 0.61.2",
+ "winit",
+ "zune-jpeg",
+]
 
 [[package]]
 name = "rustc-hash"

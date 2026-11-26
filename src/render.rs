@@ -1,24 +1,24 @@
-//! The draw: a light volume, the volume march into an HDR image, a bloom
-//! chain and the post pass into the rgba8 image the readback maps. All
+//! The draw: a light volume, the volume march into an HDR image, the
+//! particles added over it as streaks, a bloom chain and the post pass into
+//! the rgba8 image the readback maps. The march, the light and the bloom are
 //! compute, each step in a pass of its own, since wgpu puts no barrier
-//! between dispatches in one pass.
+//! between dispatches in one pass. The particles are lines in a render pass,
+//! blended additively into the HDR image.
 //!
-//! The sphere at the centre is the scene's lamp. Its light reaches the smoke
-//! through the light volume, which holds the smoke's transmittance from the
-//! sphere's surface, so smoke behind smoke falls dark. Hot smoke glows on
-//! its own along a fire ramp.
-
-use std::f32::consts::TAU;
+//! The sphere at the centre is dark. The jets light it at their vents and
+//! light the smoke near their roots, each in its own colour, and the gas
+//! glows by its heat in the colour its jet gave it.
 
 use bytemuck::{Pod, Zeroable};
-use glam::Vec3;
 
 use crate::camera::Camera;
 use crate::drive::Drive;
-use crate::fields::{Fields, N, SPHERE_RADIUS};
+use crate::fields::{Fields, N, PARTICLES, SPHERE_RADIUS};
 use crate::gpu::Gpu;
+use crate::mode::{MAX_JETS, Mode};
 use crate::readback::Output;
-use crate::theme::Look;
+use crate::sim::Emitter;
+use crate::theme::{EXPOSURE, Look};
 
 /// The light volume's cells a side: half the grid's.
 const LIGHT_N: u32 = N / 2;
@@ -29,93 +29,86 @@ const BLOOM_LEVELS: usize = 5;
 /// The HDR image and the bloom chain.
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
-/// The most emitters the sphere is shaded from.
-pub const MAX_EMITTERS: usize = 8;
-
 /// The main loop steps at 60 Hz and draws once a step.
 const FRAME: f32 = 1.0 / 60.0;
 
 /// How much of a pulse's flash is left after each frame.
 const FLASH_DECAY: f32 = 0.8;
 
-/// The march's step, in units of the cube's side: one grid cell.
-const STEP: f32 = 1.0 / N as f32;
+/// One grid cell, in units of the cube's side.
+const CELL: f32 = 1.0 / N as f32;
+
+/// The march's step: a cell and a half. The trilinear lookup already blurs
+/// over a cell, and each ray's random start hides the steps as grain. Down
+/// to one cell costs a third more on the march for no detail an eye finds.
+const STEP: f32 = 1.5 * CELL;
 
 // The look. Each says what an eye sees change when it moves.
 
-/// How bright flame glows per unit of heat. Up, every tongue brightens
-/// against the smoke and the sphere; down, fire sinks into the smoke.
-const EMISSION: f32 = 24.0;
-/// What a pulse's flash adds to `EMISSION` for its few frames: the burst
-/// flaring as it leaves.
+/// How bright gas glows per unit of heat. Up, the volume's haze brightens
+/// against the streaks; down, it sinks behind them.
+const EMISSION: f32 = 18.0;
+/// What a pulse's flash adds to `EMISSION` for its few frames.
 const FLASH_EMISSION: f32 = 3.0;
-/// How steeply brightness follows heat. Higher, only the hottest cores
-/// show and the cooling tongues go dark early; lower, the whole tongue
-/// glows evenly, up to its red tip.
-const EMISSION_EXPONENT: f32 = 1.5;
-/// Heat to a place on the fire ramp. Up, more of a flame climbs to orange
-/// and yellow; down, it stays red. The ramp turns yellow-white only past
-/// 1.1, so at 0.85 that takes heat over 1.3, the base of a fresh burst.
-const RAMP_SCALE: f32 = 0.8;
-/// How much light hot gas throws on the smoke around it. Up, smoke near the
-/// fire warms to orange; zero, smoke is lit only by the sphere and the sky.
-const FIRE_LIGHT: f32 = 1.2;
-/// How much of the sphere's light the smoke scatters, against the light it
-/// gets in full. Down, the warm haze round the sphere thins and the flames
-/// stand out from it; up, the smoke round the sphere glows.
-const LAMP_ON_SMOKE: f32 = 0.55;
-/// The light from above that tints smoke away from the fire blue-grey.
-/// Up, high smoke shows paler and bluer; zero, it falls black.
-const SKY: f32 = 0.38;
-/// How much light smoke scatters rather than absorbs. Up, smoke shows
-/// paler and lighter; down, sootier and darker.
-const ALBEDO: f32 = 0.5;
-/// How quickly smoke blocks light, per unit of density. Up, plumes go
-/// solid and hide what's behind them; down, they turn to a thin veil.
-const EXTINCTION: f32 = 34.0;
-/// The same for the light volume: how deep the sphere's light gets into
-/// smoke before it's in shadow. Down, light carries further through thick
-/// smoke; up, smoke past the first layer falls dark.
-const SHADOW_EXTINCTION: f32 = 40.0;
-/// How much the low band pulls the fire towards crimson. Up, heavy music
-/// reddens the flames; zero, the colour holds.
-const LOW_CRIMSON: f32 = 0.25;
+/// How steeply brightness follows heat. Higher, only the jets' hot cores
+/// show and their trails go dark early; lower, the trails glow evenly.
+const EMISSION_EXPONENT: f32 = 2.0;
+/// Heat to a place on the ramp. Up, more of a jet climbs to its full hue
+/// and towards white; down, it stays deep.
+const RAMP_SCALE: f32 = 0.9;
+/// How much light glowing gas throws on the smoke round it.
+const FIRE_LIGHT: f32 = 0.6;
+/// How brightly the vents light the smoke round them.
+const VENT_LIGHT: f32 = 0.5;
+/// How bright a vent shines on the sphere. Up, the roots blaze; down, the
+/// sphere stays a dark body with the jets alone bright.
+const VENT_GLOW: f32 = 2.2;
+/// How much light smoke scatters rather than absorbs.
+const ALBEDO: f32 = 0.6;
+/// How quickly smoke blocks light, per unit of density. Low: the volume is
+/// a thin veil under the streaks rather than fog over them.
+const EXTINCTION: f32 = 9.0;
+/// A particle's brightness at 1080 lines, scaled with the image's height so
+/// the streaks fill in the same at any size. Up, the jets go solid light;
+/// down, they thin to separate hairs.
+const PARTICLE_GLOW: f32 = 0.1;
+/// How long a streak is, in seconds of the particle's motion. Up, fast
+/// particles at the root draw long rays; down, everything is short dashes.
+const STREAK: f32 = 0.012;
+/// Energy to a place on the ramp for a particle. Up, more of the streaks
+/// burn white; down, they keep their hue.
+const PARTICLE_RAMP: f32 = 1.2;
 /// Where bloom starts, in HDR brightness, and how soft the start is. Down,
-/// more of the picture glows; up, only flame cores and threads do.
-const BLOOM_THRESHOLD: f32 = 1.0;
+/// more of the picture glows; up, only the roots do.
+const BLOOM_THRESHOLD: f32 = 0.9;
 const BLOOM_KNEE: f32 = 0.5;
 /// How much bloom is added, at rest and on a pulse's flash. Up, a halo
-/// round every flame and the sphere; too far and the picture goes misty.
-const BLOOM: f32 = 0.035;
-const FLASH_BLOOM: f32 = 0.05;
-/// Overall brightness before the film curve. Up brightens everything and
-/// pushes flames towards white; down darkens and deepens them.
-const EXPOSURE: f32 = 0.9;
+/// round every jet; too far and the picture goes misty.
+const BLOOM: f32 = 0.06;
+const FLASH_BLOOM: f32 = 0.06;
 
 /// Must match `Params` in `draw_common.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Params {
     inverse_view_projection: [[f32; 4]; 4],
+    view_projection: [[f32; 4]; 4],
     eye: [f32; 4],
     size: [u32; 2],
     frame: u32,
     emitter_count: u32,
     radius: f32,
-    lamp: f32,
     flash: f32,
     spin: f32,
-    fire_tint: [f32; 4],
-    lamp_colour: [f32; 4],
+    level: f32,
     sphere: [f32; 4],
     shape: [f32; 4],
     flame: [f32; 4],
     bloom: [f32; 4],
     post: [f32; 4],
-    emitters: [[f32; 4]; MAX_EMITTERS],
-    fire_stops: [[f32; 4]; 5],
-    glow_stops: [[f32; 4]; 5],
-    sky: [f32; 4],
+    particle: [f32; 4],
+    emitters: [[f32; 4]; MAX_JETS],
+    colours: [[f32; 4]; MAX_JETS],
     back: [[f32; 4]; 2],
 }
 
@@ -140,7 +133,10 @@ impl Image {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: HDR,
-            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+            // A render target too, for the particles' streaks.
+            usage: wgpu::TextureUsages::STORAGE_BINDING
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
         let view = texture.create_view(&Default::default());
@@ -183,14 +179,17 @@ fn bloom_sizes(width: u32, height: u32) -> Vec<(u32, u32)> {
     sizes
 }
 
-/// The emitters the sphere is shaded from until it's told others: three
-/// round its middle, turning with the phase.
-fn default_emitters(turn: f32) -> Vec<(Vec3, f32)> {
-    [(0.0, 0.35), (TAU / 3.0, -0.25), (2.0 * TAU / 3.0, 0.1)]
-        .iter()
-        .map(|&(at, height)| {
-            let a = turn + at;
-            (Vec3::new(a.cos(), height, a.sin()).normalize(), 0.6)
+/// The jets the draw shows until it's told others: the jets mode's, at
+/// rest, in the own spectrum.
+fn default_emitters() -> Vec<Emitter> {
+    Mode::Jets
+        .places(0.0, 0.0, SPHERE_RADIUS)
+        .into_iter()
+        .map(|place| Emitter {
+            origin: place.origin,
+            direction: place.direction,
+            energy: 0.3,
+            colour: Look::DEFAULT.jet(place.at),
         })
         .collect()
 }
@@ -207,6 +206,7 @@ pub struct Render {
     down_pipeline: wgpu::ComputePipeline,
     up_pipeline: wgpu::ComputePipeline,
     post_pipeline: wgpu::ComputePipeline,
+    particle_pipeline: wgpu::RenderPipeline,
 
     _light_texture: wgpu::Texture,
     light: wgpu::TextureView,
@@ -228,8 +228,9 @@ pub struct Render {
     /// when the device has them.
     timer: Option<Timer>,
 
-    /// What `set_emitters` last gave, or `None` for the defaults.
-    emitters: Option<Vec<(Vec3, f32)>>,
+    /// What `set_emitters` last gave.
+    emitters: Vec<Emitter>,
+    radius: f32,
     look: Look,
     /// Whether the draw is held, and the uniform it holds once it has one.
     holding: bool,
@@ -244,7 +245,7 @@ impl Render {
     pub fn new(gpu: &Gpu, width: u32, height: u32) -> Render {
         // The grid's cell size goes in as a constant, so the shaders follow N.
         let common = format!(
-            "const CELL: f32 = {STEP:?};\n{}",
+            "const CELL: f32 = {CELL:?};\n{}",
             include_str!("shaders/draw_common.wgsl")
         );
         let shader = |pass: &str| format!("{common}\n{pass}");
@@ -259,6 +260,8 @@ impl Render {
         let down_pipeline = gpu.compute("draw bloom down", &bloom_source, "down");
         let up_pipeline = gpu.compute("draw bloom up", &bloom_source, "up");
         let post_pipeline = gpu.compute("draw post", &post_source, "main");
+        let particle_pipeline =
+            particle_pipeline(gpu, &shader(include_str!("shaders/draw_particles.wgsl")));
 
         let params = gpu.uniform("draw params", &Params::zeroed());
         let filtered = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
@@ -366,6 +369,7 @@ impl Render {
             down_pipeline,
             up_pipeline,
             post_pipeline,
+            particle_pipeline,
             _light_texture: light_texture,
             light,
             hdr,
@@ -376,7 +380,8 @@ impl Render {
             up_groups,
             post_group,
             lent_group: None,
-            emitters: None,
+            emitters: default_emitters(),
+            radius: SPHERE_RADIUS,
             look: Look::DEFAULT,
             holding: false,
             held: None,
@@ -387,18 +392,17 @@ impl Render {
         }
     }
 
-    /// The directions the sphere's light bursts from, each a unit vector
-    /// from its centre with a heat of 0 to 1. Holds until the next call;
-    /// past the eighth they're dropped.
-    pub fn set_emitters(&mut self, emitters: &[(Vec3, f32)]) {
-        let list = self.emitters.get_or_insert_with(Vec::new);
-        list.clear();
-        list.extend(
-            emitters
-                .iter()
-                .take(MAX_EMITTERS)
-                .map(|&(direction, heat)| (direction.normalize_or(Vec3::Y), heat.clamp(0.0, 1.0))),
-        );
+    /// The jets the vents and their light are drawn from. Holds until the
+    /// next call; past the twelfth they're dropped.
+    pub fn set_emitters(&mut self, emitters: &[Emitter]) {
+        self.emitters.clear();
+        self.emitters
+            .extend(emitters.iter().take(MAX_JETS).copied());
+    }
+
+    /// The sphere's radius in sides, 0 for none, as the mode has it.
+    pub fn set_sphere(&mut self, radius: f32) {
+        self.radius = radius.max(0.0);
     }
 
     /// Holds the draw on its last frame, grain and all, so every draw from
@@ -518,6 +522,24 @@ impl Render {
             ],
         );
 
+        let particle_group = self
+            .gpu
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("draw particles"),
+                layout: &self.particle_pipeline.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.params.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: fields.particles.as_entire_binding(),
+                    },
+                ],
+            });
+
         let post = match &self.lent_group {
             Some(group) if lent => group,
             _ => &self.post_group,
@@ -532,30 +554,73 @@ impl Render {
                     end_of_pass_write_index: (i == last).then_some(1),
                 })
             });
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some(step.label),
-                timestamp_writes,
-            });
-            pass.set_pipeline(step.pipeline);
-            pass.set_bind_group(0, step.group, &[]);
-            let [x, y, z] = step.groups;
-            pass.dispatch_workgroups(x, y, z);
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some(step.label),
+                    timestamp_writes,
+                });
+                pass.set_pipeline(step.pipeline);
+                pass.set_bind_group(0, step.group, &[]);
+                let [x, y, z] = step.groups;
+                pass.dispatch_workgroups(x, y, z);
+            }
+
+            // The streaks go over the march's image, before the bloom reads it.
+            if step.label == "march" {
+                self.draw_particles(encoder, &particle_group);
+            }
         }
         if let Some(timer) = &self.timer {
-            encoder.resolve_query_set(&timer.set, 0..2, &timer.resolve, 0);
+            encoder.resolve_query_set(&timer.set, 0..4, &timer.resolve, 0);
             encoder.copy_buffer_to_buffer(&timer.resolve, 0, &timer.read, 0, None);
         }
+    }
+
+    /// The particles as lines, two vertices each, added into the HDR image.
+    fn draw_particles(&self, encoder: &mut wgpu::CommandEncoder, group: &wgpu::BindGroup) {
+        let timestamp_writes = self
+            .timer
+            .as_ref()
+            .map(|timer| wgpu::RenderPassTimestampWrites {
+                query_set: &timer.set,
+                beginning_of_pass_write_index: Some(2),
+                end_of_pass_write_index: Some(3),
+            });
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("particles"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &self.hdr.view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            timestamp_writes,
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.particle_pipeline);
+        pass.set_bind_group(0, group, &[]);
+        pass.draw(0..2 * PARTICLES, 0..1);
     }
 
     /// The last frame's draw on the GPU in milliseconds, from the first
     /// pass's start to the last pass's end. Waits for the GPU. `None` when
     /// the device has no timestamp queries.
     pub fn timing(&self) -> Option<f64> {
+        self.timings().map(|(draw, _)| draw)
+    }
+
+    /// The last frame's whole draw and its particle pass alone, in
+    /// milliseconds. Waits for the GPU.
+    pub fn timings(&self) -> Option<(f64, f64)> {
         let timer = self.timer.as_ref()?;
         let bytes = crate::sim::map(&self.gpu, &timer.read)?;
         let ticks: Vec<u64> = bytemuck::pod_collect_to_vec(&bytes);
         let period = f64::from(self.gpu.queue.get_timestamp_period());
-        Some(ticks[1].saturating_sub(ticks[0]) as f64 * period / 1e6)
+        let ms = |a: u64, b: u64| b.saturating_sub(a) as f64 * period / 1e6;
+        Some((ms(ticks[0], ticks[1]), ms(ticks[2], ticks[3])))
     }
 
     /// The passes in order: light, march, the bloom chain down and up, post.
@@ -622,70 +687,56 @@ impl Render {
         self.clock += FRAME;
 
         // A pulse flashes at once and fades over a few frames. The level
-        // rises fast and falls slower, so the lamp doesn't flicker with it.
+        // rises fast and falls slower.
         self.flash = (self.flash * FLASH_DECAY).max(drive.pulse.clamp(0.0, 1.0));
         let level = drive.level.clamp(0.0, 1.0);
         let follow = if level > self.level { 0.5 } else { 0.08 };
         self.level += (level - self.level) * follow;
-
-        let (low, mid, high) = (
-            drive.low.clamp(0.0, 1.0),
-            drive.mid.clamp(0.0, 1.0),
-            drive.high.clamp(0.0, 1.0),
-        );
         let flash = self.flash;
+        let high = drive.high.clamp(0.0, 1.0);
 
-        // The phase turns the sphere, and the clock keeps it moving slowly
-        // when nothing plays.
+        // The phase turns the sphere's threads, and the clock keeps them
+        // moving slowly when nothing plays.
         let spin = drive.phase * 0.6 + self.clock * 0.12;
-        let defaults;
-        let emitters: &[(Vec3, f32)] = match &self.emitters {
-            Some(list) => list,
-            None => {
-                defaults = default_emitters(spin * 0.8);
-                &defaults
-            }
-        };
-        let mut packed = [[0.0; 4]; MAX_EMITTERS];
-        for (slot, (direction, heat)) in packed.iter_mut().zip(emitters) {
-            // A pulse heats every emitter for its flash.
-            let heat = (heat * (1.0 + 0.25 * flash)).min(1.5);
-            *slot = direction.extend(heat).to_array();
+
+        let mut emitters = [[0.0; 4]; MAX_JETS];
+        let mut colours = [[0.0; 4]; MAX_JETS];
+        for (i, emitter) in self.emitters.iter().enumerate() {
+            emitters[i] = emitter.origin.extend(emitter.energy.min(2.0)).to_array();
+            colours[i] = emitter.colour.extend(0.0).to_array();
         }
 
-        // The low band deepens the fire towards its base's colour, crimson
-        // built in, and the high band cools its top towards white.
-        let look = &self.look;
-        let tint =
-            Vec3::ONE.lerp(look.crimson, low * LOW_CRIMSON) * Vec3::ONE.lerp(look.cool, high * 0.6);
-        let lamp = look.lamp.lerp(look.lamp_flash, flash);
-        let stops = |ramp: &[Vec3; 5]| ramp.map(|c| c.extend(0.0).to_array());
+        // The streaks fill in the same at any size: a line's pixels grow
+        // with the height and the lines per pixel fall with its square.
+        let height = self.output.height as f32;
+        let lines = (height / 1080.0).clamp(0.25, 2.0);
+        let pixel = 2.0 * (camera.fov_y * 0.5).tan() * camera.eye.length() / height;
 
+        let view_projection = camera.view_projection();
         Params {
-            inverse_view_projection: camera.view_projection().inverse().to_cols_array_2d(),
+            inverse_view_projection: view_projection.inverse().to_cols_array_2d(),
+            view_projection: view_projection.to_cols_array_2d(),
             eye: camera.eye.extend(self.clock).to_array(),
             size: [self.output.width, self.output.height],
             frame: self.frame,
-            emitter_count: emitters.len().min(MAX_EMITTERS) as u32,
-            radius: SPHERE_RADIUS,
-            lamp: 0.6 + 0.8 * self.level + 0.7 * flash,
+            emitter_count: self.emitters.len() as u32,
+            radius: self.radius,
             flash,
             spin,
-            fire_tint: tint.extend(high).to_array(),
-            lamp_colour: lamp.extend(SKY).to_array(),
-            sphere: [
-                1.3 + 0.8 * self.level + 1.2 * flash,
-                0.5 + 0.8 * high + 0.8 * flash,
-                0.02 * (1.0 + 0.8 * mid),
-                STEP,
-            ],
+            level: self.level,
+            sphere: [0.06 + 0.08 * high, 0.08 + 0.2 * flash, 0.02, STEP],
             shape: [
                 EXTINCTION,
                 EMISSION + FLASH_EMISSION * flash,
-                SHADOW_EXTINCTION,
+                VENT_LIGHT,
                 ALBEDO,
             ],
-            flame: [EMISSION_EXPONENT, RAMP_SCALE, FIRE_LIGHT, LAMP_ON_SMOKE],
+            flame: [
+                EMISSION_EXPONENT,
+                RAMP_SCALE,
+                FIRE_LIGHT,
+                VENT_GLOW * (1.0 + 0.5 * flash),
+            ],
             bloom: [
                 BLOOM_THRESHOLD,
                 BLOOM_KNEE,
@@ -693,16 +744,65 @@ impl Render {
                 256.0,
             ],
             post: [EXPOSURE, 1.4 / 255.0, 0.35, 1.0],
-            emitters: packed,
-            fire_stops: stops(&look.fire),
-            glow_stops: stops(&look.glow),
-            sky: look.sky.extend(0.0).to_array(),
-            back: look.back.map(|c| c.extend(0.0).to_array()),
+            particle: [PARTICLE_GLOW * lines, STREAK, 1.5 * pixel, PARTICLE_RAMP],
+            emitters,
+            colours,
+            back: self.look.back.map(|c| c.extend(0.0).to_array()),
         }
     }
 }
 
-/// Two timestamps and the buffers they're read back through.
+/// The particles' pipeline: lines from a storage buffer, no vertex buffers,
+/// added into the HDR image.
+fn particle_pipeline(gpu: &Gpu, source: &str) -> wgpu::RenderPipeline {
+    let module = gpu
+        .device
+        .create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("draw particles"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+    let add = wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Add,
+    };
+
+    gpu.device
+        .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("draw particles"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: HDR,
+                    blend: Some(wgpu::BlendState {
+                        color: add,
+                        alpha: add,
+                    }),
+                    write_mask: wgpu::ColorWrites::COLOR,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::LineList,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+}
+
+/// Four timestamps, the draw's ends and the particle pass's, and the
+/// buffers they're read back through.
 struct Timer {
     set: wgpu::QuerySet,
     resolve: wgpu::Buffer,
@@ -711,7 +811,7 @@ struct Timer {
 
 impl Timer {
     fn new(gpu: &Gpu) -> Timer {
-        let size = 2 * wgpu::QUERY_SIZE as u64;
+        let size = 4 * wgpu::QUERY_SIZE as u64;
         let buffer = |label: &str, usage: wgpu::BufferUsages| {
             gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -725,7 +825,7 @@ impl Timer {
             set: gpu.device.create_query_set(&wgpu::QuerySetDescriptor {
                 label: Some("draw timestamps"),
                 ty: wgpu::QueryType::Timestamp,
-                count: 2,
+                count: 4,
             }),
             resolve: buffer(
                 "draw timestamps resolve",
@@ -743,6 +843,7 @@ impl Timer {
 mod tests {
     use super::*;
     use crate::readback::padded_row;
+    use glam::Vec3;
 
     #[test]
     fn bloom_copes_with_any_size() {
@@ -769,17 +870,17 @@ mod tests {
         ((exponent.min(30) as u16) << 10) | ((bits >> 13) & 0x3ff) as u16
     }
 
-    /// A shell of smoke round the sphere, hot on one side.
+    /// A shell of smoke round the sphere, hot and orange on one side.
     fn known_field(gpu: &Gpu, fields: &Fields) {
         let mut texels = Vec::with_capacity((N * N * N * 4) as usize);
         for z in 0..N {
             for y in 0..N {
                 for x in 0..N {
                     let p = (Vec3::new(x as f32, y as f32, z as f32) + 0.5) / N as f32 - 0.5;
-                    let shell = (p.length() - 0.26) / 0.05;
+                    let shell = (p.length() - 0.22) / 0.05;
                     let density = (-shell * shell).exp() * 0.6;
-                    let heat = density * p.x.max(0.0) * 3.0;
-                    for value in [density, heat, 0.0, 0.0] {
+                    let heat = density * p.x.max(0.0) * 6.0;
+                    for value in [density, heat, 0.1 * density, 0.08 * density] {
                         texels.push(half(value));
                     }
                 }

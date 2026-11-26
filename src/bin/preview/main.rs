@@ -23,16 +23,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use ember::gpu::Gpu;
-use ember::readback::padded_row;
+use roxr_ember::gpu::Gpu;
+use roxr_ember::readback::padded_row;
 
 use audio::{Clock, Player, Track};
 use scene::{DT, Scene, Setup};
 
-const USAGE: &str = "usage: ember-preview [FILE] [--mute] [--no-audio-device] [LOOK]
-       ember-preview [FILE] --frames N --out DIR [--size WxH] [--start SECONDS] [--every K] [LOOK]
-       ember-preview FILE --bursts
-LOOK:  [--cover IMAGE | --no-cover] [--no-beat]";
+const USAGE: &str = "usage: roxr-ember-preview [FILE] [--mute] [--no-audio-device] [LOOK]
+       roxr-ember-preview [FILE] --frames N --out DIR [--size WxH] [--start SECONDS] [--every K] [LOOK]
+       roxr-ember-preview FILE --bursts
+LOOK:  [--cover IMAGE | --no-cover] [--palette #ACCENT,#HIGHLIGHT] [--colours cover|palette|own]
+       [--mode jets|row] [--no-beat]";
 
 /// What the command line asked for.
 struct Options {
@@ -40,6 +41,9 @@ struct Options {
     cover: Option<PathBuf>,
     no_cover: bool,
     no_beat: bool,
+    colours: roxr_ember::theme::Colours,
+    palette: Option<roxr_ember::theme::Palette>,
+    mode: roxr_ember::mode::Mode,
     bursts: bool,
     mute: bool,
     no_device: bool,
@@ -56,6 +60,9 @@ fn options() -> Result<Options, String> {
         cover: None,
         no_cover: false,
         no_beat: false,
+        colours: roxr_ember::theme::Colours::Cover,
+        palette: None,
+        mode: roxr_ember::mode::Mode::Jets,
         bursts: false,
         mute: false,
         no_device: false,
@@ -73,6 +80,17 @@ fn options() -> Result<Options, String> {
             "--cover" => options.cover = Some(PathBuf::from(value("--cover")?)),
             "--no-cover" => options.no_cover = true,
             "--no-beat" => options.no_beat = true,
+            "--colours" => {
+                let name = value("--colours")?;
+                options.colours = roxr_ember::theme::Colours::from_name(&name)
+                    .ok_or(format!("--colours is cover, palette or own, not {name}"))?;
+            }
+            "--palette" => options.palette = Some(palette(&value("--palette")?)?),
+            "--mode" => {
+                let name = value("--mode")?;
+                options.mode = roxr_ember::mode::Mode::from_name(&name)
+                    .ok_or(format!("--mode is jets or row, not {name}"))?;
+            }
             "--bursts" => options.bursts = true,
             "--mute" => options.mute = true,
             "--no-audio-device" => options.no_device = true,
@@ -105,6 +123,26 @@ fn options() -> Result<Options, String> {
         return Err(format!("--cover and --no-cover don't go together\n{USAGE}"));
     }
     Ok(options)
+}
+
+/// A dark theme with this accent and highlight, standing in for the
+/// `palette` line rox sends.
+fn palette(text: &str) -> Result<roxr_ember::theme::Palette, String> {
+    let colours: Vec<_> = text.split(',').map(roxr_ember::theme::hex).collect();
+    let bad = || format!("--palette is two colours, #rrggbb,#rrggbb, not {text}");
+    let (Some(Some(accent)), Some(Some(highlight))) = (colours.first(), colours.get(1)) else {
+        return Err(bad());
+    };
+
+    Ok(roxr_ember::theme::Palette {
+        background: glam::Vec3::splat(0.006),
+        text: glam::Vec3::splat(0.5),
+        accent: *accent,
+        highlight: *highlight,
+        dark: true,
+        art_primary: None,
+        art_secondary: None,
+    })
 }
 
 fn number<T: std::str::FromStr>(text: &str) -> Result<T, String> {
@@ -145,6 +183,9 @@ fn run() -> Result<(), String> {
     let setup = Setup {
         cover: cover(&options, embedded)?,
         beat: !options.no_beat,
+        colours: options.colours,
+        palette: options.palette,
+        mode: options.mode,
     };
 
     if let (Some(frames), Some(out)) = (options.frames, &options.out) {
@@ -165,7 +206,7 @@ fn run() -> Result<(), String> {
 fn cover(
     options: &Options,
     embedded: Option<Vec<u8>>,
-) -> Result<Option<ember::theme::Hues>, String> {
+) -> Result<Option<roxr_ember::theme::Hues>, String> {
     if options.no_cover {
         return Ok(None);
     }
@@ -182,19 +223,19 @@ fn cover(
     };
 
     let square = art::square(&art::decode(&bytes)?);
-    let hues = ember::theme::cover_hues(&square);
+    let hues = roxr_ember::theme::cover_hues(&square);
     match &hues {
-        Some(hues) => eprintln!(
-            "colours from {from}: main {:.0}°, vivid {:.0}°, light {:.0}°, second {}, strength {:.2}",
-            hues.main.h.to_degrees().rem_euclid(360.0),
-            hues.vivid.h.to_degrees().rem_euclid(360.0),
-            hues.light.h.to_degrees().rem_euclid(360.0),
-            hues.second.map_or("none".into(), |s| format!(
-                "{:.0}°",
-                s.h.to_degrees().rem_euclid(360.0)
-            )),
-            hues.strength
-        ),
+        Some(hues) => {
+            let degrees: Vec<String> = hues
+                .iter()
+                .map(|c| format!("{:.0}", c.h.to_degrees().rem_euclid(360.0)))
+                .collect();
+            eprintln!(
+                "colours from {from}: hues [{}] degrees, strength {:.2}",
+                degrees.join(" "),
+                hues.strength
+            );
+        }
         None => eprintln!("{from} has no colour to take"),
     }
     Ok(hues)
@@ -233,7 +274,7 @@ fn headless(
     let started = Instant::now();
     // GPU milliseconds of the sim and the draw, and the readback's, summed
     // over the frames sampled, as the renderer's timing line reports them.
-    let mut costs = [0.0f64; 3];
+    let mut costs = [0.0f64; 4];
     let mut sampled = 0u32;
 
     for step in 0..warm + frames {
@@ -254,11 +295,12 @@ fn headless(
 
         // Reading the timestamps maps a buffer, so not every frame.
         if index.is_multiple_of(30)
-            && let (Some(sim), Some(draw)) = scene.timings()
+            && let (Some(sim), Some((draw, particles))) = scene.timings()
         {
             costs[0] += sim;
             costs[1] += draw;
             costs[2] += readback;
+            costs[3] += particles;
             sampled += 1;
         }
         let path = out.join(format!("frame-{written:05}.ppm"));
@@ -281,16 +323,17 @@ fn headless(
     if sampled > 0 {
         let n = f64::from(sampled);
         eprintln!(
-            "sim {:.2} ms, draw {:.2} ms, readback copy {:.2} ms, over {sampled} frames",
+            "sim {:.2} ms, draw {:.2} ms (particles {:.2}), readback copy {:.2} ms, over {sampled} frames",
             costs[0] / n,
             costs[1] / n,
+            costs[3] / n,
             costs[2] / n
         );
     }
 
     let range = |(low, high): (f32, f32)| format!("{:.2}-{:.2}", low.min(high), high);
     eprintln!(
-        "{written} images in {} in {:.1} s, low {} mid {} high {} level {}, bursts {} ({} on Ember's beat)",
+        "{written} images in {} in {:.1} s, low {} mid {} high {} level {}, flares {} ({} on Ember's beat)",
         out.display(),
         started.elapsed().as_secs_f32(),
         range(ranges[0]),

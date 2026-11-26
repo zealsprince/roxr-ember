@@ -193,7 +193,9 @@ fn kind_of(entry: &PoolEntry) -> Kind {
         return match kind {
             "band" => Kind::Band(entry.low.or_else(|| lower_hz(name)).unwrap_or(0.0)),
             "level" => Kind::Level,
-            "onset" | "trigger" => Kind::Pulse,
+            // rox's beat is a pulse like an onset, firing on the beat it
+            // tracks rather than on a jump in one band.
+            "onset" | "trigger" | "beat" => Kind::Pulse,
             "aggregate" => Kind::Total,
             _ => Kind::Named,
         };
@@ -205,7 +207,10 @@ fn kind_of(entry: &PoolEntry) -> Kind {
         Kind::Band(lo)
     } else if name == "level" {
         Kind::Level
-    } else if name.starts_with("onset ") || name.starts_with("trigger ") {
+    } else if name.starts_with("onset ")
+        || name.starts_with("trigger ")
+        || name.starts_with("beat ")
+    {
         Kind::Pulse
     } else if name.starts_with("total of ") {
         Kind::Total
@@ -219,11 +224,12 @@ const ONSET_FIRES: f32 = 0.15;
 
 /// How fast each input eases toward its reading, as time constants in
 /// seconds: rising, then falling. rox has already smoothed a signal by its
-/// own setting, so these are short. They hold the scene steady through a
-/// frame's jitter and let a swell linger a little after the music drops.
-const LOW_EASE: (f32, f32) = (0.04, 0.35);
-const MID_EASE: (f32, f32) = (0.08, 0.6);
-const HIGH_EASE: (f32, f32) = (0.04, 0.25);
+/// own setting, so these are short: a jet answers a hit within two frames
+/// and lets go over about a beat. Longer falls hold the jets up between
+/// hits and flatten them; shorter ones make them flicker.
+const LOW_EASE: (f32, f32) = (0.03, 0.2);
+const MID_EASE: (f32, f32) = (0.04, 0.28);
+const HIGH_EASE: (f32, f32) = (0.03, 0.16);
 const LEVEL_EASE: (f32, f32) = (0.04, 0.4);
 
 /// With no signals line for this long, the readings count as silence: rox
@@ -234,24 +240,26 @@ const STALE: f32 = 1.0;
 /// How much of an input is its place in its own recent range rather than
 /// its value. rox's bands are peaks in decibels, and a loud master holds
 /// its bass at or near 1 for minutes, which would pin the scene at full.
-/// Half and half keeps a quiet passage quieter than a loud one, and lets a
-/// beat inside a loud one swing the scene again. Up, a steady loud passage
+/// Two thirds place keeps a quiet passage quieter than a loud one, and
+/// lets a beat inside a loud one swing a jet across most of its range. Up,
+/// a steady loud passage
 /// settles further back and only the swings show; zero, the scene follows
 /// the raw values and saturates on a loud track.
-const ADAPT: f32 = 0.5;
+const ADAPT: f32 = 0.65;
 
 /// How fast the range's ceiling falls back after a peak, and its floor
-/// climbs after a dip, in seconds. Long enough that a range spans a few
-/// bars of music.
-const CEILING_FALL: f32 = 12.0;
-const FLOOR_RISE: f32 = 8.0;
+/// climbs after a dip, in seconds. About a bar: long enough that the range
+/// spans a few beats, short enough that it closes in on a loud master's
+/// narrow swing and spreads each kick over the jet's whole range.
+const CEILING_FALL: f32 = 3.0;
+const FLOOR_RISE: f32 = 2.0;
 /// How fast the floor follows a drop, in seconds: quick, so a quiet
 /// passage after a loud one reads as quiet at once.
 const FLOOR_FALL: f32 = 0.5;
 
 /// The narrowest range an input is spread over, so the small wobble of a
 /// held note isn't blown up into the scene's whole range.
-const SPAN: f32 = 0.25;
+const SPAN: f32 = 0.15;
 
 /// One input's recent range, the low and high it has moved between.
 #[derive(Clone, Copy, Debug, Default)]
@@ -742,6 +750,17 @@ mod tests {
     }
 
     #[test]
+    fn a_beat_is_a_pulse() {
+        let mut inbox = mapped(&[
+            r#"{"pool":[{"id":1,"name":"Bass","kind":"band","low":30,"high":120},{"id":2,"name":"Pulse","kind":"beat"}]}"#,
+            r#"{"signals":[0.4,0.9],"time":1.0}"#,
+        ]);
+
+        assert_eq!(inbox.mapper.kinds[1], Kind::Pulse);
+        assert_eq!(inbox.mapper.take(DT).pulse, 0.9);
+    }
+
+    #[test]
     fn a_kind_without_frequencies_falls_back_to_the_name() {
         let inbox = mapped(&[
             r#"{"pool":[{"id":1,"name":"band 2000-8000 Hz","kind":"band"},{"id":2,"name":"Sub","kind":"band","low":20}]}"#,
@@ -795,10 +814,11 @@ mod tests {
         let risen = feed(&mut inbox, 1.0, 5);
         assert!(risen > 0.9, "after six frames {risen}");
 
-        // Falling takes several times longer than rising did.
+        // Falling takes several times longer than rising did: a tenth of a
+        // second after the drop, more than half is still there.
         let fallen = feed(&mut inbox, 0.0, 6);
         assert!(
-            fallen > 0.6,
+            fallen > 0.5,
             "a tenth of a second after it dropped {fallen}"
         );
         let gone = feed(&mut inbox, 0.0, 120);

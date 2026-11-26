@@ -1,84 +1,120 @@
-//! The scene's colours, taken from the playing track's cover and from rox's
-//! theme. Everything here is on the CPU and runs once per change.
+//! The scene's colours: a hue for every jet, from the playing track's cover,
+//! from rox's theme, or Ember's own spectrum. Everything here is on the CPU
+//! and runs once per change.
 //!
-//! The built-in look is orange fire on near-black. Every colour of a themed
-//! look is a colour of the built-in one with its hue turned to one from the
-//! cover, keeping its lightness and how much of the available colour at
-//! that lightness it uses. So the fire still runs from a deep shade at its
-//! base to near-white at its hottest, whatever the cover, and a bright or
-//! pale cover can't lift the base of the flame: the lightness profile isn't
-//! the cover's to change.
+//! A look is a row of colours along the spectrum, bottom to top, and a jet
+//! takes the one at its place. Only each colour's hue and chroma reach the
+//! gas: the draw runs every jet's light from a deep shade to near white by
+//! its heat, so a pale or dark cover can't flatten the fire.
 //!
-//! The cover gives four hues. The ramp's base takes the main one, its middle
-//! the most saturated, its top the lightest, and the sphere's threads the
-//! same family leaning lighter. The lamp takes the lightest, and the smoke's
-//! cool tint the cover's second colour, or the main one's complement when
-//! there isn't a second. A cover with little colour in it, grey or near
-//! black, gives a weak theme that leans back to the built-in look instead
-//! of drawing grey fire.
+//! Ember's own look is a spectrum by frequency, warm for the bass through
+//! green to blue and violet for the highs. A cover's look is its dominant
+//! colours, ordered round the hue wheel and laid along the spectrum in
+//! sectors, so the jets wear the cover's palette with neighbours close in
+//! hue. A cover with little colour, grey or near black, leans back to the
+//! own spectrum instead of drawing grey jets, and a cover of one colour
+//! fans out a little either side of it so the jets stay told apart.
 //!
 //! Colours are linear sRGB throughout, as the shaders want them.
 
 use glam::Vec3;
 
-/// The fire ramp's stops in the built-in look, coolest first, after black.
-/// `draw_common.wgsl` reads them in this order.
-const FIRE: [Vec3; 5] = [
-    Vec3::new(0.5, 0.03, 0.006),
-    Vec3::new(1.0, 0.16, 0.015),
-    Vec3::new(1.0, 0.4, 0.04),
-    Vec3::new(1.0, 0.66, 0.16),
-    Vec3::new(1.0, 0.88, 0.6),
-];
-/// The sphere's own ramp for its threads and rim, warmer and whiter than
-/// the flames', so the sphere reads as gold beside orange fire.
-const GLOW: [Vec3; 5] = [
-    Vec3::new(0.42, 0.025, 0.008),
-    Vec3::new(1.0, 0.2, 0.03),
-    Vec3::new(1.0, 0.52, 0.12),
-    Vec3::new(1.0, 0.82, 0.5),
-    Vec3::new(1.0, 0.95, 0.86),
-];
-const LAMP: Vec3 = Vec3::new(1.0, 0.5, 0.2);
-const LAMP_FLASH: Vec3 = Vec3::new(1.0, 0.56, 0.28);
-/// The faint light from above, which tints smoke away from the fire.
-const SKY: Vec3 = Vec3::new(0.3, 0.42, 0.75);
-/// What the low band pulls the fire towards, and the high band its top.
-const CRIMSON: Vec3 = Vec3::new(1.0, 0.78, 0.7);
-const COOL: Vec3 = Vec3::new(0.92, 1.0, 1.18);
-/// The background behind everything, at the top and at the bottom.
-const BACK: [Vec3; 2] = [
-    Vec3::new(0.0015, 0.0012, 0.0024),
-    Vec3::new(0.0045, 0.003, 0.006),
+/// The colours along the spectrum a look holds. A jet at `at` takes stop
+/// `at * STOPS`, so twelve keeps nine jets on nine different stops.
+pub const STOPS: usize = 12;
+
+/// Ember's own spectrum, red-orange at the bottom through yellow, green,
+/// cyan and blue to violet at the top, at an even Oklab lightness and as
+/// much chroma as sRGB holds there.
+const SPECTRUM: [Vec3; STOPS] = [
+    Vec3::new(1.0, 0.128, 0.095),
+    Vec3::new(0.873, 0.19, 0.0),
+    Vec3::new(0.624, 0.284, 0.0),
+    Vec3::new(0.428, 0.359, 0.0),
+    Vec3::new(0.196, 0.449, 0.0),
+    Vec3::new(0.0, 0.508, 0.14),
+    Vec3::new(0.0, 0.478, 0.352),
+    Vec3::new(0.0, 0.452, 0.531),
+    Vec3::new(0.0, 0.419, 0.768),
+    Vec3::new(0.084, 0.352, 1.0),
+    Vec3::new(0.263, 0.28, 1.0),
+    Vec3::new(0.5, 0.187, 1.0),
 ];
 
-/// Everything the draw colours with. The built-in look is [`Look::DEFAULT`].
+/// The background behind everything, at the top and at the bottom.
+const BACK: [Vec3; 2] = [
+    Vec3::new(0.0012, 0.0011, 0.0018),
+    Vec3::new(0.003, 0.0026, 0.0042),
+];
+
+/// The lightness a jet's colour is held at. The draw ramps lightness by
+/// heat, so this only sets which chroma a hue can reach.
+const JET_LIGHTNESS: f32 = 0.7;
+
+/// The least chroma a jet's colour gets: a muted cover still throws
+/// coloured light, at the cover's hue.
+const JET_CHROMA: f32 = 0.11;
+
+/// How far a cover's chroma is pushed up on its way to a jet. Covers are
+/// printed matter and their colours read dull as light.
+const CHROMA_BOOST: f32 = 1.5;
+
+/// Where colours come from, the `EMBER_COLOURS` setting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Colours {
+    /// The cover, then rox's theme, then Ember's own spectrum.
+    #[default]
+    Cover,
+    /// rox's theme alone, then Ember's own.
+    Palette,
+    /// Ember's own spectrum, whatever plays.
+    Own,
+}
+
+impl Colours {
+    pub fn name(self) -> &'static str {
+        match self {
+            Colours::Cover => "cover",
+            Colours::Palette => "palette",
+            Colours::Own => "own",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Colours> {
+        [Colours::Cover, Colours::Palette, Colours::Own]
+            .into_iter()
+            .find(|c| c.name() == name)
+    }
+
+    /// The setting `EMBER_COLOURS` names, or the cover. A name Ember
+    /// doesn't know is said in the log and the cover used.
+    pub fn from_env() -> Colours {
+        match std::env::var("EMBER_COLOURS") {
+            Ok(name) => Colours::from_name(name.trim()).unwrap_or_else(|| {
+                log::info!("EMBER_COLOURS={name} isn't cover, palette or own, using the cover");
+                Colours::Cover
+            }),
+            Err(_) => Colours::Cover,
+        }
+    }
+}
+
+/// Everything the draw colours with. Ember's own look is [`Look::DEFAULT`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
-    pub fire: [Vec3; 5],
-    pub glow: [Vec3; 5],
-    pub lamp: Vec3,
-    pub lamp_flash: Vec3,
-    pub sky: Vec3,
-    pub crimson: Vec3,
-    pub cool: Vec3,
+    /// The jets' colours along the spectrum, bottom first.
+    pub jets: [Vec3; STOPS],
     pub back: [Vec3; 2],
 }
 
 impl Look {
     pub const DEFAULT: Look = Look {
-        fire: FIRE,
-        glow: GLOW,
-        lamp: LAMP,
-        lamp_flash: LAMP_FLASH,
-        sky: SKY,
-        crimson: CRIMSON,
-        cool: COOL,
+        jets: SPECTRUM,
         back: BACK,
     };
 
-    /// The look for these hues and this theme. No hues is the built-in
-    /// look's colours; no palette its background.
+    /// The look for these hues and this theme. No hues is the own
+    /// spectrum; no palette, or a dark one, the built-in background.
     pub fn new(hues: Option<&Hues>, palette: Option<&Palette>) -> Look {
         let mut look = match hues {
             Some(hues) => Look::DEFAULT.mix(&Look::from_hues(hues), hues.strength),
@@ -87,77 +123,30 @@ impl Look {
 
         if let Some(palette) = palette.filter(|p| !p.dark) {
             look.back = light_backdrop(palette);
-        } else if let Some(hues) = hues {
-            // The background takes the main hue too, at its own faint
-            // lightness, so a blue fire doesn't sit in a purple dark.
-            let turned = BACK.map(|c| turn(c, hues.main.h, 1.0));
-            look.back = [0, 1].map(|i| BACK[i].lerp(turned[i], hues.strength));
         }
         look
     }
 
+    /// The colour of a jet at `at` along the spectrum, 0..1.
+    pub fn jet(&self, at: f32) -> Vec3 {
+        let at = if at.is_finite() {
+            at.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.jets[((at * STOPS as f32) as usize).min(STOPS - 1)]
+    }
+
+    /// The hues laid along the spectrum in sectors, each a vivid colour of
+    /// its hue.
     fn from_hues(hues: &Hues) -> Look {
-        let main = hues.main.h;
-        let vivid = hues.vivid.h;
-        let light = hues.light.h;
+        let colours = &hues.colours[..hues.count.max(1)];
+        let jets = std::array::from_fn(|i| {
+            let c = colours[(i * colours.len() / STOPS).min(colours.len() - 1)];
+            vivid(c)
+        });
 
-        // Base to top: the main hue, the most saturated one, then lighter.
-        // Fire climbs towards yellow as it heats, red to orange to yellow,
-        // and a ramp that only whitens at one hue reads as pink or pastel
-        // rather than flame. So each stop above the base turns as far
-        // towards yellow as the built-in ramp turns from its own base, and
-        // part of the way to the cover's lightest colour.
-        let climb = |ramp: &[Vec3; 5], i: usize, from: f32| {
-            let turned = (Lch::of(ramp[i]).h - Lch::of(ramp[0]).h).abs();
-            let warmer = toward(from, YELLOW, turned);
-
-            // A lightest colour far round the wheel isn't mixed in: the way
-            // between pink and blue runs through green, which is neither.
-            // The smoke gets that colour instead.
-            if hue_distance(warmer, light) < NEAR_HUE {
-                mix_hue(warmer, light, 0.5 * i as f32 / 4.0)
-            } else {
-                warmer
-            }
-        };
-        let fire_hues = [
-            main,
-            vivid,
-            climb(&FIRE, 2, vivid),
-            climb(&FIRE, 3, vivid),
-            climb(&FIRE, 4, vivid),
-        ];
-        let glow_hues = [
-            mix_hue(main, vivid, 0.5),
-            climb(&GLOW, 1, vivid),
-            climb(&GLOW, 2, vivid),
-            climb(&GLOW, 3, vivid),
-            climb(&GLOW, 4, vivid),
-        ];
-
-        // A hue whose most saturated colour is darker than orange's, blue
-        // above all, would wash out at orange's lightness, so the ramp's
-        // base sinks with it. The top stays near white either way.
-        let depth = [1.0, 0.7, 0.4, 0.15, 0.0];
-        let ramp = |stops: [Vec3; 5], hues: [f32; 5]| {
-            std::array::from_fn(|i| turn(stops[i], hues[i], depth[i]))
-        };
-
-        let sky = match hues.second {
-            Some(second) => second.h,
-            None => main + std::f32::consts::PI,
-        };
-
-        Look {
-            fire: ramp(FIRE, fire_hues),
-            glow: ramp(GLOW, glow_hues),
-            lamp: turn(LAMP, light, 0.3),
-            lamp_flash: turn(LAMP_FLASH, light, 0.3),
-            sky: mute(turn(SKY, sky, 0.0), 0.8),
-            crimson: turn(CRIMSON, main, 0.0),
-            cool: turn(COOL, sky, 0.0),
-            back: BACK,
-        }
+        Look { jets, back: BACK }
     }
 
     /// `self` at `t` 0 and `other` at 1. Each colour moves in Oklab with
@@ -168,19 +157,21 @@ impl Look {
         let m = |a: Vec3, b: Vec3| mix_colour(a, b, t);
 
         Look {
-            fire: std::array::from_fn(|i| m(self.fire[i], other.fire[i])),
-            glow: std::array::from_fn(|i| m(self.glow[i], other.glow[i])),
-            lamp: m(self.lamp, other.lamp),
-            lamp_flash: m(self.lamp_flash, other.lamp_flash),
-            sky: m(self.sky, other.sky),
-            crimson: m(self.crimson, other.crimson),
-            cool: m(self.cool, other.cool),
+            jets: std::array::from_fn(|i| m(self.jets[i], other.jets[i])),
             back: [
                 m(self.back[0], other.back[0]),
                 m(self.back[1], other.back[1]),
             ],
         }
     }
+}
+
+/// A jet's colour at hue `c`: held at one lightness, with its chroma pushed
+/// up to read as light but kept inside sRGB.
+fn vivid(c: Lch) -> Vec3 {
+    let most = max_chroma(JET_LIGHTNESS, c.h);
+    let chroma = (c.c * CHROMA_BOOST).max(JET_CHROMA).min(most);
+    lch_to_rgb(JET_LIGHTNESS, chroma, c.h)
 }
 
 // ── rox's theme ──
@@ -221,7 +212,7 @@ pub fn to_linear(byte: u8) -> f32 {
     }
 }
 
-/// The scene's background under a light theme. Flame needs the dark: drawn
+/// The scene's background under a light theme. Light needs the dark: drawn
 /// over a light ground its glow is lost, so the box stays dark. It's lifted
 /// from near-black to a charcoal in the hue of the theme's text, so it sits
 /// in a light window as a deliberate panel rather than a hole. On a dark
@@ -233,13 +224,17 @@ fn light_backdrop(palette: &Palette) -> [Vec3; 2] {
     // The post pass's exposure, vignette and film curve darken the
     // background on the way out, so this is the colour that comes out as
     // the charcoal near the image's edges.
-    let into = Vec3::from_array(out.to_array().map(|c| inverse_film(c, 0.9 * 0.95)));
+    let into = Vec3::from_array(out.to_array().map(|c| inverse_film(c, EXPOSURE * 0.95)));
     [into * 0.8, into]
 }
 
 /// The lightness the light theme's backdrop comes out at, in Oklab: about
 /// sRGB #262626.
 const LIGHT_BACKDROP: f32 = 0.25;
+
+/// The post pass's exposure, which `render.rs` hands the post pass and the
+/// light theme's backdrop has to undo.
+pub const EXPOSURE: f32 = 0.9;
 
 /// The value the post pass turns into `out`, linear, given the exposure and
 /// vignette it's scaled by first. The film curve is Narkowicz's ACES fit,
@@ -260,6 +255,23 @@ fn inverse_film(out: f32, scale: f32) -> f32 {
     0.5 * (low + high) / scale
 }
 
+/// The theme's hues: its accent and highlight, and the cover's colours
+/// when song theming gives it them.
+pub fn palette_hues(palette: &Palette) -> Option<Hues> {
+    let colours: Vec<Lch> = [
+        palette.art_primary,
+        palette.art_secondary,
+        Some(palette.accent),
+        Some(palette.highlight),
+    ]
+    .into_iter()
+    .flatten()
+    .map(Lch::of)
+    .collect();
+
+    hues_of(colours)
+}
+
 // ── The cover's hues ──
 
 /// A colour as lightness, chroma and hue in radians, in Oklch.
@@ -272,39 +284,43 @@ pub struct Lch {
 
 impl Lch {
     fn of(rgb: Vec3) -> Lch {
-        let lab = oklab(rgb);
-        Lch {
-            l: lab.x,
-            c: lab.y.hypot(lab.z),
-            h: lab.z.atan2(lab.y),
-        }
+        lab_to_lch(oklab(rgb))
     }
 }
 
-/// What a cover gives the look: its main colour, its most saturated and
-/// lightest, a second one at a clearly different hue if it has one, and how
-/// far the look should go towards them, 0 for a grey cover.
+/// The most colours a set of hues holds.
+pub const MAX_HUES: usize = 6;
+
+/// What a cover or a theme gives the look: up to [`MAX_HUES`] colours in
+/// order round the hue wheel, and how far the look should go towards them,
+/// 0 for a grey cover.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hues {
-    pub main: Lch,
-    pub vivid: Lch,
-    pub light: Lch,
-    pub second: Option<Lch>,
+    pub colours: [Lch; MAX_HUES],
+    pub count: usize,
     pub strength: f32,
 }
 
-/// The chroma at which a cover starts to count as coloured, and where it
-/// counts in full. Under the first the look stays built in.
+impl Hues {
+    pub fn iter(&self) -> impl Iterator<Item = &Lch> {
+        self.colours[..self.count].iter()
+    }
+}
+
+/// The chroma at which a colour starts to count as coloured, and where it
+/// counts in full. Under the first it gives no hue.
 const CHROMA: (f32, f32) = (0.035, 0.09);
 
-/// A hue that counts as a different colour from another, in radians.
-const OTHER_HUE: f32 = 0.7;
+/// Two hues closer than this are one colour, in radians.
+const SAME_HUE: f32 = 0.35;
 
-/// The furthest a hue is from another and still mixes with it, in radians.
-const NEAR_HUE: f32 = 1.2;
+/// A set of hues spanning less than this is one colour, fanned out to
+/// `FAN` either side so its jets stay told apart. In radians.
+const ONE_COLOUR: f32 = 0.5;
+const FAN: f32 = 0.3;
 
 /// The clusters the cover is reduced to.
-const CLUSTERS: usize = 5;
+const CLUSTERS: usize = 8;
 
 /// The cover's hues from its 256 by 256 RGBA pixels, or `None` when nearly
 /// all of it is transparent or black.
@@ -320,67 +336,82 @@ pub fn cover_hues(rgba: &[u8]) -> Option<Hues> {
         return None;
     }
 
+    // A cluster under a thirtieth of the weight is a detail, not a colour
+    // of the cover.
     let clusters = kmeans(&samples, CLUSTERS);
-    let lch: Vec<(Lch, f32)> = clusters
+    let colours: Vec<Lch> = clusters
         .iter()
-        .map(|&(lab, weight)| (lab_to_lch(lab), weight / total))
+        .filter(|(_, weight)| weight / total >= 0.033)
+        .map(|&(lab, _)| lab_to_lch(lab))
         .collect();
 
-    // A cluster under a twentieth of the weight is a detail, not a colour
-    // of the cover, so it can't lead.
-    let leading: Vec<&(Lch, f32)> = lch.iter().filter(|(_, share)| *share >= 0.05).collect();
-    let main = leading
-        .iter()
-        .max_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(c, _)| *c)?;
-    let vivid = leading
-        .iter()
-        .max_by(|a, b| (a.0.c * a.1.sqrt()).total_cmp(&(b.0.c * b.1.sqrt())))
-        .map(|(c, _)| *c)?;
+    // A grey cover still answers, with no strength, so the look stays
+    // Ember's own.
+    let vivid = colours.iter().map(|c| c.c).fold(0.0, f32::max);
+    hues_of(colours).or(Some(Hues {
+        colours: [Lch {
+            l: 0.5,
+            c: 0.0,
+            h: 0.0,
+        }; MAX_HUES],
+        count: 0,
+        strength: smoothstep(CHROMA, vivid),
+    }))
+}
 
-    // The lightest that still has a hue to give. A white one has none, and
-    // the ramp's top is near white anyway, so it takes the vivid hue.
-    let light = leading
-        .iter()
-        .filter(|(c, _)| c.c >= CHROMA.0)
-        .max_by(|a, b| a.0.l.total_cmp(&b.0.l))
-        .map_or(vivid, |(c, _)| *c);
+/// Hues from colours, heaviest first: the coloured ones, one per hue, in
+/// order round the wheel starting after its widest gap, so the sectors run
+/// from one end of the cover's range to the other. `None` when none has
+/// colour.
+fn hues_of(colours: Vec<Lch>) -> Option<Hues> {
+    let mut kept: Vec<Lch> = Vec::new();
+    for c in colours.into_iter().filter(|c| c.c >= CHROMA.0) {
+        if kept.len() < MAX_HUES && kept.iter().all(|k| hue_distance(k.h, c.h) > SAME_HUE) {
+            kept.push(c);
+        }
+    }
+    let first = *kept.first()?;
+    let strength = smoothstep(CHROMA, kept.iter().map(|c| c.c).fold(0.0, f32::max));
 
-    let second = leading
+    // One colour fans out either side of itself.
+    let span = kept
         .iter()
-        .filter(|(c, _)| c.c >= CHROMA.0 && hue_distance(c.h, main.h) > OTHER_HUE)
-        .max_by(|a, b| (a.1 * a.0.c).total_cmp(&(b.1 * b.0.c)))
-        .map(|(c, _)| *c);
+        .map(|c| hue_distance(c.h, first.h))
+        .fold(0.0, f32::max);
+    if span < ONE_COLOUR {
+        kept = vec![
+            Lch {
+                h: first.h - FAN,
+                ..first
+            },
+            first,
+            Lch {
+                h: first.h + FAN,
+                ..first
+            },
+        ];
+    }
 
+    kept.sort_by(|a, b| a.h.rem_euclid(TAU).total_cmp(&b.h.rem_euclid(TAU)));
+    let gap = (0..kept.len())
+        .max_by(|&a, &b| {
+            let after = |i: usize| (kept[(i + 1) % kept.len()].h - kept[i].h).rem_euclid(TAU);
+            after(a).total_cmp(&after(b))
+        })
+        .unwrap_or(0);
+    let len = kept.len();
+    kept.rotate_left((gap + 1) % len);
+
+    let mut colours = [first; MAX_HUES];
+    colours[..kept.len()].copy_from_slice(&kept);
     Some(Hues {
-        main: if main.c >= CHROMA.0 { main } else { vivid },
-        vivid,
-        light,
-        second,
-        strength: smoothstep(CHROMA, vivid.c),
+        colours,
+        count: kept.len(),
+        strength,
     })
 }
 
-/// Hues from two named colours, the way rox's palette gives a cover's:
-/// `primary` and, when there is one, `secondary`.
-pub fn colour_hues(primary: Vec3, secondary: Option<Vec3>) -> Hues {
-    let main = Lch::of(primary);
-    let second = secondary
-        .map(Lch::of)
-        .filter(|c| c.c >= CHROMA.0 && hue_distance(c.h, main.h) > OTHER_HUE);
-    let light = secondary
-        .map(Lch::of)
-        .filter(|c| c.c >= CHROMA.0 && c.l > main.l)
-        .unwrap_or(main);
-
-    Hues {
-        main,
-        vivid: main,
-        light,
-        second,
-        strength: smoothstep(CHROMA, main.c),
-    }
-}
+const TAU: f32 = std::f32::consts::TAU;
 
 /// Each opaque pixel of every other row and column as Oklab with its weight.
 fn samples(rgba: &[u8]) -> Vec<(Vec3, f32)> {
@@ -460,28 +491,7 @@ fn kmeans(samples: &[(Vec3, f32)], k: usize) -> Vec<(Vec3, f32)> {
     clusters
 }
 
-// ── Turning colours ──
-
-/// `rgb` with its hue turned to `hue`, keeping its lightness and the share
-/// of the most chroma its lightness allows at its own hue. `depth` sinks
-/// the lightness by up to the ratio of the two hues' most saturated
-/// lightnesses, for a hue like blue whose full colour is darker.
-fn turn(rgb: Vec3, hue: f32, depth: f32) -> Vec3 {
-    let from = Lch::of(rgb);
-    let share = (from.c / max_chroma(from.l, from.h).max(1e-5)).min(1.0);
-
-    let cusp = |h: f32| cusp_lightness(h);
-    let sink = 1.0 + (cusp(hue) / cusp(from.h) - 1.0).min(0.0) * depth;
-    let l = from.l * sink;
-
-    lch_to_rgb(l, share * max_chroma(l, hue), hue)
-}
-
-/// `rgb` with a share of its chroma.
-fn mute(rgb: Vec3, share: f32) -> Vec3 {
-    let lab = oklab(rgb);
-    from_oklab(Vec3::new(lab.x, lab.y * share, lab.z * share)).max(Vec3::ZERO)
-}
+// ── Colour space ──
 
 fn mix_colour(a: Vec3, b: Vec3, t: f32) -> Vec3 {
     let (la, lb) = (oklab(a), oklab(b));
@@ -498,24 +508,10 @@ fn mix_colour(a: Vec3, b: Vec3, t: f32) -> Vec3 {
     fit(lab)
 }
 
-/// Oklch's hue of sRGB yellow, where the most saturated colour is lightest.
-const YELLOW: f32 = 1.9158;
-
-/// `from` turned towards `to` the short way round, by at most `by`.
-fn toward(from: f32, to: f32, by: f32) -> f32 {
-    let delta = mix_hue(from, to, 1.0) - from;
-    from + delta.clamp(-by, by)
-}
-
-/// The hue `t` of the way from `a` to `b`, the short way round.
-fn mix_hue(a: f32, b: f32, t: f32) -> f32 {
-    let tau = std::f32::consts::TAU;
-    let delta = (b - a + std::f32::consts::PI).rem_euclid(tau) - std::f32::consts::PI;
-    a + delta * t
-}
-
+/// How far apart two hues are the short way round, in radians.
 fn hue_distance(a: f32, b: f32) -> f32 {
-    (mix_hue(a, b, 1.0) - a).abs()
+    let delta = (b - a + std::f32::consts::PI).rem_euclid(TAU) - std::f32::consts::PI;
+    delta.abs()
 }
 
 /// The most chroma a colour of lightness `l` and hue `h` can have inside
@@ -531,14 +527,6 @@ fn max_chroma(l: f32, h: f32) -> f32 {
         }
     }
     low
-}
-
-/// The lightness at which hue `h` reaches its most chroma.
-fn cusp_lightness(h: f32) -> f32 {
-    (1..64)
-        .map(|i| i as f32 / 64.0)
-        .max_by(|&a, &b| max_chroma(a, h).total_cmp(&max_chroma(b, h)))
-        .unwrap_or(0.6)
 }
 
 fn lch_lab(l: f32, c: f32, h: f32) -> Vec3 {
@@ -621,6 +609,7 @@ pub const EASE: f32 = 1.0;
 /// The look the scene shows, easing towards the newest one it was given.
 #[derive(Clone, Debug)]
 pub struct Theme {
+    colours: Colours,
     from: Look,
     to: Look,
     /// Seconds into the ease, [`EASE`] once it's done.
@@ -631,7 +620,14 @@ pub struct Theme {
 
 impl Default for Theme {
     fn default() -> Theme {
+        Theme::new(Colours::default())
+    }
+}
+
+impl Theme {
+    pub fn new(colours: Colours) -> Theme {
         Theme {
+            colours,
             from: Look::DEFAULT,
             to: Look::DEFAULT,
             at: EASE,
@@ -639,9 +635,7 @@ impl Default for Theme {
             cover: None,
         }
     }
-}
 
-impl Theme {
     /// rox's theme changed.
     pub fn palette(&mut self, palette: Option<Palette>) {
         self.palette = palette;
@@ -654,22 +648,22 @@ impl Theme {
         self.retarget();
     }
 
-    /// What the hues come from: the cover, then the theme's cover colours
-    /// when song theming has them, then its accent.
+    /// What the hues come from, by the setting.
     fn hues(&self) -> Option<Hues> {
-        if self.cover.is_some() {
-            return self.cover;
+        let palette = || self.palette.as_ref().and_then(palette_hues);
+        match self.colours {
+            Colours::Own => None,
+            Colours::Palette => palette(),
+            Colours::Cover => self.cover.or_else(palette),
         }
-
-        let palette = self.palette.as_ref()?;
-        Some(match palette.art_primary {
-            Some(primary) => colour_hues(primary, palette.art_secondary),
-            None => colour_hues(palette.accent, Some(palette.highlight)),
-        })
     }
 
     fn retarget(&mut self) {
-        let target = Look::new(self.hues().as_ref(), self.palette.as_ref());
+        let palette = match self.colours {
+            Colours::Own => None,
+            _ => self.palette.as_ref(),
+        };
+        let target = Look::new(self.hues().as_ref(), palette);
         if target == self.to {
             return;
         }
@@ -705,8 +699,8 @@ mod tests {
         rgba.repeat(256 * 256)
     }
 
-    fn luminance(c: Vec3) -> f32 {
-        c.dot(Vec3::new(0.2126, 0.7152, 0.0722))
+    fn hue(c: Vec3) -> f32 {
+        Lch::of(c).h
     }
 
     #[test]
@@ -725,43 +719,47 @@ mod tests {
     }
 
     #[test]
-    fn turning_a_colour_to_its_own_hue_keeps_it() {
-        for stop in FIRE {
-            let same = turn(stop, Lch::of(stop).h, 1.0);
-            assert!(
-                (same - stop).abs().max_element() < 0.01,
-                "{stop} became {same}"
-            );
+    fn the_own_spectrum_runs_warm_to_violet() {
+        let look = Look::DEFAULT;
+        let low = look.jet(0.05);
+        let high = look.jet(0.95);
+        assert!(low.x > low.z, "the bass isn't warm: {low}");
+        assert!(
+            high.z > high.x && high.z > high.y,
+            "the highs aren't blue: {high}"
+        );
+
+        // Each stop turns the same way round the wheel as the one before.
+        for pair in look.jets.windows(2) {
+            let turn = (hue(pair[1]) - hue(pair[0])).rem_euclid(TAU);
+            assert!(turn > 0.1 && turn < 1.0, "{pair:?}");
         }
     }
 
     #[test]
-    fn a_blue_cover_makes_blue_fire_that_still_runs_dark_to_light() {
+    fn a_blue_cover_makes_blue_jets_still_told_apart() {
         let hues = cover_hues(&solid([30, 70, 220, 255])).unwrap();
         assert!(hues.strength > 0.99, "{hues:?}");
 
         let look = Look::new(Some(&hues), None);
-        let first = look.fire[1];
-        assert!(first.z > first.x && first.z > first.y, "{first}");
-
-        // Every stop is brighter than the one before, and the base is
-        // darker than the built-in base: blue's full colour is darker.
-        for pair in look.fire.windows(2) {
-            assert!(luminance(pair[1]) > luminance(pair[0]), "{:?}", look.fire);
+        for jet in look.jets {
+            assert!(jet.z > jet.x && jet.z > jet.y, "{jet}");
         }
-        assert!(luminance(look.fire[0]) <= luminance(FIRE[0]) + 1e-3);
-        assert!(luminance(look.fire[4]) > 0.6, "the top isn't near white");
+
+        // One colour fans out, so the first and last jets differ in hue.
+        let spread = hue_distance(hue(look.jet(0.0)), hue(look.jet(1.0)));
+        assert!(spread > 0.3, "{spread}");
     }
 
     #[test]
-    fn a_grey_cover_keeps_the_built_in_look() {
+    fn a_grey_cover_keeps_the_own_spectrum() {
         for grey in [
             [128, 128, 128, 255],
             [12, 12, 14, 255],
             [240, 240, 238, 255],
         ] {
             let look = Look::new(cover_hues(&solid(grey)).as_ref(), None);
-            for (a, b) in look.fire.iter().zip(FIRE) {
+            for (a, b) in look.jets.iter().zip(SPECTRUM) {
                 assert!(
                     (*a - b).abs().max_element() < 0.02,
                     "{grey:?}: {a} against {b}"
@@ -776,17 +774,7 @@ mod tests {
     }
 
     #[test]
-    fn a_very_bright_cover_keeps_a_dark_base() {
-        let look = Look::new(cover_hues(&solid([255, 235, 120, 255])).as_ref(), None);
-        assert!(
-            luminance(look.fire[0]) <= luminance(FIRE[0]) * 1.2,
-            "{}",
-            look.fire[0]
-        );
-    }
-
-    #[test]
-    fn a_two_colour_cover_gives_the_second_to_the_smoke() {
+    fn a_two_colour_cover_lays_both_along_the_spectrum() {
         // Mostly deep red with a teal band.
         let mut pixels = Vec::with_capacity(256 * 256 * 4);
         for y in 0..256 {
@@ -800,11 +788,50 @@ mod tests {
         }
 
         let hues = cover_hues(&pixels).unwrap();
-        let second = hues.second.expect("no second colour");
-        assert!(hue_distance(second.h, hues.main.h) > 1.5, "{hues:?}");
+        assert_eq!(hues.count, 2, "{hues:?}");
 
-        let sky = Look::new(Some(&hues), None).sky;
-        assert!(sky.y > sky.x && sky.z > sky.x, "the smoke's tint {sky}");
+        // Half the jets one colour and half the other, each half together.
+        let look = Look::new(Some(&hues), None);
+        let red = |c: Vec3| c.x > c.y && c.x > c.z;
+        let reds: Vec<bool> = look.jets.iter().map(|&c| red(c)).collect();
+        assert_eq!(reds.iter().filter(|&&r| r).count(), STOPS / 2, "{reds:?}");
+        assert_eq!(
+            reds.windows(2).filter(|w| w[0] != w[1]).count(),
+            1,
+            "{reds:?}"
+        );
+    }
+
+    #[test]
+    fn the_setting_picks_the_source() {
+        let palette = Palette {
+            background: hex("#121212").unwrap(),
+            text: hex("#c0c0c0").unwrap(),
+            accent: hex("#20c040").unwrap(),
+            highlight: hex("#30d050").unwrap(),
+            dark: true,
+            art_primary: None,
+            art_secondary: None,
+        };
+        let blue = cover_hues(&solid([30, 70, 220, 255]));
+        let green = |c: Vec3| c.y > c.x && c.y > c.z;
+        let blue_jet = |c: Vec3| c.z > c.x && c.z > c.y;
+
+        let mut themes = [Colours::Cover, Colours::Palette, Colours::Own].map(Theme::new);
+        for theme in &mut themes {
+            theme.palette(Some(palette));
+            theme.cover(blue);
+            theme.step(EASE);
+        }
+
+        assert!(themes[0].now().jets.iter().all(|&c| blue_jet(c)));
+        assert!(themes[1].now().jets.iter().all(|&c| green(c)));
+        assert_eq!(themes[2].now(), Look::DEFAULT);
+
+        // With no cover, the cover setting falls back to the palette.
+        themes[0].cover(None);
+        themes[0].step(EASE);
+        assert!(themes[0].now().jets.iter().all(|&c| green(c)));
     }
 
     #[test]
@@ -821,7 +848,7 @@ mod tests {
         let back = Look::new(None, Some(&palette)).back[1].x;
 
         let aces = |x: f32| (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
-        let out = oklab(Vec3::splat(aces(back * 0.9 * 0.95))).x;
+        let out = oklab(Vec3::splat(aces(back * EXPOSURE * 0.95))).x;
         assert!((out - LIGHT_BACKDROP).abs() < 0.01, "{out}");
 
         palette.dark = true;
@@ -835,7 +862,7 @@ mod tests {
         let blue = Look::new(theme.cover.as_ref(), None);
 
         let start = theme.step(1.0 / 60.0);
-        assert!((start.fire[2] - FIRE[2]).abs().max_element() < 0.02);
+        assert!((start.jets[0] - SPECTRUM[0]).abs().max_element() < 0.02);
 
         let half = theme.step(0.5);
         assert!(half != blue && half != Look::DEFAULT);

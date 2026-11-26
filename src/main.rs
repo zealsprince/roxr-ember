@@ -1,5 +1,5 @@
-//! Ember: a renderer for rox's render targets that simulates smoke around a
-//! sphere on the GPU and draws it, driven by the music's signals. rox starts
+//! Ember: a renderer for rox's render targets that simulates jets of glowing
+//! gas on the GPU and draws them, driven by the music's signals. rox starts
 //! it once per target, lends it a frame block, and sends it lines on stdin.
 //! The contract is rox's renderers guide,
 //! `docs/03-implementation/11-renderers.md`.
@@ -14,20 +14,21 @@
 use std::io::Write;
 use std::time::{Duration, Instant};
 
-use ember::camera::Camera;
-use ember::cover::{Covers, Mapping};
-use ember::drive::Drive;
-use ember::fields::Fields;
-use ember::frames::{Layout, Writer};
-use ember::gpu::Gpu;
-use ember::readback::Cost;
-use ember::render::Render;
-use ember::sim::Sim;
-use ember::theme::Theme;
-use ember::wire::{Flow, Hello, Wire};
+use roxr_ember::camera::Camera;
+use roxr_ember::cover::{Covers, Mapping};
+use roxr_ember::drive::Drive;
+use roxr_ember::fields::Fields;
+use roxr_ember::frames::{Layout, Writer};
+use roxr_ember::gpu::Gpu;
+use roxr_ember::mode::Mode;
+use roxr_ember::readback::Cost;
+use roxr_ember::render::Render;
+use roxr_ember::sim::Sim;
+use roxr_ember::theme::{Colours, Theme};
+use roxr_ember::wire::{Flow, Hello, Wire};
 
 #[cfg(all(unix, not(target_vendor = "apple")))]
-use ember::shared_texture::Lent;
+use roxr_ember::shared_texture::Lent;
 
 /// Where there's no Vulkan import, nothing is ever lent.
 #[cfg(not(all(unix, not(target_vendor = "apple"))))]
@@ -82,12 +83,16 @@ fn run() -> Result<(), String> {
             .map_err(|why| log::info!("no cover: {why}"))
             .ok()
     });
-    let mut theme = Theme::default();
+    let colours = Colours::from_env();
+    let mode = Mode::from_env();
+    log::info!("mode {}, colours from {}", mode.name(), colours.name());
+    let mut theme = Theme::new(colours);
 
     let mut fields = Fields::new(&gpu);
-    let mut sim = Sim::new(&gpu);
+    let mut sim = Sim::with_mode(&gpu, mode);
     let mut render = Render::new(&gpu, width, height);
-    let mut camera = Camera::new(width as f32 / height as f32);
+    render.set_sphere(sim.radius());
+    let mut camera = Camera::with_view(width as f32 / height as f32, mode.view());
     if let Some(lent) = &lent {
         lend(&mut render, lent);
     }
@@ -129,7 +134,9 @@ fn run() -> Result<(), String> {
                 theme.cover(hues);
             }
         }
-        render.set_look(&theme.step(dt));
+        let look = theme.step(dt);
+        render.set_look(&look);
+        sim.set_look(&look);
 
         // Frozen, the scene stops where it is and every frame is the same,
         // so the two ways of publishing can be compared pixel for pixel.
@@ -139,12 +146,7 @@ fn run() -> Result<(), String> {
         if !frozen {
             camera.update(&drive, dt);
             sim.step(&mut fields, &drive, dt);
-            render.set_emitters(
-                &sim.emitters()
-                    .iter()
-                    .map(|e| (e.direction, e.heat))
-                    .collect::<Vec<_>>(),
-            );
+            render.set_emitters(sim.emitters());
         }
 
         // The texture while it works. A frame that fails on it falls back to
@@ -152,7 +154,7 @@ fn run() -> Result<(), String> {
         let mut line = None;
         if let Some(on) = &lent {
             match draw_lent(&gpu, on, &mut render, &fields, &drive, &camera) {
-                Ok(cost) => line = Some((ember::frames::announce_texture(n), cost)),
+                Ok(cost) => line = Some((roxr_ember::frames::announce_texture(n), cost)),
                 Err(why) => {
                     log::info!("{why}, drawing into the shared memory slots from now on");
                     lent = None;
@@ -163,8 +165,9 @@ fn run() -> Result<(), String> {
             Some(line) => line,
             None => {
                 let pixels = render.draw(&fields, &drive, &camera);
-                let (slot, cost) = ember::readback::publish(&gpu, pixels, width, &mut writer, n)?;
-                (ember::frames::announce(n, slot), cost)
+                let (slot, cost) =
+                    roxr_ember::readback::publish(&gpu, pixels, width, &mut writer, n)?;
+                (roxr_ember::frames::announce(n, slot), cost)
             }
         };
 
@@ -175,7 +178,7 @@ fn run() -> Result<(), String> {
 
         // The publish waited for the GPU, so these maps don't stall.
         if n.is_multiple_of(SAMPLE) {
-            tally.sample(sim.timings().map(|(_, total)| total), render.timing());
+            tally.sample(sim.timings().map(|(_, total)| total), render.timings());
         }
 
         n += 1;
@@ -229,13 +232,13 @@ fn open(hello: &Hello, width: u32, height: u32) -> Result<(Gpu, String, Option<L
         backends: wgpu::Backends::VULKAN,
         ..wgpu::InstanceDescriptor::new_without_display_handle_from_env()
     });
-    let adapter = match ember::shared_texture::adapter(&instance, texture) {
+    let adapter = match roxr_ember::shared_texture::adapter(&instance, texture) {
         Ok(adapter) => adapter,
         Err(why) => return slots(why),
     };
 
     let (gpu, name) = Gpu::from_adapter(&adapter)?;
-    match ember::shared_texture::import(&gpu, texture, width, height) {
+    match roxr_ember::shared_texture::import(&gpu, texture, width, height) {
         Ok(lent) => {
             log::info!("drawing into rox's GPU texture");
             Ok((gpu, name, Some(lent)))
@@ -312,13 +315,15 @@ struct Tally {
     since: Instant,
     frames: u32,
     cost: Cost,
-    /// Summed GPU milliseconds and how many frames were sampled.
+    /// Summed GPU milliseconds and how many frames were sampled. The
+    /// particles' pass is part of the draw's time.
     sim: f64,
     draw: f64,
+    particles: f64,
     sampled: u32,
     /// Lowest and highest low, mid, high and level.
     ranges: [(f32, f32); 4],
-    /// Bursts the sim fired.
+    /// Flares the sim fired.
     bursts: u64,
     /// Beats of Ember's own when the span started and now.
     beats: (Option<u64>, u64),
@@ -334,6 +339,7 @@ impl Tally {
             cost: Cost::default(),
             sim: 0.0,
             draw: 0.0,
+            particles: 0.0,
             sampled: 0,
             ranges: [(1.0, 0.0); 4],
             bursts: 0,
@@ -342,10 +348,11 @@ impl Tally {
         }
     }
 
-    fn sample(&mut self, sim: Option<f64>, draw: Option<f64>) {
-        if let (Some(sim), Some(draw)) = (sim, draw) {
+    fn sample(&mut self, sim: Option<f64>, draw: Option<(f64, f64)>) {
+        if let (Some(sim), Some((draw, particles))) = (sim, draw) {
             self.sim += sim;
             self.draw += draw;
+            self.particles += particles;
             self.sampled += 1;
         }
     }
@@ -375,7 +382,7 @@ impl Tally {
         let range = |(low, high): (f32, f32)| format!("{:.2}-{:.2}", low.min(high), high);
         let beats = self.beats.1 - self.beats.0.unwrap_or(self.beats.1);
         log::info!(
-            "{} frames in {:.1} s ({:.1} a second) {}, sim {:.2} ms, draw {:.2} ms, gpu wait {:.2} ms, readback {:.2} ms, low {} mid {} high {} level {}, bursts {} ({} on Ember's beat)",
+            "{} frames in {:.1} s ({:.1} a second) {}, sim {:.2} ms, draw {:.2} ms (particles {:.2}), gpu wait {:.2} ms, readback {:.2} ms, low {} mid {} high {} level {}, flares {} ({} on Ember's beat)",
             self.frames,
             spent.as_secs_f64(),
             f64::from(self.frames) / spent.as_secs_f64(),
@@ -386,6 +393,7 @@ impl Tally {
             },
             gpu(self.sim),
             gpu(self.draw),
+            gpu(self.particles),
             ms(self.cost.gpu),
             ms(self.cost.copy),
             range(self.ranges[0]),
@@ -412,7 +420,7 @@ struct Logger;
 
 impl log::Log for Logger {
     fn enabled(&self, meta: &log::Metadata) -> bool {
-        meta.level() <= log::Level::Warn || meta.target().starts_with("ember")
+        meta.level() <= log::Level::Warn || meta.target().starts_with("roxr_ember")
     }
 
     fn log(&self, record: &log::Record) {
@@ -420,7 +428,7 @@ impl log::Log for Logger {
             return;
         }
 
-        if record.target().starts_with("ember") {
+        if record.target().starts_with("roxr_ember") {
             eprintln!("{}", record.args());
         } else {
             eprintln!("{} {}: {}", record.level(), record.target(), record.args());

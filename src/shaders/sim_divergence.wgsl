@@ -3,9 +3,8 @@
 // wall at rest, so a neighbour inside it counts as zero velocity. Past the
 // cube's faces the flow carries on as it is, so the faces are open.
 //
-// A bursting emitter takes some divergence away in the shell above its
-// spot, which the solve then keeps as an outward push: the gas expanding
-// as it lights.
+// A flaring jet takes some divergence away at its root, which the solve
+// then keeps as an outward push: a hit throws the gas out.
 
 @group(0) @binding(1) var velocity_in: texture_3d<f32>;
 @group(0) @binding(2) var divergence_out: texture_storage_3d<r16float, write>;
@@ -43,10 +42,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     );
 
     let p = centre(id);
-    let r = length(p);
-    let at = shell(r).y;
-    if (at > 0.0) {
-        divergence -= params.expansion * spots(p / r).y * at;
+    for (var e = 0u; e < params.count; e++) {
+        let flare = params.colours[e].z;
+        if (flare > 0.0) {
+            divergence -= params.expansion * flare * jet(e, p);
+        }
     }
 
     textureStore(divergence_out, id, tame(vec4<f32>(divergence), 1000.0));

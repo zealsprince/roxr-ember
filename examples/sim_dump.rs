@@ -6,20 +6,20 @@
 //! with no arguments runs dump and time. Images go to the directory in
 //! `EMBER_DUMP`, or `target/dump`.
 //!
-//! In a smoke slice red is temperature, green density and blue fuel, each
-//! as the square root of its share of full so thin smoke shows. Full is 1
-//! for temperature and fuel, 0.5 for density. Vertical slices have up at
-//! the top. In a velocity slice red is the speed across, green the speed
-//! up, blue the speed down, each the square root of its share of the speed
-//! limit.
+//! In a smoke slice red is heat, green density and blue the colour's
+//! chroma, each as the square root of its share of full so thin smoke
+//! shows. Full is 1 for heat, 0.5 for density and 0.3 for chroma. In a
+//! velocity slice red is the speed along x and z, green along +y and blue
+//! along -y, each the square root of its share of the speed limit.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use ember::drive::Drive;
-use ember::fields::{Fields, N, SPHERE_RADIUS};
-use ember::gpu::Gpu;
-use ember::sim::{Sim, Tuning, read_volume};
+use roxr_ember::drive::Drive;
+use roxr_ember::fields::{Fields, N, SPHERE_RADIUS};
+use roxr_ember::gpu::Gpu;
+use roxr_ember::mode::Mode;
+use roxr_ember::sim::{Particle, Sim, Tuning, read_particles, read_volume};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -134,7 +134,12 @@ fn snapshot(gpu: &Gpu, fields: &Fields, sim: &Sim, out: &Path, name: &str) {
 
     let colour = |s: [f32; 4]| {
         let channel = |v: f32, full: f32| ((v / full).clamp(0.0, 1.0).sqrt() * 255.0) as u8;
-        [channel(s[1], 1.0), channel(s[0], 0.5), channel(s[2], 1.0)]
+        let chroma = s[2].hypot(s[3]) / s[0].max(1e-3);
+        [
+            channel(s[1], 1.0),
+            channel(s[0], 0.5),
+            channel(chroma * s[0].min(0.05) / 0.05, 0.3),
+        ]
     };
     let motion = |v: [f32; 4]| {
         let channel = |v: f32| ((v / limit).clamp(0.0, 1.0).sqrt() * 255.0) as u8;
@@ -166,13 +171,13 @@ fn snapshot(gpu: &Gpu, fields: &Fields, sim: &Sim, out: &Path, name: &str) {
         &slice(&velocity, Axis::Y, half, motion),
     );
 
-    let stats = Stats::of(&smoke, &velocity);
+    let stats = Stats::of(&smoke, &velocity, &read_particles(gpu, fields));
     let heats: Vec<String> = sim
         .emitters()
         .iter()
-        .map(|e| format!("{:.2}", e.heat))
+        .map(|e| format!("{:.2}", e.energy))
         .collect();
-    println!("{name}: {stats}, emitter heat [{}]", heats.join(" "));
+    println!("{name}: {stats}, jet energy [{}]", heats.join(" "));
 }
 
 #[derive(Clone, Copy)]
@@ -217,40 +222,58 @@ struct Stats {
     /// Cells with visible smoke, as a share of the cube.
     smoky: f64,
     max_density: f32,
-    max_temperature: f32,
+    max_heat: f32,
     max_speed: f32,
-    /// The smoke's centre of mass above the sphere's centre, in sides.
-    height: f64,
+    /// The smoke's centre of mass from the cube's centre, in sides.
+    centre: [f64; 3],
+    /// Particles alive.
+    particles: usize,
+    /// Whether every value, the particles' included, is finite and every
+    /// live particle inside the cube.
     finite: bool,
 }
 
 impl Stats {
-    fn of(smoke: &[[f32; 4]], velocity: &[[f32; 4]]) -> Stats {
+    fn of(smoke: &[[f32; 4]], velocity: &[[f32; 4]], particles: &[Particle]) -> Stats {
         let cells = f64::from(N * N * N);
         let mut stats = Stats {
             fill: 0.0,
             smoky: 0.0,
             max_density: 0.0,
-            max_temperature: 0.0,
+            max_heat: 0.0,
             max_speed: 0.0,
-            height: 0.0,
+            centre: [0.0; 3],
+            particles: 0,
             finite: true,
         };
 
         for (i, (s, v)) in smoke.iter().zip(velocity).enumerate() {
             stats.finite &= s.iter().chain(v).all(|x| x.is_finite());
-            let y = ((i as u32 / N) % N) as f64 + 0.5 - f64::from(N) / 2.0;
+            let i = i as u32;
+            let at =
+                [i % N, (i / N) % N, i / (N * N)].map(|c| f64::from(c) + 0.5 - f64::from(N) / 2.0);
             stats.fill += f64::from(s[0]);
-            stats.height += f64::from(s[0]) * y;
+            for (centre, at) in stats.centre.iter_mut().zip(at) {
+                *centre += f64::from(s[0]) * at;
+            }
             stats.smoky += f64::from(u8::from(s[0] > 0.02));
             stats.max_density = stats.max_density.max(s[0]);
-            stats.max_temperature = stats.max_temperature.max(s[1]);
+            stats.max_heat = stats.max_heat.max(s[1]);
             stats.max_speed = stats
                 .max_speed
                 .max((v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt());
         }
 
-        stats.height /= stats.fill.max(1e-9) * f64::from(N);
+        for p in particles.iter().filter(|p| p.energy != 0.0) {
+            stats.particles += 1;
+            stats.finite &=
+                p.position.is_finite() && p.velocity.is_finite() && p.energy.is_finite();
+            stats.finite &= p.position.abs().max_element() <= 0.5;
+        }
+
+        for centre in &mut stats.centre {
+            *centre /= stats.fill.max(1e-9) * f64::from(N);
+        }
         stats.fill /= cells * f64::from(Tuning::default().max_density);
         stats.smoky /= cells;
         stats
@@ -261,13 +284,16 @@ impl std::fmt::Display for Stats {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         write!(
             f,
-            "fill {:.4}, smoky cells {:.3}, max density {:.3}, max temperature {:.3}, max speed {:.1} cells/s, smoke height {:+.3}, finite {}",
+            "fill {:.4}, smoky cells {:.3}, max density {:.3}, max heat {:.3}, max speed {:.1} cells/s, smoke centre ({:+.3} {:+.3} {:+.3}), particles {}, finite {}",
             self.fill,
             self.smoky,
             self.max_density,
-            self.max_temperature,
+            self.max_heat,
             self.max_speed,
-            self.height,
+            self.centre[0],
+            self.centre[1],
+            self.centre[2],
+            self.particles,
             self.finite
         )
     }
@@ -340,7 +366,9 @@ fn time(gpu: &Gpu) {
 
 /// Every extreme held for `seconds` of simulated time each, the step
 /// jittering between 120 and 30 a second, with the bounds checked every
-/// ten simulated seconds.
+/// ten simulated seconds. A flare every other step holds the expansion,
+/// the swirl's kick and the stirring at their most; the row mode runs with
+/// no sphere.
 fn stress(gpu: &Gpu, seconds: f32) {
     let full = Drive {
         low: 1.0,
@@ -358,10 +386,15 @@ fn stress(gpu: &Gpu, seconds: f32) {
     };
 
     type Script = Box<dyn FnMut(u32, &mut dyn FnMut() -> f32) -> Drive>;
-    let scenarios: Vec<(&str, Script)> = vec![
-        ("full, pulse held at 1", Box::new(move |_, _| full)),
+    let scenarios: Vec<(&str, Mode, Script)> = vec![
+        (
+            "full, pulse held at 1",
+            Mode::Jets,
+            Box::new(move |_, _| full),
+        ),
         (
             "full, pulse 1 every other step",
+            Mode::Jets,
             Box::new(move |i, _| Drive {
                 pulse: if i.is_multiple_of(2) { 1.0 } else { 0.0 },
                 ..full
@@ -369,6 +402,7 @@ fn stress(gpu: &Gpu, seconds: f32) {
         ),
         (
             "random every step",
+            Mode::Jets,
             Box::new(|i, r| Drive {
                 low: r(),
                 mid: r(),
@@ -379,12 +413,20 @@ fn stress(gpu: &Gpu, seconds: f32) {
                 ..Default::default()
             }),
         ),
-        ("rest", Box::new(|_, _| Drive::default())),
+        ("rest", Mode::Jets, Box::new(|_, _| Drive::default())),
+        (
+            "row mode, full, pulse 1 every other step",
+            Mode::Row,
+            Box::new(move |i, _| Drive {
+                pulse: if i.is_multiple_of(2) { 1.0 } else { 0.0 },
+                ..full
+            }),
+        ),
     ];
 
-    for (name, mut script) in scenarios {
+    for (name, mode, mut script) in scenarios {
         let mut fields = Fields::new(gpu);
-        let mut sim = Sim::new(gpu);
+        let mut sim = Sim::with_mode(gpu, mode);
         let start = Instant::now();
         let (mut clock, mut next, mut step) = (0.0f32, 10.0f32, 0u32);
         let mut worst_fill = 0.0f64;
@@ -400,7 +442,7 @@ fn stress(gpu: &Gpu, seconds: f32) {
                 next += 10.0;
                 let smoke = read_volume(gpu, fields.smoke.read());
                 let velocity = read_volume(gpu, fields.velocity.read());
-                let stats = Stats::of(&smoke, &velocity);
+                let stats = Stats::of(&smoke, &velocity, &read_particles(gpu, &fields));
                 assert!(stats.finite, "{name}: not finite at {clock:.1} s");
                 worst_fill = worst_fill.max(stats.fill);
                 println!("{name} at {clock:5.1} s: {stats}");
@@ -408,7 +450,7 @@ fn stress(gpu: &Gpu, seconds: f32) {
         }
 
         println!(
-            "{name}: {step} steps, {seconds} s simulated in {:.1} s, {} bursts, worst fill {worst_fill:.4}",
+            "{name}: {step} steps, {seconds} s simulated in {:.1} s, {} flares, worst fill {worst_fill:.4}",
             start.elapsed().as_secs_f64(),
             sim.fired()
         );

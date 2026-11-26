@@ -1,20 +1,20 @@
 {
-  "id": "ember",
+  "id": "roxr-ember",
   "name": "Ember",
   "version": "0.1.0",
   "api": 1,
   "entry": {
     "native": {
-      "linux-x86_64": "ember",
-      "linux-aarch64": "ember",
-      "macos-x86_64": "ember",
-      "macos-aarch64": "ember",
-      "windows-x86_64": "ember.exe"
+      "linux-x86_64": "roxr-ember",
+      "linux-aarch64": "roxr-ember",
+      "macos-x86_64": "roxr-ember",
+      "macos-aarch64": "roxr-ember",
+      "windows-x86_64": "roxr-ember.exe"
     }
   },
   "meta": {
     "author": "zealsprince",
-    "description": "Smoke and flame around a glowing sphere, simulated and drawn on the GPU and coloured from the playing track's cover. The bass swells the smoke, hits throw tongues of flame, the mids wind it and the highs stir it."
+    "description": "Jets of glowing gas out of a dark sphere, a spectrum around it, simulated and drawn on the GPU and coloured from the playing track's cover. Each band drives its own jets and hits make the bass jets flare."
   },
   "capabilities": {
     "renderer": {

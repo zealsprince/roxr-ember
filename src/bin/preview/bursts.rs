@@ -1,11 +1,13 @@
-//! `--bursts`: how many bursts of flame a track throws, with rox's onset
-//! alone and with Ember's own beat added, worked out on the CPU from the
-//! same signals, wire mapping and burst rule the scene uses, so a whole
-//! track takes seconds and no GPU. Beside them, the low band's strongest
-//! repeat, as a rough measure of the pulse the bursts should follow.
+//! `--bursts`: how many flares a track throws, with rox's onset alone and
+//! with Ember's own beat added, worked out on the CPU from the same
+//! signals, wire mapping and flare rule the scene uses, so a whole track
+//! takes seconds and no GPU. Beside them, the low band's strongest repeat,
+//! as a rough measure of the pulse the flares should follow, and how far
+//! each band swings within a second as the jets get it, which shows whether
+//! a track's dynamics reach them.
 
-use ember::sim::{Trigger, Tuning};
-use ember::wire::Mapper;
+use roxr_ember::sim::{Trigger, Tuning};
+use roxr_ember::wire::Mapper;
 
 use crate::audio::Track;
 use crate::scene::{DT, pool};
@@ -30,6 +32,8 @@ pub fn report(track: &Track) {
     let mut loudness: Vec<[f32; 3]> = Vec::new();
     let mut climbs = Vec::with_capacity(steps);
     let mut last_low = 0.0;
+    // Each second's lowest and highest low, mid and high in the drive.
+    let mut seconds_ranges: Vec<[(f32, f32); 3]> = Vec::new();
 
     for step in 0..steps {
         let at = step as f64 * f64::from(DT);
@@ -49,6 +53,18 @@ pub fn report(track: &Track) {
         for (i, (mapper, trigger)) in mappers.iter_mut().zip(&mut triggers).enumerate() {
             mapper.signals(values.to_vec(), at as f32);
             let drive = mapper.take(DT);
+            if i == 1 {
+                let second = at as usize;
+                if seconds_ranges.len() <= second {
+                    seconds_ranges.push([(1.0, 0.0); 3]);
+                }
+                for (range, value) in seconds_ranges[second]
+                    .iter_mut()
+                    .zip([drive.low, drive.mid, drive.high])
+                {
+                    *range = (range.0.min(value), range.1.max(value));
+                }
+            }
             if trigger.fires(drive.pulse, &tuning, DT) {
                 counts[i] += 1;
                 spans[span][i] += 1;
@@ -65,6 +81,22 @@ pub fn report(track: &Track) {
         counts[1],
         rate(counts[1]),
         mappers[1].beats()
+    );
+    // The median second's swing, max less min, per band: under about 0.1
+    // a band's jets look held rather than moving with the music.
+    let swing = |band: usize| {
+        let mut swings: Vec<f32> = seconds_ranges
+            .iter()
+            .map(|r| (r[band].1 - r[band].0).max(0.0))
+            .collect();
+        swings.sort_by(f32::total_cmp);
+        swings.get(swings.len() / 2).copied().unwrap_or(0.0)
+    };
+    println!(
+        "a typical second swings the low band {:.2}, the mids {:.2}, the highs {:.2}",
+        swing(0),
+        swing(1),
+        swing(2)
     );
     match pulse(&climbs) {
         Some(bpm) => println!("the low band repeats about {bpm:.0} times a minute"),

@@ -1,32 +1,48 @@
-//! Where the scene is seen from: an orbit around the origin that turns on
-//! its own with a gentle bob. A pressed pointer drags the orbit, and once
-//! it's let go the drag eases back to the idle turn. There's no zoom, since
-//! scroll doesn't reach a renderer.
+//! Where the scene is seen from: an orbit around the origin that moves on
+//! its own, a slow tumble over every side for a scene with no up, or a
+//! gentle sway in front for one that has. A pressed pointer drags the
+//! orbit, and once it's let go the drag eases back to the idle motion.
+//! There's no zoom, since scroll doesn't reach a renderer.
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use glam::camera::rh::{proj, view};
-use glam::{Mat4, Vec2, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3};
 
 use crate::drive::Drive;
+use crate::mode::View;
 
-/// How far the eye sits from the origin.
-const DISTANCE: f32 = 1.45;
+/// How far the eye sits from the origin in a tumble: close, so the jets
+/// run off the frame and the sphere is a small dark heart in them.
+const DISTANCE: f32 = 0.85;
+
+/// How far the eye sits in front of a scene: further back, so a row along
+/// the bottom fits whole with its columns above it.
+const FRONT_DISTANCE: f32 = 1.2;
 
 /// The idle turn, in radians a second: a full orbit in about two minutes.
 const IDLE_TURN: f32 = TAU / 120.0;
 
 /// The eye's height above the sphere's equator, in radians, and how far and
-/// how fast it bobs around that.
-const PITCH: f32 = 0.22;
-const BOB: f32 = 0.08;
+/// how fast it bobs around that in front of a scene.
+const PITCH: f32 = 0.12;
+const BOB: f32 = 0.06;
 const BOB_RATE: f32 = 0.21;
+
+/// How far the tumble swings over the poles, in radians, and how long a
+/// swing takes, in seconds. With no up there's no wrong side to see the
+/// sphere from, so it goes well past them.
+const TUMBLE: f32 = 1.1;
+const TUMBLE_PERIOD: f32 = 170.0;
+
+/// How far a front view sways from side to side, in radians.
+const SWAY: f32 = 0.25;
 
 /// A drag across the whole target turns the orbit this far, in radians.
 const DRAG_YAW: f32 = TAU * 0.6;
 const DRAG_PITCH: f32 = FRAC_PI_2;
 
-/// The eye never passes over a pole, where the up vector flips.
+/// In front of a scene the eye never passes over a pole.
 const PITCH_LIMIT: f32 = 1.25;
 
 /// Seconds for a released drag to fall to about a third of itself.
@@ -47,6 +63,7 @@ pub struct Camera {
     pub fov_y: f32,
     /// Width over height of the output.
     pub aspect: f32,
+    view: View,
     /// The camera's own clock, in seconds.
     clock: f32,
     /// The idle turn so far, in radians.
@@ -58,12 +75,17 @@ pub struct Camera {
 
 impl Camera {
     pub fn new(aspect: f32) -> Camera {
+        Camera::with_view(aspect, View::Tumble)
+    }
+
+    pub fn with_view(aspect: f32, view: View) -> Camera {
         let mut camera = Camera {
             eye: Vec3::ZERO,
             target: Vec3::ZERO,
             up: Vec3::Y,
             fov_y: 40f32.to_radians(),
             aspect,
+            view,
             clock: 0.0,
             turn: 0.0,
             offset: Vec2::ZERO,
@@ -100,19 +122,30 @@ impl Camera {
         self.place();
     }
 
-    /// The eye's place on the orbit from the turn, the bob and the drag.
+    /// The eye's place on the orbit from the idle motion and the drag. The
+    /// up vector turns with the orbit, so a tumble over a pole doesn't
+    /// flip the picture.
     fn place(&mut self) {
-        let yaw = self.turn + self.offset.x;
-        let bob = BOB * (self.clock * BOB_RATE * TAU).sin();
-        let pitch = (PITCH + bob + self.offset.y).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+        let (yaw, pitch) = match self.view {
+            View::Tumble => {
+                let swing = TUMBLE * (self.clock * TAU / TUMBLE_PERIOD).sin();
+                (self.turn + self.offset.x, PITCH + swing + self.offset.y)
+            }
+            View::Front => {
+                let sway = SWAY * (self.clock * TAU / 60.0).sin();
+                let bob = BOB * (self.clock * BOB_RATE * TAU).sin();
+                let pitch = (PITCH + bob + self.offset.y).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+                (sway + self.offset.x, pitch)
+            }
+        };
 
-        self.eye = self.target
-            + DISTANCE
-                * Vec3::new(
-                    pitch.cos() * yaw.sin(),
-                    pitch.sin(),
-                    pitch.cos() * yaw.cos(),
-                );
+        let distance = match self.view {
+            View::Tumble => DISTANCE,
+            View::Front => FRONT_DISTANCE,
+        };
+        let turn = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(-pitch);
+        self.eye = self.target + turn * Vec3::new(0.0, 0.0, distance);
+        self.up = turn * Vec3::Y;
     }
 
     pub fn view_projection(&self) -> Mat4 {

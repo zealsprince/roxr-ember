@@ -11,7 +11,7 @@ use zune_jpeg::zune_core::bytestream::ZCursor;
 use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::DecoderOptions;
 
-use ember::cover::SIDE;
+use roxr_ember::cover::SIDE;
 
 /// An image's size and its RGBA8 pixels, top row first.
 pub struct Image {

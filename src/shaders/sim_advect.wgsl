@@ -39,7 +39,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         smoke = vec4<f32>(0.0);
     }
 
-    let limit = max(params.max_density, params.max_temperature);
+    let limit = max(params.max_density, params.max_heat);
     textureStore(velocity_out, id, tame(vec4<f32>(velocity.xyz, 0.0), 2.0 * params.max_speed));
-    textureStore(smoke_out, id, tame(vec4<f32>(smoke.xyz, 0.0), 2.0 * limit));
+    textureStore(smoke_out, id, tame(smoke, 2.0 * limit));
 }

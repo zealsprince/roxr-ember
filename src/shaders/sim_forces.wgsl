@@ -1,21 +1,28 @@
-// Injection, burning and forces, one pass since each cell needs only itself
-// and its six neighbours' velocity. Reads velocity, smoke and the curl's
-// strength, writes the next velocity and smoke.
+// Injection and forces, one pass since each cell needs only itself and its
+// six neighbours' velocity. Reads velocity, smoke, the curl's strength and
+// the curl noise, writes the next velocity and smoke.
 //
-// In order: the emitters hold the shell above their spots at a floor of
-// fuel, heat and smoke and push it outward; fuel that's hot enough burns
-// into heat and smoke; heat cools, smoke and fuel thin, and both fade near
-// the cube's faces; heat lifts and smoke weighs; the swirl pulls the gas
-// round the vertical axis toward a set speed; a field of noise shakes the
-// hot gas; vorticity confinement feeds the small curls; high up, a draft
-// carries what's left out of the top. Everything is clamped before it's
+// In order: each jet holds the cells at its root at a floor of heat and
+// smoke in its own colour and pushes them out along its direction; heat
+// cools and smoke thins, both faster towards the cube's faces; the swirl
+// pulls the gas round a tumbling axis; curl noise stirs it once it's left
+// the roots; vorticity confinement feeds the small curls. Nothing pulls in
+// any one direction, so there is no up. Everything is clamped before it's
 // stored.
 
 @group(0) @binding(1) var velocity_in: texture_3d<f32>;
 @group(0) @binding(2) var smoke_in: texture_3d<f32>;
 @group(0) @binding(3) var vorticity: texture_3d<f32>;
-@group(0) @binding(4) var velocity_out: texture_storage_3d<rgba16float, write>;
-@group(0) @binding(5) var smoke_out: texture_storage_3d<rgba16float, write>;
+@group(0) @binding(4) var curl_noise: texture_3d<f32>;
+@group(0) @binding(5) var repeat: sampler;
+@group(0) @binding(6) var velocity_out: texture_storage_3d<rgba16float, write>;
+@group(0) @binding(7) var smoke_out: texture_storage_3d<rgba16float, write>;
+
+// How thick the cold skin over the sphere is, in cells, and how fast gas
+// dies in it, a rate a second. Up, the sphere stays darker between its
+// vents; down, the jets' glow spreads over it.
+const SKIN: f32 = 10.0;
+const SKIN_DECAY: f32 = 8.0;
 
 fn strength(id: vec3<i32>) -> f32 {
     return textureLoad(vorticity, clamped(id), 0).r;
@@ -37,75 +44,71 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let dt = params.dt;
     let p = centre(id);
     let r = length(p);
-    let normal = p / r;
 
     var v = textureLoad(velocity_in, id, 0).xyz;
     let s = textureLoad(smoke_in, id, 0);
     var density = s.r;
-    var temperature = s.g;
-    var fuel = s.b;
+    var heat = s.g;
+    // The colour rides the smoke premultiplied, so it's divided out to mix.
+    var colour = s.ba / max(density, 1e-4);
 
-    // Inject. Floors, so a held emitter can't pile up more than its target.
-    let at = shell(r);
-    if (max(at.x, at.y) > 0.0) {
-        let spot = spots(normal) * at;
-        fuel = max(fuel, params.seep_fuel * spot.x + params.burst_fuel * spot.y);
-        temperature = max(temperature, params.seep_heat * spot.x + params.burst_heat * spot.y);
-        density = max(density, params.seep_smoke * spot.x);
+    // The jets. Floors, so a held jet can't pile up more than its target,
+    // and a pull towards its speed along its direction. Where a jet is
+    // loud it repaints the gas in its own colour.
+    var near_root = 0.0;
+    for (var e = 0u; e < params.count; e++) {
+        let w = jet(e, p);
+        if (w <= 0.0) {
+            continue;
+        }
 
-        let speed = params.seep_speed * spot.x + params.burst_speed * spot.y;
-        v += normal * max(speed - dot(v, normal), 0.0);
+        let energy = params.origins[e].w;
+        let dir = params.directions[e].xyz;
+        let speed = params.directions[e].w * w;
+        heat = max(heat, params.jet_heat * energy * w);
+        density = max(density, params.jet_smoke * min(0.25 + energy, 1.5) * w);
+        colour = mix(colour, params.colours[e].xy, min(w * (0.3 + 2.0 * energy), 1.0));
+        v += dir * max(speed - dot(v, dir), 0.0);
+        near_root = max(near_root, w);
     }
 
-    // Burn: past the ignition temperature fuel goes at its rate, giving
-    // heat and smoke.
-    let lit = smoothstep(params.ignition, 2.0 * params.ignition, temperature);
-    let burned = fuel * (1.0 - exp(-params.burn_rate * dt)) * lit;
-    fuel -= burned;
-    temperature += burned * params.heat_per_fuel;
-    density += burned * params.smoke_per_fuel;
+    // Cool and thin, faster on a sphere towards the faces so nothing ever
+    // reaches one: the gas leaves through any side and no face shows.
+    let fade = params.fade_decay * faded(p);
 
-    // Cool and thin, faster in the layer along the cube's faces so smoke
-    // that reaches them goes instead of piling up.
-    // The layer is measured from a cylinder round the axis and from the
-    // floor, so what the swirl flings out fades on a round edge, not on the
-    // box's. Smoke also thins as it climbs into the cube's top, so a rising
-    // plume fades out on its way up instead of pooling under the top face.
-    let half = 0.5 * f32(params.n);
-    let edge = min(half - length(p.xz), p.y + half);
-    let near_wall = 1.0 - smoothstep(0.0, params.wall, edge);
-    let wall = params.wall_decay * near_wall;
-    let high = smoothstep(params.updraft_from, 0.5 * f32(params.n), p.y);
-    temperature *= exp(-(params.cooling + wall) * dt);
-    density *= exp(-(params.density_decay + wall + params.rise_thinning * high) * dt);
-    fuel *= exp(-(params.fuel_decay + wall) * dt);
+    // The sphere is cold: gas that spreads over it away from a jet's root
+    // dies fast, so the body stays dark between its vents.
+    var cold = 0.0;
+    if (params.radius > 0.0) {
+        cold = SKIN_DECAY * (1.0 - smoothstep(0.0, SKIN, r - params.radius)) * (1.0 - near_root);
+    }
+    heat *= exp(-(params.cooling + fade + cold) * dt);
+    density *= exp(-(params.density_decay + fade + cold) * dt);
 
-    // Heat rises, smoke sinks a little.
-    v.y += (params.buoyancy * temperature - params.weight * density) * dt;
-
-    // The swirl, a Rankine vortex round the vertical axis through the
-    // sphere: solid turning inside its radius, falling off outside.
-    let across = length(p.xz);
-    if (across > 0.5) {
-        let around = vec3<f32>(-p.z, 0.0, p.x) / across;
+    // The swirl, a Rankine vortex round an axis through the centre that
+    // tumbles slowly: solid turning inside its radius, falling off outside.
+    let axis = params.swirl_axis.xyz;
+    let off = p - axis * dot(p, axis);
+    let across = length(off);
+    if (across > 0.5 && params.swirl_speed > 0.0) {
+        let around = cross(axis, off) / across;
         let reach = select(params.swirl_radius / across, across / params.swirl_radius, across < params.swirl_radius);
         let target_speed = params.swirl_speed * reach;
         v += around * (target_speed - dot(v, around)) * (1.0 - exp(-params.swirl_grip * dt));
     }
 
-    // Turbulence: a slowly changing field of noise, hardest in hot gas and
-    // gentler in smoke. The pressure solve keeps only its curl, so it stirs
-    // rather than squeezes, and a flame breaks into licks.
-    let stir = clamp(temperature, 0.0, 1.0) + params.smoke_turbulence * clamp(2.0 * density, 0.0, 1.0);
-    if (stir > 0.01) {
+    // Stirring: the curl noise, drifting, wherever there's gas, held off at
+    // the roots so a jet leaves straight before it breaks. Being a curl it
+    // stirs rather than squeezes, and the jet tears into folding ribbons.
+    let gas = clamp(heat + 2.0 * density, 0.0, 1.0);
+    let from_root = select(r - params.radius, length(p) + params.calm_root, params.radius <= 0.0);
+    let calm = smoothstep(0.0, params.calm_root, from_root) * (1.0 - near_root);
+    if (gas * calm > 0.01) {
         let drift = params.time * params.turbulence_rate;
-        let q = p / params.turbulence_scale + vec3<f32>(0.0, -drift, 0.6 * drift);
-        let shake = vec3<f32>(
-            noise(q),
-            noise(q + vec3<f32>(31.4, 7.1, 3.3)),
-            noise(q + vec3<f32>(-12.7, 19.9, 41.0)),
-        ) - 0.5;
-        v += shake * (2.0 * params.turbulence * stir * dt);
+        let q = p / (8.0 * params.turbulence_scale);
+        let a = textureSampleLevel(curl_noise, repeat, q + vec3<f32>(0.0, 0.31, 0.17) * drift, 0.0).xyz;
+        let b = textureSampleLevel(curl_noise, repeat, q * 1.9 - vec3<f32>(0.23, 0.0, 0.41) * drift, 0.0).xyz;
+        v += (a + 0.5 * b) * (params.turbulence * gas * calm * dt);
     }
 
     // Vorticity confinement: push along the curl's gradient, crossed with
@@ -119,14 +122,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         strength(id + z) - strength(id - z),
     );
     let towards = gradient / (length(gradient) + 1e-4);
-    let confinement = params.confinement * cross(towards, curl(velocity_in, id));
-    v += confinement * dt;
-
-    // The draft: high in the cube, the gas is drawn up toward a speed, so
-    // smoke leaves through the open top instead of spreading under it.
-    if (high > 0.0) {
-        v.y += max(params.updraft - v.y, 0.0) * high * (1.0 - exp(-2.0 * dt));
-    }
+    v += params.confinement * cross(towards, curl(velocity_in, id)) * dt;
 
     // Drag, then the speed limit.
     v *= exp(-params.velocity_decay * dt);
@@ -136,10 +132,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     density = clamp(density, 0.0, params.max_density);
-    temperature = clamp(temperature, 0.0, params.max_temperature);
-    fuel = clamp(fuel, 0.0, 1.0);
+    heat = clamp(heat, 0.0, params.max_heat);
+    colour = clamp(colour, vec2<f32>(-0.4), vec2<f32>(0.4));
 
-    let limit = max(params.max_density, params.max_temperature);
+    let limit = max(params.max_density, params.max_heat);
     textureStore(velocity_out, id, tame(vec4<f32>(v, 0.0), 2.0 * params.max_speed));
-    textureStore(smoke_out, id, tame(vec4<f32>(density, temperature, fuel, 0.0), 2.0 * limit));
+    textureStore(smoke_out, id, tame(vec4<f32>(density, heat, colour * density), 2.0 * limit));
 }

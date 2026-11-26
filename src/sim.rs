@@ -1,164 +1,136 @@
-//! The simulation: an incompressible gas on the grid around the solid
-//! sphere, in the semi-Lagrangian stable-fluids form, each stage a compute
-//! pass over the fields' 3D textures. A step advects, injects and burns and
-//! applies the forces, then projects the velocity to be divergence free.
+//! The simulation: an incompressible gas on the grid, in the semi-Lagrangian
+//! stable-fluids form, each stage a compute pass over the fields' 3D
+//! textures, and a million particles the gas carries. A step advects,
+//! injects and applies the forces, projects the velocity to be divergence
+//! free, then moves the particles through it.
 //!
-//! A few emitters on the sphere's surface turn with the phase. The low band
-//! holds a steady seep of warm fuel and smoke at them, a pulse fires a
-//! short, hot, fast burst at the next ones round. Fuel past its ignition
-//! temperature burns into heat and smoke, heat lifts and cools, and the
-//! swirl winds what's left round the vertical axis.
+//! There's no up. The jets the mode places each throw gas outward along
+//! their own direction, as fast and as bright as their band is loud, and a
+//! hit makes the bass jets flare. Curl noise and vorticity confinement
+//! break each jet into curls once it's left the root, a slow swirl round a
+//! tumbling axis winds them, and everything fades on a sphere well inside
+//! the cube's faces, so the gas leaves through any side.
 //!
 //! Dispatches in one wgpu compute pass get no barrier between them, so each
 //! dependent stage is its own pass. After [`Sim::step`] the newest state is
 //! in `read()` of every pair.
 
 use bytemuck::{Pod, Zeroable};
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 
 use crate::drive::Drive;
-use crate::fields::{Fields, N, SPHERE_RADIUS, Volume};
+use crate::fields::{Fields, N, PARTICLES, SPHERE_RADIUS, Volume};
 use crate::gpu::Gpu;
+use crate::mode::{MAX_JETS, Mode};
+use crate::theme::{Look, oklab};
 
-/// At most this many emitters, the size of the uniform's array.
-pub const MAX_EMITTERS: usize = 8;
+/// The curl noise texture's cells a side. It tiles, so this only sets how
+/// long before the pattern repeats.
+const CURL_N: u32 = 64;
+
+/// How much of a jet's loudness the level holds back when it's low. Up,
+/// quiet passages dim every jet further; zero, the bands alone set them.
+const LEVEL_SHARE: f32 = 0.35;
+
+/// How many steps a particle lives at most. Each step respawns one particle
+/// in this many, so the whole buffer turns over every three seconds.
+const LIFETIME: u32 = 180;
 
 /// Every constant the simulation runs on. Lengths are in sides of the cube
 /// and times in seconds, so they read the same at any `N`.
 #[derive(Clone, Copy, Debug)]
 pub struct Tuning {
-    /// Emitters on the sphere, up to [`MAX_EMITTERS`].
-    pub emitters: u32,
-    /// An emitter's spot radius on the sphere, in radians. Its injection
-    /// falls to a third this far from its centre.
-    pub spot: f32,
-    /// How far above the surface the seep injects, in sides: the depth of
-    /// the warm skin the threads of smoke leave from.
-    pub shell: f32,
-    /// A burst's spot radius on the sphere, in radians, like `spot`. Wide,
-    /// a burst throws a crown of tongues; narrow, a single jet.
-    pub burst_spot: f32,
-    /// How deep the hot skin a burst starts in is, in sides. Deeper puts
-    /// more gas alight, so the tongues are fatter and last longer.
-    pub burst_shell: f32,
-    /// The seep with no music, 0..1. Enough for a thin thread of smoke off
-    /// each emitter at rest.
-    pub idle_seep: f32,
-    /// How fast the emitters creep round the vertical axis on Ember's own
-    /// clock, in radians a second. Keeps the scene moving with no music.
+    /// A jet's radius at its root, in sides. Wide, each jet leaves as a
+    /// broad fan; narrow, a thin hard beam.
+    pub jet_width: f32,
+    /// How far out from its root a jet injects, in sides: how long the
+    /// solid, bright part of the jet is before the gas takes over.
+    pub jet_depth: f32,
+    /// A jet's speed with its band silent, sides a second.
+    pub jet_speed: f32,
+    /// What its band at full adds to the speed. Up, loud jets reach the
+    /// edge of the picture; down, they bloom close to the sphere.
+    pub band_speed: f32,
+    /// What a flare adds to the speed of the jets it lights.
+    pub flare_speed: f32,
+    /// The heat a jet at full holds its root at. Heat is what glows.
+    pub jet_heat: f32,
+    /// The smoke a jet at full holds its root at. Smoke is what the volume
+    /// shows as haze between the streaks.
+    pub jet_smoke: f32,
+    /// How loud a jet is with no music, before its breathing.
+    pub idle: f32,
+    /// How fast the idle jets breathe, in radians a second.
+    pub breath: f32,
+    /// How fast the jets turn round on Ember's own clock, radians a second.
     pub drift: f32,
-    /// How far the emitters turn per unit of the phase, in radians.
+    /// How far the jets turn per unit of the phase, in radians.
     pub phase_turn: f32,
 
-    /// The smallest pulse that fires a burst.
+    /// The smallest pulse that flares.
     pub pulse_threshold: f32,
     /// How long a pulse holds off the next, to 1/e. A pulse fires only if
     /// it beats the earlier ones decayed over this, so a held pulse fires
     /// once.
     pub pulse_hold: f32,
-    /// How many emitters each burst fires, taken in turn round the sphere.
-    pub burst_emitters: u32,
-    /// How long a burst keeps injecting, to 1/e. Short is a flash, long a
-    /// jet.
-    pub burst_time: f32,
-
-    /// How fast the seep leaves the surface, sides a second.
-    pub seep_speed: f32,
-    /// How fast a full burst leaves the surface, sides a second.
-    pub burst_speed: f32,
-    /// The fuel a full seep holds its spots at.
-    pub seep_fuel: f32,
-    /// The heat a full seep holds its spots at.
-    pub seep_heat: f32,
-    /// The smoke a full seep holds its spots at, the thread you see at rest.
-    pub seep_smoke: f32,
-    /// The fuel a full burst holds its spots at.
-    pub burst_fuel: f32,
-    /// The heat a full burst holds its spots at. A burst brings no smoke of
-    /// its own: its smoke comes from burning.
-    pub burst_heat: f32,
-    /// How hard a full burst expands the gas above its spot, in divergence
-    /// per second. The pressure solve turns it into an outward push, so a
-    /// burst throws gas out instead of only heating it.
+    /// How long a flare lasts, to 1/e. Short is a flash at the root, long a
+    /// surge that runs the jet's length.
+    pub flare_time: f32,
+    /// How far up the spectrum a pulse flares jets, 0..1. A third is the
+    /// bass jets alone.
+    pub flare_reach: f32,
+    /// How hard a flare expands the gas at its root, in divergence a
+    /// second. The pressure solve turns it into a push, so a hit throws gas
+    /// out instead of only lighting it.
     pub expansion: f32,
+    /// How long a hit's kick to the swirl and the turbulence lasts, to 1/e.
+    pub kick_time: f32,
 
-    /// The temperature fuel starts to burn at. Fully alight at twice it.
-    pub ignition: f32,
-    /// How fast lit fuel burns, a rate a second. High is a flash at the
-    /// surface, low a flame that licks upward.
-    pub burn_rate: f32,
-    /// The heat one unit of fuel gives as it burns.
-    pub heat_per_fuel: f32,
-    /// The smoke one unit of fuel leaves as it burns.
-    pub smoke_per_fuel: f32,
-    /// How fast heat fades, a rate a second. Sets how high the fire climbs
-    /// before it's only smoke.
+    /// How fast heat fades, a rate a second. Down, jets glow further out;
+    /// up, only their roots shine.
     pub cooling: f32,
     /// How fast smoke thins, a rate a second. Sets how long trails last.
     pub density_decay: f32,
-    /// How fast unburnt fuel thins, a rate a second.
-    pub fuel_decay: f32,
-    /// How thick the layer is where everything fades faster, in sides,
-    /// inside a cylinder round the axis and above the floor. Thicker, the
-    /// smoke the swirl flings out dies away before it nears the box.
-    pub wall: f32,
-    /// The extra fade at the faces, a rate a second at the face itself.
-    pub wall_decay: f32,
+    /// Where the fade towards the cube's faces starts and where it's full,
+    /// as distances from the centre in sides. Past the first everything
+    /// thins faster, so nothing ever reaches a face.
+    pub fade: (f32, f32),
+    /// The extra fade at the second distance, a rate a second.
+    pub fade_decay: f32,
 
-    /// How hard heat lifts, sides a second squared per unit of temperature.
-    /// Low, flames bend round the sphere; high, they shoot straight up.
-    pub buoyancy: f32,
-    /// What the low band at full adds to the lift, so heavy music stands
-    /// the column taller.
-    pub low_buoyancy: f32,
-    /// How hard smoke sinks, sides a second squared per unit of density.
-    pub weight: f32,
-    /// The swirl's speed at its radius with the mid band silent, sides a
-    /// second.
+    /// The swirl's speed at its radius with the mids silent, sides a
+    /// second, round an axis that tumbles slowly.
     pub swirl_speed: f32,
-    /// What the mid band at full adds to the swirl's speed.
+    /// What the mids at full add to the swirl.
     pub mid_swirl: f32,
+    /// What a hit's kick adds to the swirl.
+    pub kick_swirl: f32,
     /// The swirl's radius: inside it the gas turns as a solid, outside it
-    /// the speed falls off with distance. In sides.
+    /// the speed falls off. In sides.
     pub swirl_radius: f32,
     /// How fast the gas takes up the swirl's speed, a rate a second.
     pub swirl_grip: f32,
-    /// Vorticity confinement with the high band silent: how hard small
-    /// curls get fed back.
+    /// How fast the swirl's axis tumbles, radians a second.
+    pub swirl_tumble: f32,
+    /// Vorticity confinement with the highs silent: how hard small curls
+    /// are fed back. Up, the plumes fold into tighter rolls.
     pub confinement: f32,
-    /// What the high band at full adds to the confinement.
+    /// What the highs at full add to the confinement.
     pub high_confinement: f32,
-    /// How hard a field of noise shakes hot gas, sides a second squared at
-    /// full heat. Zero, a burst rises as one smooth bulb; up, it tears into
-    /// flickering tongues.
+    /// How hard the curl noise stirs the gas, sides a second squared. Up,
+    /// jets break into whipping ribbons sooner; zero, they stay smooth.
     pub turbulence: f32,
-    /// What the high band at full adds to the shaking: bright music makes
-    /// a busier fire.
+    /// What the highs at full add to the stirring.
     pub high_turbulence: f32,
-    /// The share of the shaking cool smoke gets. Up, plumes wobble and
-    /// curl; zero, they rise as smooth columns.
-    pub smoke_turbulence: f32,
-    /// The size of the noise's features, in sides: the width of a tongue.
+    /// What a hit's kick adds to the stirring.
+    pub kick_turbulence: f32,
+    /// The stirring's feature size in sides: the width of a curl.
     pub turbulence_scale: f32,
-    /// How fast the noise field drifts, in features a second. Fast is a
-    /// nervous flicker, slow a lazy roll.
+    /// How fast the stirring's pattern drifts, in features a second.
     pub turbulence_rate: f32,
-    /// How finely a burst's spot is cut into tongues: the noise's frequency
-    /// over the sphere. Low is two or three fat jets, high many thin ones.
-    pub fingers: f32,
-    /// The share of a burst's spot that fires, 0..1. Low leaves a few
-    /// separate tongues, high a solid sheet of flame.
-    pub finger_cover: f32,
-    /// The draft's speed high in the cube, sides a second. It carries smoke
-    /// out of the top instead of letting it spread into a ceiling.
-    pub updraft: f32,
-    /// How high above the sphere's centre the draft and the thinning start,
-    /// in sides. They grow from there to the top face.
-    pub updraft_from: f32,
-    /// The extra fade on smoke at the top face, a rate a second, easing in
-    /// from `updraft_from`. Smoke dims as it climbs instead of ending in a
-    /// line.
-    pub rise_thinning: f32,
+    /// How far from the root the stirring takes hold, in sides. Up, jets
+    /// run straight longer before they break.
+    pub calm_root: f32,
     /// Drag on all motion, a rate a second.
     pub velocity_decay: f32,
     /// The speed limit, sides a second.
@@ -166,83 +138,91 @@ pub struct Tuning {
     /// The most smoke a cell can hold.
     pub max_density: f32,
     /// The hottest a cell can get.
-    pub max_temperature: f32,
+    pub max_heat: f32,
     /// Jacobi iterations in the pressure solve. Fewer is cheaper and lets
     /// the gas compress more.
     pub iterations: u32,
+
+    /// How fast a particle takes up the gas's speed, a rate a second. Low,
+    /// particles fly on ballistically past the curls; high, they trace the
+    /// gas exactly.
+    pub particle_drag: f32,
+    /// How hard fine curl noise shakes the particles, sides a second. It
+    /// adds the curls finer than the grid: up, streaks fray into hairs.
+    pub particle_turbulence: f32,
+    /// The fine noise's feature size in sides.
+    pub particle_scale: f32,
+    /// How fast a particle dims, a rate a second, varied per particle.
+    /// Up, streaks die near the root; down, they glow out to the fade.
+    pub particle_decay: f32,
 }
 
 impl Default for Tuning {
     fn default() -> Tuning {
         Tuning {
-            emitters: 6,
-            spot: 0.3,
-            shell: 0.03,
-            burst_spot: 0.5,
-            burst_shell: 0.06,
-            idle_seep: 0.45,
-            drift: 0.12,
-            phase_turn: 0.25,
+            jet_width: 0.04,
+            jet_depth: 0.08,
+            jet_speed: 0.12,
+            band_speed: 0.6,
+            flare_speed: 0.5,
+            jet_heat: 1.0,
+            jet_smoke: 0.35,
+            idle: 0.24,
+            breath: 0.7,
+            drift: 0.06,
+            phase_turn: 0.12,
 
             pulse_threshold: 0.15,
             pulse_hold: 0.08,
-            burst_emitters: 2,
-            burst_time: 0.15,
+            flare_time: 0.22,
+            flare_reach: 0.36,
+            expansion: 30.0,
+            kick_time: 0.6,
 
-            seep_speed: 0.1,
-            burst_speed: 1.6,
-            seep_fuel: 0.5,
-            seep_heat: 0.6,
-            seep_smoke: 0.8,
-            burst_fuel: 1.0,
-            burst_heat: 1.0,
-            expansion: 40.0,
+            cooling: 0.6,
+            density_decay: 0.4,
+            fade: (0.38, 0.5),
+            fade_decay: 6.0,
 
-            ignition: 0.15,
-            burn_rate: 3.0,
-            heat_per_fuel: 0.9,
-            smoke_per_fuel: 0.8,
-            cooling: 1.3,
-            density_decay: 0.25,
-            fuel_decay: 1.0,
-            wall: 0.12,
-            wall_decay: 4.0,
-
-            buoyancy: 1.5,
-            low_buoyancy: 0.8,
-            weight: 0.08,
-            swirl_speed: 0.06,
-            mid_swirl: 0.25,
-            swirl_radius: 0.25,
-            swirl_grip: 1.5,
-            confinement: 1.0,
+            swirl_speed: 0.02,
+            mid_swirl: 0.06,
+            kick_swirl: 0.08,
+            swirl_radius: 0.2,
+            swirl_grip: 1.0,
+            swirl_tumble: 0.07,
+            confinement: 2.5,
             high_confinement: 4.0,
-            turbulence: 3.0,
+            turbulence: 2.5,
             high_turbulence: 1.5,
-            smoke_turbulence: 0.25,
-            turbulence_scale: 0.06,
-            turbulence_rate: 0.8,
-            fingers: 5.0,
-            finger_cover: 0.45,
-            updraft: 0.12,
-            updraft_from: 0.25,
-            rise_thinning: 0.8,
-            velocity_decay: 0.2,
+            kick_turbulence: 2.5,
+            turbulence_scale: 0.09,
+            turbulence_rate: 0.5,
+            calm_root: 0.1,
+            velocity_decay: 0.6,
             max_speed: 2.0,
             max_density: 1.0,
-            max_temperature: 1.5,
-            iterations: 36,
+            max_heat: 1.6,
+            iterations: 30,
+
+            particle_drag: 4.0,
+            particle_turbulence: 0.1,
+            particle_scale: 0.018,
+            particle_decay: 0.35,
         }
     }
 }
 
-/// An emitter as the draw sees it.
+/// A jet as the draw and the log see it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Emitter {
-    /// The unit direction from the sphere's centre to the emitter.
+    /// Where it leaves from, in sides from the centre.
+    pub origin: Vec3,
+    /// The unit direction it throws along.
     pub direction: Vec3,
-    /// How hot it's injecting, 0..1: its seep and burst together.
-    pub heat: f32,
+    /// How loud it is, 0..1, its flare added on top.
+    pub energy: f32,
+    /// Its colour, linear sRGB.
+    pub colour: Vec3,
 }
 
 /// The step's uniform, `Params` in `sim_common.wgsl`, in cells and cells a
@@ -255,65 +235,58 @@ struct Params {
     dt: f32,
     time: f32,
 
-    seep: f32,
-    spot: f32,
-    shell: f32,
-    seep_speed: f32,
+    count: u32,
+    frame: u32,
+    jet_width: f32,
+    jet_depth: f32,
 
-    burst_speed: f32,
-    seep_fuel: f32,
-    seep_heat: f32,
-    seep_smoke: f32,
-
-    burst_fuel: f32,
-    burst_heat: f32,
+    jet_heat: f32,
+    jet_smoke: f32,
     expansion: f32,
-    ignition: f32,
-
-    burn_rate: f32,
-    heat_per_fuel: f32,
-    smoke_per_fuel: f32,
     cooling: f32,
 
     density_decay: f32,
-    fuel_decay: f32,
-    wall: f32,
-    wall_decay: f32,
+    fade_from: f32,
+    fade_to: f32,
+    fade_decay: f32,
 
-    buoyancy: f32,
-    weight: f32,
-    swirl_speed: f32,
-    swirl_radius: f32,
-
-    swirl_grip: f32,
     confinement: f32,
-    velocity_decay: f32,
-    max_speed: f32,
-
-    max_density: f32,
-    max_temperature: f32,
-    count: u32,
     turbulence: f32,
-
     turbulence_scale: f32,
     turbulence_rate: f32,
-    smoke_turbulence: f32,
-    fingers: f32,
 
-    finger_cover: f32,
-    updraft: f32,
-    updraft_from: f32,
-    rise_thinning: f32,
+    swirl_speed: f32,
+    swirl_radius: f32,
+    swirl_grip: f32,
+    velocity_decay: f32,
 
-    burst_spot: f32,
-    burst_shell: f32,
-    _pad: [f32; 2],
+    swirl_axis: [f32; 4],
 
-    emitters: [[f32; 4]; MAX_EMITTERS],
+    max_speed: f32,
+    max_density: f32,
+    max_heat: f32,
+    calm_root: f32,
+
+    particle_drag: f32,
+    particle_turbulence: f32,
+    particle_scale: f32,
+    particle_decay: f32,
+
+    lifetime: u32,
+    particles: u32,
+    _pad: [u32; 2],
+
+    /// xyz the origin in cells from the centre, w the energy.
+    origins: [[f32; 4]; MAX_JETS],
+    /// xyz the direction, w the speed in cells a second.
+    directions: [[f32; 4]; MAX_JETS],
+    /// xy the colour as Oklab's a and b, z the flare, w the jet's share of
+    /// new particles.
+    colours: [[f32; 4]; MAX_JETS],
 }
 
 /// The stages in the order a step runs them, for the timings.
-const STAGES: [&str; 7] = [
+const STAGES: [&str; 8] = [
     "advect",
     "correct",
     "curl",
@@ -321,6 +294,7 @@ const STAGES: [&str; 7] = [
     "divergence",
     "jacobi",
     "project",
+    "particles",
 ];
 
 struct Pipelines {
@@ -331,6 +305,7 @@ struct Pipelines {
     divergence: wgpu::ComputePipeline,
     jacobi: wgpu::ComputePipeline,
     project: wgpu::ComputePipeline,
+    particles: wgpu::ComputePipeline,
 }
 
 /// GPU timestamps around every pass, when the device has them.
@@ -344,29 +319,40 @@ struct Timer {
 pub struct Sim {
     gpu: Gpu,
     tuning: Tuning,
+    mode: Mode,
     pipelines: Pipelines,
     params: wgpu::Buffer,
     trilinear: wgpu::Sampler,
+    repeat: wgpu::Sampler,
+    _curl_texture: wgpu::Texture,
+    curl_view: wgpu::TextureView,
     timer: Option<Timer>,
 
     /// Ember's own clock, so the scene moves with no music.
     time: f64,
+    frame: u32,
     trigger: Trigger,
-    /// The next emitter a burst fires.
-    next: usize,
-    /// Bursts fired since the start, for the log.
+    /// Flares fired since the start, for the log.
     fired: u64,
-    bursts: [f32; MAX_EMITTERS],
-    seep: f32,
+    /// The newest flare, decaying.
+    flare: f32,
+    /// A hit's kick to the swirl and the stirring, decaying.
+    kick: f32,
+    /// The colours the jets take by their place on the spectrum.
+    look: Look,
     emitters: Vec<Emitter>,
 }
 
 impl Sim {
     pub fn new(gpu: &Gpu) -> Sim {
-        Sim::with_tuning(gpu, Tuning::default())
+        Sim::with(gpu, Tuning::default(), Mode::default())
     }
 
-    pub fn with_tuning(gpu: &Gpu, tuning: Tuning) -> Sim {
+    pub fn with_mode(gpu: &Gpu, mode: Mode) -> Sim {
+        Sim::with(gpu, Tuning::default(), mode)
+    }
+
+    pub fn with(gpu: &Gpu, tuning: Tuning, mode: Mode) -> Sim {
         let common = include_str!("shaders/sim_common.wgsl");
         let pipeline =
             |label: &str, source: &str| gpu.compute(label, &format!("{common}\n{source}"), "main");
@@ -381,6 +367,7 @@ impl Sim {
             ),
             jacobi: pipeline("sim jacobi", include_str!("shaders/sim_jacobi.wgsl")),
             project: pipeline("sim project", include_str!("shaders/sim_project.wgsl")),
+            particles: pipeline("sim particles", include_str!("shaders/sim_particles.wgsl")),
         };
 
         let trilinear = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
@@ -389,44 +376,72 @@ impl Sim {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+        let repeat = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("sim repeat"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_w: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let (curl_texture, curl_view) = curl_noise(gpu);
 
         let mut tuning = tuning;
-        tuning.emitters = tuning.emitters.clamp(1, MAX_EMITTERS as u32);
         tuning.iterations = tuning.iterations.max(1);
 
-        // Two timestamps a pass: five stages, the iterations, the projection.
+        // Two timestamps a pass: five stages, the iterations, the
+        // projection and the particles.
         let timer = gpu
             .device
             .features()
             .contains(wgpu::Features::TIMESTAMP_QUERY)
-            .then(|| Timer::new(gpu, 2 * (6 + tuning.iterations)));
+            .then(|| Timer::new(gpu, 2 * (7 + tuning.iterations)));
 
         Sim {
             gpu: gpu.clone(),
             tuning,
+            mode,
             pipelines,
             params: gpu.uniform("sim params", &Params::zeroed()),
             trilinear,
+            repeat,
+            _curl_texture: curl_texture,
+            curl_view,
             timer,
             time: 0.0,
+            frame: 0,
             trigger: Trigger::default(),
-            next: 0,
             fired: 0,
-            bursts: [0.0; MAX_EMITTERS],
-            seep: 0.0,
+            flare: 0.0,
+            kick: 0.0,
+            look: Look::DEFAULT,
             emitters: Vec::new(),
         }
     }
 
-    /// The emitters as they stood for the last step, at most
-    /// [`MAX_EMITTERS`] of them.
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// The colours the jets give their gas from the next step on.
+    pub fn set_look(&mut self, look: &Look) {
+        self.look = *look;
+    }
+
+    /// The jets as they stood for the last step, at most [`MAX_JETS`].
     pub fn emitters(&self) -> &[Emitter] {
         &self.emitters
     }
 
-    /// How many bursts have fired since the start.
+    /// How many flares have fired since the start.
     pub fn fired(&self) -> u64 {
         self.fired
+    }
+
+    /// The sphere's radius in sides in this mode, 0 for none.
+    pub fn radius(&self) -> f32 {
+        self.mode.sphere(SPHERE_RADIUS)
     }
 
     /// Advances the fields by `dt` seconds and submits the work.
@@ -437,8 +452,9 @@ impl Sim {
         } else {
             1.0 / 60.0
         };
-        let drive = Signals::from(drive);
+        let drive = clean(drive);
         self.time += f64::from(dt);
+        self.frame = self.frame.wrapping_add(1);
 
         self.move_emitters(&drive, dt);
         let params = self.params(&drive, dt);
@@ -503,6 +519,8 @@ impl Sim {
                 view(fields.velocity.read()),
                 view(fields.smoke.read()),
                 view(fields.divergence.read()),
+                wgpu::BindingResource::TextureView(&self.curl_view),
+                wgpu::BindingResource::Sampler(&self.repeat),
                 view(fields.velocity.write()),
                 view(fields.smoke.write()),
             ],
@@ -558,6 +576,20 @@ impl Sim {
         self.dispatch(&mut encoder, &self.pipelines.project, &group, &mut slot);
         fields.velocity.swap();
 
+        // The particles ride the velocity the step ends on.
+        let group = self.gpu.bind(
+            &self.pipelines.particles,
+            &[
+                uniform(),
+                view(fields.velocity.read()),
+                wgpu::BindingResource::Sampler(&self.trilinear),
+                wgpu::BindingResource::TextureView(&self.curl_view),
+                wgpu::BindingResource::Sampler(&self.repeat),
+                fields.particles.as_entire_binding(),
+            ],
+        );
+        self.dispatch_particles(&mut encoder, &group, &mut slot);
+
         if let Some(timer) = &self.timer {
             timer.record(&mut encoder);
         }
@@ -583,18 +615,17 @@ impl Sim {
             .collect();
         stages.push((STAGES[5], (5..5 + iterations).map(pass).sum()));
         stages.push((STAGES[6], pass(5 + iterations)));
+        stages.push((STAGES[7], pass(6 + iterations)));
 
         let total = ms(ticks[0], ticks[ticks.len() - 1]);
         Some((stages, total))
     }
 
-    fn dispatch(
+    fn begin<'a>(
         &self,
-        encoder: &mut wgpu::CommandEncoder,
-        pipeline: &wgpu::ComputePipeline,
-        group: &wgpu::BindGroup,
+        encoder: &'a mut wgpu::CommandEncoder,
         slot: &mut u32,
-    ) {
+    ) -> wgpu::ComputePass<'a> {
         let timestamp_writes = self
             .timer
             .as_ref()
@@ -605,143 +636,218 @@ impl Sim {
             });
         *slot += 1;
 
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+        encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: None,
             timestamp_writes,
-        });
+        })
+    }
+
+    fn dispatch(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        pipeline: &wgpu::ComputePipeline,
+        group: &wgpu::BindGroup,
+        slot: &mut u32,
+    ) {
+        let mut pass = self.begin(encoder, slot);
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, group, &[]);
         pass.dispatch_workgroups(N / 4, N / 4, N / 4);
     }
 
-    /// Turns the emitters with the phase and the clock, fires bursts on new
-    /// pulses and lets the old ones die down.
-    fn move_emitters(&mut self, drive: &Signals, dt: f32) {
+    fn dispatch_particles(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        group: &wgpu::BindGroup,
+        slot: &mut u32,
+    ) {
+        let mut pass = self.begin(encoder, slot);
+        pass.set_pipeline(&self.pipelines.particles);
+        pass.set_bind_group(0, group, &[]);
+        pass.dispatch_workgroups(PARTICLES.div_ceil(256), 1, 1);
+    }
+
+    /// Places the jets for this step, lights them from their bands and
+    /// fires a flare on a new pulse.
+    fn move_emitters(&mut self, drive: &Drive, dt: f32) {
         let tuning = &self.tuning;
-        let count = tuning.emitters as usize;
 
-        let decay = (-dt / tuning.burst_time.max(1e-3)).exp();
-        for burst in &mut self.bursts {
-            *burst *= decay;
-        }
-
+        self.flare *= (-dt / tuning.flare_time.max(1e-3)).exp();
+        self.kick *= (-dt / tuning.kick_time.max(1e-3)).exp();
         if self.trigger.fires(drive.pulse, tuning, dt) {
             self.fired += 1;
-            for _ in 0..tuning.burst_emitters.min(tuning.emitters) {
-                let burst = &mut self.bursts[self.next];
-                *burst = burst.max(drive.pulse);
-                self.next = (self.next + 1) % count;
-            }
+            self.flare = self.flare.max(drive.pulse);
+            self.kick = self.kick.max(drive.pulse);
         }
 
-        self.seep = tuning.idle_seep + (1.0 - tuning.idle_seep) * drive.low;
-
-        // Spread in a spiral by the golden angle, bobbing a little, all
-        // turning together. The turn wraps in f64 so hours of play keep it
-        // exact.
+        // The turn wraps in f64 so hours of play keep it exact.
         let turn = (self.time * f64::from(tuning.drift)
             + f64::from(drive.phase) * f64::from(tuning.phase_turn))
         .rem_euclid(std::f64::consts::TAU) as f32;
         let clock = (self.time % 3600.0) as f32;
 
         self.emitters.clear();
-        for i in 0..count {
-            let f = i as f32;
-            let along = (f + 0.5) / count as f32;
-            let bob = 0.1 * (clock * 0.31 + f * 2.1).sin();
-            let height = (0.75 - 1.35 * along + bob).clamp(-0.95, 0.95);
-            let azimuth = f * 2.399_963 + turn + 0.15 * (clock * 0.23 + f * 1.3).sin();
-            let ring = (1.0 - height * height).sqrt();
-            let direction = Vec3::new(ring * azimuth.cos(), height, ring * azimuth.sin());
+        for (i, place) in self
+            .mode
+            .places(turn, clock, self.radius())
+            .into_iter()
+            .take(MAX_JETS)
+            .enumerate()
+        {
+            // With nothing playing each jet breathes on its own slow clock,
+            // dim but never still. The music lifts it from there.
+            let breath = 0.65 + 0.35 * (clock * tuning.breath + i as f32 * 2.4).sin();
+            let idle = tuning.idle * breath;
+            // The level scales every jet, so a quiet passage reads quiet
+            // whatever its bands do in their own ranges.
+            let band = drive.energy(place.at) * (1.0 - LEVEL_SHARE + LEVEL_SHARE * drive.level);
+            let energy = idle + (1.0 - idle) * band;
 
-            let heat = self.seep * tuning.seep_heat + self.bursts[i] * tuning.burst_heat;
+            // A flare lights the jets low on the spectrum, fading out above
+            // its reach.
+            let reach = 1.0 - smoothstep(0.6 * tuning.flare_reach, tuning.flare_reach, place.at);
+            let flare = self.flare * reach;
+
             self.emitters.push(Emitter {
-                direction,
-                heat: heat.clamp(0.0, 1.0),
+                origin: place.origin,
+                direction: place.direction,
+                energy: energy + flare,
+                colour: self.look.jet(place.at),
             });
         }
     }
 
-    fn params(&self, drive: &Signals, dt: f32) -> Params {
+    fn params(&self, drive: &Drive, dt: f32) -> Params {
         let t = &self.tuning;
         let cells = N as f32;
+        let swirl = self.mode.swirl();
 
-        let mut emitters = [[0.0; 4]; MAX_EMITTERS];
-        for (slot, (emitter, burst)) in emitters
-            .iter_mut()
-            .zip(self.emitters.iter().zip(self.bursts))
-        {
-            *slot = emitter.direction.extend(burst).to_array();
+        let mut origins = [[0.0; 4]; MAX_JETS];
+        let mut directions = [[0.0; 4]; MAX_JETS];
+        let mut colours = [[0.0; 4]; MAX_JETS];
+        let total: f32 = self.emitters.iter().map(|e| share(e.energy)).sum();
+        for (i, emitter) in self.emitters.iter().enumerate() {
+            let band = emitter.energy.min(1.0);
+            let flare = (emitter.energy - band).max(0.0);
+            let speed = t.jet_speed + t.band_speed * band + t.flare_speed * flare;
+            let lab = oklab(emitter.colour);
+
+            origins[i] = (emitter.origin * cells).extend(emitter.energy).to_array();
+            directions[i] = emitter.direction.extend(speed * cells).to_array();
+            colours[i] = [lab.y, lab.z, flare, share(emitter.energy) / total.max(1e-6)];
         }
+
+        // The swirl's axis wanders over the sphere on two slow clocks.
+        let clock = self.time as f32 * t.swirl_tumble;
+        let axis = Vec3::new(clock.sin() * 0.6, 1.0, (clock * 0.73).cos() * 0.6).normalize();
 
         Params {
             n: N,
-            radius: SPHERE_RADIUS * cells,
+            radius: self.radius() * cells,
             dt,
             time: (self.time % 3600.0) as f32,
 
-            seep: self.seep,
-            spot: 1.0 / (1.0 - t.spot.cos()).max(1e-4),
-            shell: t.shell * cells,
-            seep_speed: t.seep_speed * cells,
+            count: self.emitters.len() as u32,
+            frame: self.frame,
+            jet_width: t.jet_width * cells,
+            jet_depth: t.jet_depth * cells,
 
-            burst_speed: t.burst_speed * cells,
-            seep_fuel: t.seep_fuel,
-            seep_heat: t.seep_heat,
-            seep_smoke: t.seep_smoke,
-
-            burst_fuel: t.burst_fuel,
-            burst_heat: t.burst_heat,
+            jet_heat: t.jet_heat,
+            jet_smoke: t.jet_smoke,
             expansion: t.expansion,
-            ignition: t.ignition,
-
-            burn_rate: t.burn_rate,
-            heat_per_fuel: t.heat_per_fuel,
-            smoke_per_fuel: t.smoke_per_fuel,
             cooling: t.cooling,
 
             density_decay: t.density_decay,
-            fuel_decay: t.fuel_decay,
-            wall: t.wall * cells,
-            wall_decay: t.wall_decay,
+            fade_from: t.fade.0 * cells,
+            fade_to: t.fade.1 * cells,
+            fade_decay: t.fade_decay,
 
-            buoyancy: (t.buoyancy + t.low_buoyancy * drive.low) * cells,
-            weight: t.weight * cells,
-            swirl_speed: (t.swirl_speed + t.mid_swirl * drive.mid) * cells,
-            swirl_radius: t.swirl_radius * cells,
-
-            swirl_grip: t.swirl_grip,
             confinement: t.confinement + t.high_confinement * drive.high,
-            velocity_decay: t.velocity_decay,
-            max_speed: t.max_speed * cells,
-
-            max_density: t.max_density,
-            max_temperature: t.max_temperature,
-            count: t.emitters,
-            turbulence: (t.turbulence + t.high_turbulence * drive.high) * cells,
-
+            turbulence: (t.turbulence
+                + t.high_turbulence * drive.high
+                + t.kick_turbulence * self.kick)
+                * cells,
             turbulence_scale: t.turbulence_scale * cells,
             turbulence_rate: t.turbulence_rate,
-            smoke_turbulence: t.smoke_turbulence,
-            fingers: t.fingers,
 
-            finger_cover: t.finger_cover,
-            updraft: t.updraft * cells,
-            updraft_from: t.updraft_from * cells,
-            rise_thinning: t.rise_thinning,
+            swirl_speed: swirl
+                * (t.swirl_speed + t.mid_swirl * drive.mid + t.kick_swirl * self.kick)
+                * cells,
+            swirl_radius: t.swirl_radius * cells,
+            swirl_grip: t.swirl_grip,
+            velocity_decay: t.velocity_decay,
 
-            burst_spot: 1.0 / (1.0 - t.burst_spot.cos()).max(1e-4),
-            burst_shell: t.burst_shell * cells,
-            _pad: [0.0; 2],
+            swirl_axis: axis.extend(0.0).to_array(),
 
-            emitters,
+            max_speed: t.max_speed * cells,
+            max_density: t.max_density,
+            max_heat: t.max_heat,
+            calm_root: t.calm_root * cells,
+
+            particle_drag: t.particle_drag,
+            particle_turbulence: t.particle_turbulence * (1.0 + drive.high + self.kick),
+            particle_scale: t.particle_scale,
+            particle_decay: t.particle_decay,
+
+            lifetime: LIFETIME,
+            particles: PARTICLES,
+            _pad: [0; 2],
+
+            origins,
+            directions,
+            colours,
         }
     }
 }
 
-/// Which pulses fire a burst: one at least `pulse_threshold` that beats the
+/// A jet's share of the new particles by its energy: loud jets take far
+/// more, so they fill in solid while a quiet one keeps a few faint hairs.
+fn share(energy: f32) -> f32 {
+    0.02 + energy * energy
+}
+
+fn smoothstep(from: f32, to: f32, x: f32) -> f32 {
+    let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The curl of a tiling noise, worked out once on the GPU: a texture of
+/// swirling unit-ish vectors, divergence free, that the forces and the
+/// particles sample at their own scales.
+fn curl_noise(gpu: &Gpu) -> (wgpu::Texture, wgpu::TextureView) {
+    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("curl noise"),
+        size: wgpu::Extent3d {
+            width: CURL_N,
+            height: CURL_N,
+            depth_or_array_layers: CURL_N,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D3,
+        format: wgpu::TextureFormat::Rgba16Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&Default::default());
+
+    let pipeline = gpu.compute("curl noise", include_str!("shaders/sim_noise.wgsl"), "main");
+    let group = gpu.bind(&pipeline, &[wgpu::BindingResource::TextureView(&view)]);
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(CURL_N / 4, CURL_N / 4, CURL_N / 4);
+    }
+    gpu.queue.submit([encoder.finish()]);
+
+    (texture, view)
+}
+
+/// Which pulses fire a flare: one at least `pulse_threshold` that beats the
 /// earlier ones decayed over `pulse_hold`, so a held or decaying pulse fires
-/// once. On the CPU alone, so a burst count can be worked out without a GPU.
+/// once. On the CPU alone, so a count can be worked out without a GPU.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Trigger {
     /// The earlier pulses, decayed, which a new one has to beat to fire.
@@ -749,7 +855,7 @@ pub struct Trigger {
 }
 
 impl Trigger {
-    /// Whether `pulse`, this step's, fires a burst.
+    /// Whether `pulse`, this step's, fires a flare.
     pub fn fires(&mut self, pulse: f32, tuning: &Tuning, dt: f32) -> bool {
         let pulse = if pulse.is_finite() {
             pulse.clamp(0.0, 1.0)
@@ -768,37 +874,29 @@ fn view(volume: &Volume) -> wgpu::BindingResource<'_> {
     wgpu::BindingResource::TextureView(&volume.view)
 }
 
-/// The drive's values the simulation reads: each finite and in 0..1, but
-/// the phase, which is only finite.
-struct Signals {
-    low: f32,
-    mid: f32,
-    high: f32,
-    pulse: f32,
-    phase: f32,
-}
-
-impl From<&Drive> for Signals {
-    fn from(drive: &Drive) -> Signals {
-        let unit = |v: f32| {
-            if v.is_finite() {
-                v.clamp(0.0, 1.0)
-            } else {
-                0.0
-            }
-        };
-
-        Signals {
-            low: unit(drive.low),
-            mid: unit(drive.mid),
-            high: unit(drive.high),
-            pulse: unit(drive.pulse),
-            phase: if drive.phase.is_finite() {
-                drive.phase
-            } else {
-                0.0
-            },
+/// The drive with every value finite and in 0..1, but the phase, which is
+/// only finite.
+fn clean(drive: &Drive) -> Drive {
+    let unit = |v: f32| {
+        if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            0.0
         }
+    };
+
+    Drive {
+        low: unit(drive.low),
+        mid: unit(drive.mid),
+        high: unit(drive.high),
+        level: unit(drive.level),
+        pulse: unit(drive.pulse),
+        phase: if drive.phase.is_finite() {
+            drive.phase
+        } else {
+            0.0
+        },
+        ..*drive
     }
 }
 
@@ -899,6 +997,51 @@ pub fn read_volume(gpu: &Gpu, volume: &Volume) -> Vec<[f32; 4]> {
         .collect()
 }
 
+/// A particle as the readback gives it: where it is, its energy, its
+/// velocity in sides a second.
+#[derive(Clone, Copy, Debug)]
+pub struct Particle {
+    pub position: Vec3,
+    pub energy: f32,
+    pub velocity: Vec3,
+    pub colour: Vec2,
+}
+
+/// Reads every particle back to the CPU. Waits for the GPU.
+pub fn read_particles(gpu: &Gpu, fields: &Fields) -> Vec<Particle> {
+    let size = fields.particles.size();
+    let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("particle readback"),
+        size,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    encoder.copy_buffer_to_buffer(&fields.particles, 0, &buffer, 0, size);
+    gpu.queue.submit([encoder.finish()]);
+
+    let bytes = map(gpu, &buffer).expect("the particle readback failed");
+    let words: Vec<u32> = bytemuck::pod_collect_to_vec(&bytes);
+    words
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|w| {
+            let f = |i: usize| f32::from_bits(w[i]);
+            Particle {
+                position: Vec3::new(f(0), f(1), f(2)),
+                energy: f(3),
+                velocity: Vec3::new(f(4), f(5), f(6)),
+                colour: Vec2::new(
+                    from_half((w[7] & 0xffff) as u16),
+                    from_half((w[7] >> 16) as u16),
+                ),
+            }
+        })
+        .collect()
+}
+
 /// IEEE half to f32, so the readback needs no crate for it.
 fn from_half(bits: u16) -> f32 {
     let sign = if bits & 0x8000 != 0 { -1.0 } else { 1.0 };
@@ -927,28 +1070,29 @@ mod tests {
         }
     }
 
-    /// A cell's centre relative to the sphere's, in cells, by its index in
-    /// a readback.
+    /// A cell's centre relative to the cube's, in cells, by its index in a
+    /// readback.
     fn centre(i: usize) -> Vec3 {
         let i = i as u32;
         let cell = Vec3::new((i % N) as f32, ((i / N) % N) as f32, (i / (N * N)) as f32);
         cell + 0.5 - 0.5 * N as f32
     }
 
-    /// The mean temperature in the six cells above the sphere's surface.
-    fn surface_heat(smoke: &[[f32; 4]]) -> f64 {
-        let radius = SPHERE_RADIUS * N as f32;
+    /// The mean heat in the cells within a few cells of a jet's root.
+    fn root_heat(smoke: &[[f32; 4]], sim: &Sim) -> f64 {
+        let roots: Vec<Vec3> = sim
+            .emitters()
+            .iter()
+            .map(|e| (e.origin + e.direction * 0.02) * N as f32)
+            .collect();
         let (sum, cells) = smoke
             .iter()
             .enumerate()
-            .filter(|(i, _)| {
-                let r = centre(*i).length();
-                r >= radius && r < radius + 6.0
-            })
+            .filter(|(i, _)| roots.iter().any(|r| centre(*i).distance(*r) < 4.0))
             .fold((0.0, 0u32), |(sum, cells), (_, s)| {
                 (sum + f64::from(s[1]), cells + 1)
             });
-        sum / f64::from(cells)
+        sum / f64::from(cells.max(1))
     }
 
     #[test]
@@ -997,7 +1141,7 @@ mod tests {
                 s[0]
             );
             assert!(
-                s[1] >= 0.0 && s[1] <= tuning.max_temperature * 1.01,
+                s[1] >= 0.0 && s[1] <= tuning.max_heat * 1.01,
                 "heat {}",
                 s[1]
             );
@@ -1020,8 +1164,8 @@ mod tests {
             }
         }
 
-        // The cube never fills: all the smoke together would fill a twentieth
-        // of it at most.
+        // The cube never fills: all the smoke together would fill a
+        // twentieth of it at most.
         let full = f64::from(N * N * N) * f64::from(tuning.max_density);
         eprintln!("density {:.4} of a full cube", total / full);
         assert!(
@@ -1029,10 +1173,49 @@ mod tests {
             "density {:.4} of a full cube",
             total / full
         );
+
+        // Every particle is finite, outside the sphere and inside the cube.
+        let particles = read_particles(&gpu, &fields);
+        let lit = particles.iter().filter(|p| p.energy > 0.0).count();
+        assert!(lit > PARTICLES as usize / 4, "only {lit} particles lit");
+        for p in particles.iter().filter(|p| p.energy > 0.0) {
+            assert!(p.position.is_finite() && p.velocity.is_finite() && p.energy.is_finite());
+            assert!(p.position.abs().max_element() <= 0.5, "{p:?}");
+            assert!(p.position.length() >= SPHERE_RADIUS * 0.99, "{p:?}");
+        }
     }
 
     #[test]
-    fn a_pulse_heats_the_surface_then_it_cools() {
+    fn there_is_no_up() {
+        // With every band loud the smoke's centre of mass stays at the
+        // sphere's, give or take the jets' own lopsidedness: nothing rises.
+        let Some(gpu) = gpu() else { return };
+        let mut fields = Fields::new(&gpu);
+        let mut sim = Sim::new(&gpu);
+        let loud = Drive {
+            low: 0.8,
+            mid: 0.8,
+            high: 0.8,
+            level: 0.8,
+            ..Default::default()
+        };
+        for _ in 0..240 {
+            sim.step(&mut fields, &loud, 1.0 / 60.0);
+        }
+
+        let smoke = read_volume(&gpu, fields.smoke.read());
+        let (mut mass, mut moment) = (0.0f64, Vec3::ZERO);
+        for (i, s) in smoke.iter().enumerate() {
+            mass += f64::from(s[0]);
+            moment += centre(i) * s[0];
+        }
+        let centroid = moment / mass as f32 / N as f32;
+        eprintln!("smoke's centre {centroid}");
+        assert!(centroid.y.abs() < 0.08, "the smoke drifted to {centroid}");
+    }
+
+    #[test]
+    fn a_pulse_flares_the_roots_then_they_settle() {
         let Some(gpu) = gpu() else { return };
         let mut fields = Fields::new(&gpu);
         let mut sim = Sim::new(&gpu);
@@ -1042,7 +1225,7 @@ mod tests {
         for _ in 0..120 {
             sim.step(&mut fields, &rest, dt);
         }
-        let before = surface_heat(&read_volume(&gpu, fields.smoke.read()));
+        let before = root_heat(&read_volume(&gpu, fields.smoke.read()), &sim);
 
         let pulse = Drive {
             pulse: 1.0,
@@ -1055,23 +1238,49 @@ mod tests {
         for i in 1..=150u32 {
             sim.step(&mut fields, &rest, dt);
             if i.is_multiple_of(5) {
-                heat.push(surface_heat(&read_volume(&gpu, fields.smoke.read())));
+                heat.push(root_heat(&read_volume(&gpu, fields.smoke.read()), &sim));
             }
         }
 
         let peak = heat.iter().copied().fold(0.0, f64::max);
         let after = *heat.last().unwrap();
-        eprintln!("surface heat before {before:.4}, peak {peak:.4}, after {after:.4}");
+        eprintln!("root heat before {before:.4}, peak {peak:.4}, after {after:.4}");
 
         let peak_at = heat.iter().position(|&h| h == peak).unwrap();
-        assert!(peak_at < 6, "the peak came late, sample {peak_at}");
-        assert!(
-            peak > 2.0 * before && peak - before > 0.005,
-            "no rise: {before} to {peak}"
-        );
+        assert!(peak_at < 4, "the peak came late, sample {peak_at}");
+        assert!(peak > 1.5 * before, "no flare: {before} to {peak}");
         assert!(
             after - before < 0.25 * (peak - before),
             "no fall: {peak} to {after}"
         );
+    }
+
+    #[test]
+    fn each_jet_follows_its_own_band() {
+        // The jets' energies for bass alone and highs alone.
+        let Some(gpu) = gpu() else { return };
+        let mut sim = Sim::new(&gpu);
+        let mut fields = Fields::new(&gpu);
+        let bass = Drive {
+            low: 1.0,
+            level: 1.0,
+            ..Drive::default()
+        };
+        sim.step(&mut fields, &bass, 1.0 / 60.0);
+        let low: Vec<f32> = sim.emitters().iter().map(|e| e.energy).collect();
+
+        let highs = Drive {
+            high: 1.0,
+            level: 1.0,
+            ..Drive::default()
+        };
+        sim.step(&mut fields, &highs, 1.0 / 60.0);
+        let high: Vec<f32> = sim.emitters().iter().map(|e| e.energy).collect();
+
+        let third = low.len() / 3;
+        assert!(low[..third].iter().all(|&e| e > 0.9), "{low:?}");
+        assert!(low[2 * third..].iter().all(|&e| e < 0.3), "{low:?}");
+        assert!(high[2 * third..].iter().all(|&e| e > 0.9), "{high:?}");
+        assert!(high[..third].iter().all(|&e| e < 0.3), "{high:?}");
     }
 }

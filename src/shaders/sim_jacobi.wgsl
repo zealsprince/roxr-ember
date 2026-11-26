@@ -1,9 +1,9 @@
 // One Jacobi iteration of the pressure solve, run as many times as the
 // tuning asks, each in its own pass. Reads pressure and divergence, writes
-// the next pressure. A neighbour inside the sphere or past the top or
-// bottom face mirrors this cell's pressure, so no flow crosses the sphere's
-// wall. Past the side faces pressure is zero, so the gas can leave. The
-// previous step's answer is the start.
+// the next pressure. A neighbour inside the sphere mirrors this cell's
+// pressure, so no flow crosses the sphere's wall. Past every face pressure
+// is zero, so the gas can leave on any side. The previous step's answer is
+// the start.
 
 @group(0) @binding(1) var pressure_in: texture_3d<f32>;
 @group(0) @binding(2) var divergence_in: texture_3d<f32>;
@@ -31,14 +31,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     );
 
     // Mirrored cells drop out of both the sum and the count, the ones past
-    // the side faces stay in the count at zero.
+    // the faces stay in the count at zero.
     var sum = 0.0;
     var open = 0.0;
     for (var i = 0; i < 6; i++) {
         let next = id + steps[i];
-        if (capped(next)) {
-            continue;
-        }
         if (outside(next)) {
             open += 1.0;
         } else if (!solid(next)) {

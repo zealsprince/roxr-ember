@@ -4,14 +4,15 @@
 //! so the easing, the beat and the stale-signal rule are the renderer's,
 //! not a copy. A cover goes through the renderer's own theming.
 
-use ember::camera::Camera;
-use ember::drive::Drive;
-use ember::fields::Fields;
-use ember::gpu::Gpu;
-use ember::render::Render;
-use ember::sim::Sim;
-use ember::theme::{Hues, Theme};
-use ember::wire::{Mapper, PoolEntry};
+use roxr_ember::camera::Camera;
+use roxr_ember::drive::Drive;
+use roxr_ember::fields::Fields;
+use roxr_ember::gpu::Gpu;
+use roxr_ember::mode::Mode;
+use roxr_ember::render::Render;
+use roxr_ember::sim::Sim;
+use roxr_ember::theme::{Colours, Hues, Palette, Theme};
+use roxr_ember::wire::{Mapper, PoolEntry};
 
 use crate::audio::Track;
 use crate::signals::{Analyser, RANGES};
@@ -45,12 +46,16 @@ pub fn pool() -> Vec<PoolEntry> {
     ]
 }
 
-/// How the scene looks and fires: the cover's hues, if any, and whether
-/// Ember's own beat adds to rox's onset.
+/// How the scene looks and fires: the cover's hues, if any, whether
+/// Ember's own beat adds to rox's onset, where colours come from, a theme
+/// standing in for rox's, and the mode.
 #[derive(Clone, Copy, Debug)]
 pub struct Setup {
     pub cover: Option<Hues>,
     pub beat: bool,
+    pub colours: Colours,
+    pub palette: Option<Palette>,
+    pub mode: Mode,
 }
 
 pub struct Scene {
@@ -77,16 +82,21 @@ impl Scene {
 
         // The cover is there from the start, as it is when rox starts a
         // renderer for a track already playing.
-        let mut theme = Theme::default();
+        let mut theme = Theme::new(setup.colours);
+        theme.palette(setup.palette);
         theme.cover(setup.cover);
-        theme.step(ember::theme::EASE);
+        theme.step(roxr_ember::theme::EASE);
+
+        let sim = Sim::with_mode(gpu, setup.mode);
+        let mut render = Render::new(gpu, width, height);
+        render.set_sphere(sim.radius());
 
         Scene {
             gpu: gpu.clone(),
             fields: Fields::new(gpu),
-            sim: Sim::new(gpu),
-            render: Render::new(gpu, width, height),
-            camera: Camera::new(width as f32 / height as f32),
+            sim,
+            render,
+            camera: Camera::with_view(width as f32 / height as f32, setup.mode.view()),
             mapper,
             analyser: Analyser::new(track.rate),
             theme,
@@ -97,13 +107,14 @@ impl Scene {
     /// A new output size. The simulation carries on.
     pub fn resize(&mut self, width: u32, height: u32) {
         self.render = Render::new(&self.gpu, width, height);
+        self.render.set_sphere(self.sim.radius());
         self.camera.aspect = width as f32 / height as f32;
     }
 
     /// Clears the smoke and starts the simulation again.
     pub fn reset(&mut self) {
         self.fields = Fields::new(&self.gpu);
-        self.sim = Sim::new(&self.gpu);
+        self.sim = Sim::with_mode(&self.gpu, self.sim.mode());
     }
 
     /// One step: the analysis at `at` seconds into the track, or the music
@@ -133,16 +144,12 @@ impl Scene {
         drive.pointer = pointer;
         drive.pressed = pressed;
 
-        self.render.set_look(&self.theme.step(DT));
+        let look = self.theme.step(DT);
+        self.render.set_look(&look);
+        self.sim.set_look(&look);
         self.camera.update(&drive, DT);
         self.sim.step(&mut self.fields, &drive, DT);
-        let emitters: Vec<_> = self
-            .sim
-            .emitters()
-            .iter()
-            .map(|e| (e.direction, e.heat))
-            .collect();
-        self.render.set_emitters(&emitters);
+        self.render.set_emitters(self.sim.emitters());
         drive
     }
 
@@ -157,11 +164,12 @@ impl Scene {
             .record(encoder, &self.fields, drive, &self.camera);
     }
 
-    /// The sim's and the draw's GPU milliseconds for the last step.
-    pub fn timings(&self) -> (Option<f64>, Option<f64>) {
+    /// The sim's GPU milliseconds for the last step, and the draw's with
+    /// its particle pass alone.
+    pub fn timings(&self) -> (Option<f64>, Option<(f64, f64)>) {
         (
             self.sim.timings().map(|(_, total)| total),
-            self.render.timing(),
+            self.render.timings(),
         )
     }
 

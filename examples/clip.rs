@@ -12,20 +12,22 @@
 //! - `--stills DIR t1,t2,...`: a binary PPM at each of those seconds.
 //!
 //! The scripts are `show` (rest, a pad, a build, a drop, sparse hits, then
-//! the music stops), `kick` (a 120 bpm kick train between rests) and `drag`
-//! (the camera dragged across and up, then let go). A line a second goes to
-//! stderr with the drive the mapper made.
+//! the music stops), `kick` (a 120 bpm kick train between rests), `drag`
+//! (the camera dragged across and up, then let go) and `idle` (no music at
+//! all). A line a second goes to stderr with the drive the mapper made.
+//! `--mode NAME` picks the mode.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use ember::camera::Camera;
-use ember::fields::Fields;
-use ember::gpu::Gpu;
-use ember::readback::padded_row;
-use ember::render::Render;
-use ember::sim::Sim;
-use ember::wire::{Mapper, PoolEntry};
+use roxr_ember::camera::Camera;
+use roxr_ember::fields::Fields;
+use roxr_ember::gpu::Gpu;
+use roxr_ember::mode::Mode;
+use roxr_ember::readback::padded_row;
+use roxr_ember::render::Render;
+use roxr_ember::sim::Sim;
+use roxr_ember::wire::{Mapper, PoolEntry};
 
 const DT: f32 = 1.0 / 60.0;
 
@@ -212,6 +214,11 @@ fn drag(t: f32) -> Moment {
     }
 }
 
+/// Nothing playing, for the scene at rest.
+fn idle(_: f32) -> Moment {
+    Moment::silent()
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let script_name = args.first().map_or("show", String::as_str).to_string();
@@ -238,16 +245,23 @@ fn main() {
         "show" => (show, 40.0),
         "kick" => (kick, 18.0),
         "drag" => (drag, 9.0),
+        "idle" => (idle, 20.0),
         other => panic!("no script {other}"),
     };
 
     let (gpu, name) = Gpu::new().expect("a GPU");
     eprintln!("{name}, {width}x{height}, {script_name}");
 
+    let mode = args
+        .iter()
+        .position(|a| a == "--mode")
+        .and_then(|i| Mode::from_name(args.get(i + 1)?))
+        .unwrap_or_default();
     let mut fields = Fields::new(&gpu);
-    let mut sim = Sim::new(&gpu);
+    let mut sim = Sim::with_mode(&gpu, mode);
     let mut render = Render::new(&gpu, width, height);
-    let mut camera = Camera::new(width as f32 / height as f32);
+    render.set_sphere(sim.radius());
+    let mut camera = Camera::with_view(width as f32 / height as f32, mode.view());
     let mut mapper = Mapper::default();
     let entries: Vec<PoolEntry> = POOL
         .iter()
@@ -283,12 +297,7 @@ fn main() {
 
         camera.update(&drive, DT);
         sim.step(&mut fields, &drive, DT);
-        let emitters: Vec<_> = sim
-            .emitters()
-            .iter()
-            .map(|e| (e.direction, e.heat))
-            .collect();
-        render.set_emitters(&emitters);
+        render.set_emitters(sim.emitters());
         let buffer = render.draw(&fields, &drive, &camera);
 
         let want_still = stills

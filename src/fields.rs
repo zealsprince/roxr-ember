@@ -3,21 +3,34 @@
 //! front volume, sampled or loaded, writes the back one as storage, and the
 //! pair swaps. The sphere at the origin is a solid boundary to the fluid.
 //!
+//! Beside the grid is a buffer of particles the fluid carries, which the
+//! draw shows as thin streaks of light.
+//!
 //! The simulation owns how these change and the draw only reads them.
-//! wgpu zero-initialises every texture before its first use, so the fields
-//! start cleared.
+//! wgpu zero-initialises every texture and buffer before its first use, so
+//! the fields start cleared and every particle starts dark.
 
 use crate::gpu::Gpu;
 
 /// Cells along each side of the grid.
 pub const N: u32 = 160;
 
-/// The sphere's radius, as a fraction of the cube's side.
-pub const SPHERE_RADIUS: f32 = 0.18;
+/// The sphere's radius, as a fraction of the cube's side. Jets leave it
+/// outward in every direction, so it's small enough to leave them most of
+/// the cube to run in.
+pub const SPHERE_RADIUS: f32 = 0.08;
+
+/// Particles the fluid carries. Up, the streaks fill in towards solid
+/// sheets of light; down, they thin out to scattered hairs.
+pub const PARTICLES: u32 = 1 << 20;
+
+/// One particle's bytes: `Particle` in `sim_particles.wgsl`.
+pub const PARTICLE_BYTES: u64 = 32;
 
 /// xyz in cells per second.
 pub const VELOCITY: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-/// r density, g temperature, b fuel, a unused.
+/// r density, g heat, and in b and a the colour as Oklab's a and b, each
+/// times the density, so mixing smoke mixes its colour too.
 pub const SMOKE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The pressure solve's scratch.
 pub const SCALAR: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
@@ -94,6 +107,8 @@ pub struct Fields {
     pub divergence: Pair,
     /// The smoke after the plain advection, before its correction.
     pub advected: Volume,
+    /// The particles, [`PARTICLES`] of [`PARTICLE_BYTES`] each.
+    pub particles: wgpu::Buffer,
 }
 
 impl Fields {
@@ -104,6 +119,12 @@ impl Fields {
             pressure: Pair::new(gpu, "pressure", SCALAR),
             divergence: Pair::new(gpu, "divergence", SCALAR),
             advected: Volume::new(gpu, "advected", SMOKE),
+            particles: gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("particles"),
+                size: u64::from(PARTICLES) * PARTICLE_BYTES,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            }),
         }
     }
 }

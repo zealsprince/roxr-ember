@@ -6,13 +6,13 @@
 
 use std::path::{Path, PathBuf};
 
-use ember::camera::Camera;
-use ember::drive::Drive;
-use ember::fields::Fields;
-use ember::gpu::Gpu;
-use ember::readback::padded_row;
-use ember::render::Render;
-use ember::sim::Sim;
+use roxr_ember::camera::Camera;
+use roxr_ember::drive::Drive;
+use roxr_ember::fields::Fields;
+use roxr_ember::gpu::Gpu;
+use roxr_ember::readback::padded_row;
+use roxr_ember::render::Render;
+use roxr_ember::sim::Sim;
 
 const DT: f32 = 1.0 / 60.0;
 
@@ -57,12 +57,7 @@ fn main() {
 
         camera.update(&drive, DT);
         sim.step(&mut fields, &drive, DT);
-        let emitters: Vec<_> = sim
-            .emitters()
-            .iter()
-            .map(|e| (e.direction, e.heat))
-            .collect();
-        render.set_emitters(&emitters);
+        render.set_emitters(sim.emitters());
         let buffer = render.draw(&fields, &drive, &camera);
 
         let pixels = read(&gpu, buffer, width, height);

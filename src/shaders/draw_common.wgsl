@@ -1,114 +1,102 @@
 // Shared by every draw pass and prepended to each one's source, so it is not
 // a pass of its own. Holds the uniform all the passes bind, the smoke lookup,
-// the fire ramp, the emitter lobes, hashing and value noise.
+// the colour ramp, the vents, hashing and value noise.
 
 struct Params {
     inverse_view_projection: mat4x4<f32>,
+    view_projection: mat4x4<f32>,
     // xyz the eye, w the draw's own clock in seconds.
     eye: vec4<f32>,
     size: vec2<u32>,
     frame: u32,
     emitter_count: u32,
+    // The sphere's radius in sides, 0 for a mode without one.
     radius: f32,
-    // The sphere's light, in units of its idle power.
-    lamp: f32,
     // A pulse's flash, 1 the frame it fires, decaying over a few frames.
     flash: f32,
     // How far the sphere has turned, in radians.
     spin: f32,
-    // rgb multiplies the fire ramp, w the high band.
-    fire_tint: vec4<f32>,
-    // rgb the lamp's colour, w the strength of the faint light from above.
-    lamp_colour: vec4<f32>,
-    // x glow of the sphere's threads, y its rim, z the threads' width in noise,
-    // w the march's step length.
+    // The level, eased.
+    level: f32,
+    // x glow of the sphere's threads, y its rim, z the threads' width in
+    // noise, w the march's step length.
     sphere: vec4<f32>,
-    // x extinction per unit of density, y emission per unit of heat, z the
-    // extinction the light volume uses, w the smoke's albedo.
+    // x extinction per unit of density, y emission per unit of heat, z how
+    // brightly the vents light the smoke near them, w the smoke's albedo.
     shape: vec4<f32>,
-    // x how steeply flame brightness follows heat, y heat to a place on the
-    // fire ramp, z the fire's light on nearby smoke, w the share of the
-    // sphere's light the smoke scatters.
+    // x how steeply brightness follows heat, y heat to a place on the ramp,
+    // z the glowing gas's light on smoke near it, w the vents' brightness on
+    // the sphere.
     flame: vec4<f32>,
     // x threshold, y knee, z strength, w the largest value bloom takes.
     bloom: vec4<f32>,
     // x exposure, y grain, z vignette, w the upsample's tent radius in texels.
     post: vec4<f32>,
-    // xyz a unit direction from the centre, w its heat 0..1.
-    emitters: array<vec4<f32>, 8>,
-    // The look, from the cover and the theme. rgb of each: the fire ramp's
-    // stops after black, coolest first, and the sphere's own.
-    fire_stops: array<vec4<f32>, 5>,
-    glow_stops: array<vec4<f32>, 5>,
-    // rgb the light from above, which tints smoke away from the fire.
-    sky: vec4<f32>,
+    // x a particle's brightness, y its streak's length in seconds, z the
+    // shortest streak in sides, w heat to a place on the ramp for particles.
+    particle: vec4<f32>,
+    // xyz where a jet leaves from, in sides, w its energy, a flare over 1.
+    emitters: array<vec4<f32>, 12>,
+    // rgb each jet's colour, linear.
+    colours: array<vec4<f32>, 12>,
     // rgb the background at the top of the image, then at the bottom.
     back: array<vec4<f32>, 2>,
 }
 
-// The smoke at p in the cube around the origin: r density, g temperature,
-// b fuel, never negative. Density goes through a gentle curve, so the
-// fluid's thin threads (about 0.15) still read while its thick plumes
-// (about 0.65) don't go solid.
+// The smoke at p in the cube around the origin: x density, y heat, and in
+// zw its colour as Oklab's a and b. Density goes through a gentle curve, so
+// thin threads still read while thick plumes don't go solid.
 //
 // The grid's sphere is built of whole cells with zeros inside, and sampling
-// across them prints the cells' stairs on the hot skin as thin bright lines.
+// across them prints the cells' stairs on the skin as thin bright lines.
 // So nothing is read closer to the centre than a cell's reach outside the
 // sphere, where no sample touches a solid cell.
 //
-// Everything fades out well inside the cube's faces, in a cylinder round
-// the axis and widest at the top, so neither a face nor smoke pooled under
-// one ever shows as an edge.
-fn smoke_at(smoke: texture_3d<f32>, filtered: sampler, p: vec3<f32>) -> vec3<f32> {
+// Everything fades out on a sphere well inside the cube's faces, so no face
+// ever shows as an edge.
+fn smoke_at(smoke: texture_3d<f32>, filtered: sampler, p: vec3<f32>) -> vec4<f32> {
     let r = length(p);
     let reach = params.radius + 0.9 * CELL;
-    let q = select(p, p * (reach / max(r, 1e-5)), r < reach);
+    let q = select(p, p * (reach / max(r, 1e-5)), params.radius > 0.0 && r < reach);
 
-    // Round across, so the swirl's smoke fades in a cylinder and no face of
-    // the box ever shows as a straight edge.
-    let side = length(p.xz);
-    let fade = (1.0 - smoothstep(0.28, 0.48, side))
-        * (1.0 - smoothstep(0.3, 0.5, p.y))
-        * (1.0 - smoothstep(0.36, 0.5, -p.y));
-    let s = max(textureSampleLevel(smoke, filtered, q + 0.5, 0.0).rgb, vec3<f32>(0.0));
-    return vec3<f32>(pow(s.r, 0.7), s.g, s.b) * fade;
+    let fade = 1.0 - smoothstep(0.37, 0.485, r);
+    let s = textureSampleLevel(smoke, filtered, q + 0.5, 0.0);
+    let density = max(s.r, 0.0);
+    let colour = s.ba / max(density, 1e-3);
+    return vec4<f32>(pow(density, 0.7) * fade, max(s.g, 0.0) * fade, colour);
 }
 
-// Heat to colour, blackbody-like: black, a deep shade, the saturated
-// colour, then lighter, reaching near-white only past 1.1 so just the
-// hottest base of a burst gets there. Built in, that's deep red, orange,
-// yellow. Intensity is the caller's.
-fn fire(t: f32) -> vec3<f32> {
-    let x = clamp(t, 0.0, 1.5);
-    let s = params.fire_stops;
-    var c = mix(vec3<f32>(0.0), s[0].rgb, smoothstep(0.0, 0.18, x));
-    c = mix(c, s[1].rgb, smoothstep(0.15, 0.42, x));
-    c = mix(c, s[2].rgb, smoothstep(0.38, 0.68, x));
-    c = mix(c, s[3].rgb, smoothstep(0.62, 0.95, x));
-    c = mix(c, s[4].rgb, smoothstep(1.1, 1.5, x));
-    return c * params.fire_tint.rgb;
+// Oklab to linear sRGB, unclamped.
+fn oklab_rgb(lab: vec3<f32>) -> vec3<f32> {
+    let l = lab.x + 0.3963378 * lab.y + 0.2158038 * lab.z;
+    let m = lab.x - 0.1055613 * lab.y - 0.0638542 * lab.z;
+    let s = lab.x - 0.0894842 * lab.y - 1.2914855 * lab.z;
+    let c = vec3<f32>(l * l * l, m * m * m, s * s * s);
+    return vec3<f32>(
+        4.0767417 * c.x - 3.3077116 * c.y + 0.2309700 * c.z,
+        -1.2684380 * c.x + 2.6097574 * c.y - 0.3413194 * c.z,
+        -0.0041961 * c.x - 0.7034186 * c.y + 1.7076147 * c.z,
+    );
 }
 
-// The sphere's own colour for its threads and rim, lighter than the flames'
-// ramp, so the sphere reads as gold beside orange fire.
-fn glow(t: f32) -> vec3<f32> {
+// Heat to colour for gas of colour `ab` (Oklab's a and b): a deep shade of
+// its hue, then the hue at full, then towards white only past 1, so just
+// the hottest root of a jet gets there. Intensity is the caller's.
+fn ramp(t: f32, ab: vec2<f32>) -> vec3<f32> {
     let x = clamp(t, 0.0, 1.6);
-    let s = params.glow_stops;
-    var c = mix(vec3<f32>(0.0), s[0].rgb, smoothstep(0.0, 0.25, x));
-    c = mix(c, s[1].rgb, smoothstep(0.2, 0.5, x));
-    c = mix(c, s[2].rgb, smoothstep(0.45, 0.78, x));
-    c = mix(c, s[3].rgb, smoothstep(0.72, 1.05, x));
-    c = mix(c, s[4].rgb, smoothstep(1.0, 1.6, x));
-    return c * params.fire_tint.rgb;
+    let lightness = 0.22 + 0.75 * smoothstep(0.0, 1.4, x);
+    let chroma = (0.55 + 0.6 * smoothstep(0.0, 0.5, x)) * (1.0 - 0.85 * smoothstep(0.95, 1.6, x));
+    return max(oklab_rgb(vec3<f32>(lightness, ab * chroma)), vec3<f32>(0.0));
 }
 
-// How much the emitters face direction n: each a lobe around its direction,
-// weighted by its heat.
-fn emitter_lobes(n: vec3<f32>, sharpness: f32) -> f32 {
-    var sum = 0.0;
+// The colour the vents give direction n on the sphere, weighted by how
+// squarely each faces it, and their summed weight in w.
+fn vents(n: vec3<f32>, sharpness: f32) -> vec4<f32> {
+    var sum = vec4<f32>(0.0);
     for (var i = 0u; i < params.emitter_count; i++) {
         let e = params.emitters[i];
-        sum += e.w * pow(max(dot(n, e.xyz), 0.0), sharpness);
+        let facing = pow(max(dot(n, normalize(e.xyz)), 0.0), sharpness) * e.w;
+        sum += vec4<f32>(params.colours[i].rgb, 1.0) * facing;
     }
     return sum;
 }

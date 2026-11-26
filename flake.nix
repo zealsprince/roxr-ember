@@ -37,13 +37,13 @@
       # so the binary's own runpath is searched. macOS goes through Metal.
       runtimeLibs = pkgs: lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.vulkan-loader ];
 
-      # The package is the folder rox installs: share/ember holds plugin.json
+      # The package is the folder rox installs: share/roxr-ember holds plugin.json
       # and the binary it names, the same layout scripts/package.sh makes in
-      # dist/ember. Copying that folder into rox's plugins folder installs it.
+      # dist/roxr-ember. Copying that folder into rox's plugins folder installs it.
       mkEmber =
         pkgs:
         pkgs.rustPlatform.buildRustPackage {
-          pname = "ember";
+          pname = "roxr-ember";
           version = (lib.importTOML ./Cargo.toml).package.version;
           src = lib.fileset.toSource {
             root = ./.;
@@ -61,7 +61,7 @@
           # The renderer only. The preview feature and the examples stay out.
           cargoBuildFlags = [
             "--bin"
-            "ember"
+            "roxr-ember"
           ];
 
           # The tests draw on a GPU, which the build sandbox doesn't have.
@@ -70,21 +70,21 @@
           nativeBuildInputs = lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.patchelf ];
 
           postInstall = ''
-            mkdir -p $out/share/ember
-            mv $out/bin/ember $out/share/ember/ember
-            install -Dm644 plugin.json $out/share/ember/plugin.json
-            ln -s ../share/ember/ember $out/bin/ember
+            mkdir -p $out/share/roxr-ember
+            mv $out/bin/roxr-ember $out/share/roxr-ember/roxr-ember
+            install -Dm644 plugin.json $out/share/roxr-ember/plugin.json
+            ln -s ../share/roxr-ember/roxr-ember $out/bin/roxr-ember
           '';
 
           # The loader is unused at link time, so the fixup phase's rpath shrink
           # would strip it. Append it after that runs, as rox's package does.
           postFixup = lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-            patchelf --add-rpath ${lib.makeLibraryPath (runtimeLibs pkgs)} $out/share/ember/ember
+            patchelf --add-rpath ${lib.makeLibraryPath (runtimeLibs pkgs)} $out/share/roxr-ember/roxr-ember
           '';
 
           meta = {
             description = "A GPU smoke and flame renderer for rox's render targets";
-            mainProgram = "ember";
+            mainProgram = "roxr-ember";
             platforms = systems;
           };
         };
@@ -97,14 +97,14 @@
         in
         {
           default = ember;
-          inherit ember;
+          roxr-ember = ember;
         }
       );
 
       apps = forEachSystem (pkgs: {
         default = {
           type = "app";
-          program = "${mkEmber pkgs}/share/ember/ember";
+          program = "${mkEmber pkgs}/share/roxr-ember/roxr-ember";
           meta.description = "Ember, which runs under rox and exits without it";
         };
       });

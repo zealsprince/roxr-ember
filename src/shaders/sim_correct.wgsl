@@ -64,6 +64,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let outside = any(corrected < low) || any(corrected > high);
     corrected = select(corrected, plain, outside);
 
-    let limit = max(params.max_density, params.max_temperature);
-    textureStore(smoke_out, id, tame(vec4<f32>(corrected.xyz, 0.0), 2.0 * limit));
+    let limit = max(params.max_density, params.max_heat);
+    textureStore(smoke_out, id, tame(corrected, 2.0 * limit));
 }
