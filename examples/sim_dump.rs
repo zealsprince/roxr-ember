@@ -495,7 +495,8 @@ fn random_drive(i: u32, r: &mut dyn FnMut() -> f32) -> Drive {
 /// ten simulated seconds. A flare every other step holds the expansion,
 /// the swirl's kick and the stirring at their most. Every mode runs, and a
 /// last run switches between them every five seconds, as a mode changed
-/// while Ember runs would.
+/// while Ember runs would. The runs named with the pointer click, stir, turn
+/// and zoom at random through the camera and the hand as rox's lines would.
 fn stress(gpu: &Gpu, seconds: f32) {
     let full = Drive {
         low: 1.0,
@@ -637,6 +638,19 @@ fn stress(gpu: &Gpu, seconds: f32) {
             Mode::Rings,
             Box::new(random_drive),
         ),
+        (
+            "every mode in turn, features on, pointer clicking and stirring, switched every 5 s, random",
+            Mode::Jets,
+            Box::new(random_drive),
+        ),
+        (
+            "row, features on, pointer held stirring and clicking, full, pulse 1 every other step",
+            Mode::Row,
+            Box::new(move |i, _| Drive {
+                pulse: if i.is_multiple_of(2) { 1.0 } else { 0.0 },
+                ..full
+            }),
+        ),
     ];
 
     // The rings handed to and from every other mode: rings, jets, rings,
@@ -658,6 +672,12 @@ fn stress(gpu: &Gpu, seconds: f32) {
             sim.set_sparks(2.0);
             sim.set_persistence(4.0);
         }
+        // The pointer, for the runs that have it: a camera to see through
+        // and the hand it drives.
+        let pointer = name.contains("pointer");
+        let mut camera = roxr_ember::camera::Camera::with_view(16.0 / 9.0, mode.view());
+        let mut hand = roxr_ember::hand::Hand::default();
+
         let start = Instant::now();
         let (mut clock, mut next, mut step) = (0.0f32, 10.0f32, 0u32);
         let mut worst_fill = 0.0f64;
@@ -677,7 +697,23 @@ fn stress(gpu: &Gpu, seconds: f32) {
                 }
             }
             let dt = 1.0 / 120.0 + random() * (1.0 / 30.0 - 1.0 / 120.0);
-            let drive = script(step, &mut random);
+            let mut drive = script(step, &mut random);
+            if pointer {
+                // Anywhere over the picture and a little past it, a click
+                // every fourth step, the left held most of the time and
+                // jumping across the picture, a camera drag now and then and
+                // scroll both ways.
+                let at = [1.2 * random() - 0.1, 1.2 * random() - 0.1];
+                drive.pointer = Some(at);
+                drive.poke = step.is_multiple_of(4).then_some(at);
+                drive.stir = random() < 0.8;
+                drive.orbit = random() < 0.1;
+                drive.scroll = 12.0 * random() - 6.0;
+                drive.reset = random() < 0.02;
+                camera.set_view(sim.mode().view());
+                camera.update(&drive, dt);
+                sim.touch(hand.update(&drive, &camera, dt));
+            }
             sim.step(&mut fields, &drive, dt);
             clock += dt;
             step += 1;

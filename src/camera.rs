@@ -1,13 +1,15 @@
 //! Where the scene is seen from: an orbit around the origin that moves on
 //! its own, a slow tumble over every side for a scene with no up, or a
-//! gentle sway in front for one that has. A pressed pointer drags the
-//! orbit, and once it's let go the drag eases back to the idle motion.
-//! There's no zoom, since scroll doesn't reach a renderer.
+//! gentle sway in front for one that has. A drag with the middle or right
+//! button turns the orbit, and once it's let go the drag eases back to the
+//! idle motion. Scroll moves the eye in and out, within limits each view
+//! sets, and stays where it's left until a click of the middle or right
+//! button with no drag puts it back.
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use glam::camera::rh::{proj, view};
-use glam::{Mat4, Quat, Vec2, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 
 use crate::drive::Drive;
 use crate::mode::View;
@@ -90,6 +92,13 @@ const PITCH_LIMIT: f32 = 1.25;
 /// Seconds for a released drag to fall to about a third of itself.
 const EASE: f32 = 1.1;
 
+/// How much one line of scroll moves the eye in or out, as a share of its
+/// distance, and how long the move takes to settle, to 1/e in seconds. Up
+/// on the first, a wheel's notch is a big step; up on the second, the eye
+/// glides there instead of stepping.
+const ZOOM_STEP: f32 = 0.08;
+const ZOOM_EASE: f32 = 0.12;
+
 /// The widest a tall picture's vertical field of view opens, in radians.
 /// Past this the perspective bends the scene at the top and bottom more
 /// than the extra height is worth.
@@ -124,6 +133,10 @@ pub struct Camera {
     /// Whether the idle motion runs. Off, the eye holds where the motion
     /// had it and moves only for a drag or the point it follows.
     drift: bool,
+    /// The eye's distance as a multiple of the view's own, and where scroll
+    /// has sent it.
+    zoom: f32,
+    zoom_to: f32,
 }
 
 impl Camera {
@@ -145,6 +158,8 @@ impl Camera {
             grab: None,
             follow: Vec3::ZERO,
             drift: true,
+            zoom: 1.0,
+            zoom_to: 1.0,
         };
         camera.place();
         camera
@@ -180,16 +195,28 @@ impl Camera {
         self.follow = point;
     }
 
-    /// Moves the orbit on by `dt` seconds and follows the pointer: while it
-    /// is pressed over the target the orbit turns with it, and a press that
-    /// wanders off the target holds where it got to.
+    /// Moves the orbit on by `dt` seconds and follows the pointer: while a
+    /// camera button is held over the target the orbit turns with it, and a
+    /// press that wanders off the target holds where it got to.
     pub fn update(&mut self, drive: &Drive, dt: f32) {
         if self.drift {
             self.clock += dt;
             self.turn = (self.turn + IDLE_TURN * dt) % TAU;
         }
 
-        match (drive.pressed, drive.pointer) {
+        // Scroll sends the eye in or out, a click of a camera button with no
+        // drag brings it back, and either way it glides there.
+        let (near, far) = self.view.zoom_range();
+        if drive.reset {
+            self.zoom_to = 1.0;
+        }
+        if drive.scroll.is_finite() && drive.scroll != 0.0 {
+            self.zoom_to = (self.zoom_to * (-ZOOM_STEP * drive.scroll).exp()).clamp(near, far);
+        }
+        self.zoom_to = self.zoom_to.clamp(near, far);
+        self.zoom += (self.zoom_to - self.zoom) * (1.0 - (-dt / ZOOM_EASE).exp());
+
+        match (drive.orbit, drive.pointer) {
             (true, Some([x, y])) => {
                 let pointer = Vec2::new(x, y);
                 let grab = *self.grab.get_or_insert(Grab {
@@ -259,7 +286,7 @@ impl Camera {
             View::Orbit => ORBIT_DISTANCE,
             View::Follow => FOLLOW_DISTANCE,
             View::Drift => DRIFT_DISTANCE,
-        };
+        } * self.zoom;
         let turn = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(-pitch);
         self.eye = self.target + turn * Vec3::new(0.0, 0.0, distance);
         self.up = turn * Vec3::Y;
@@ -292,6 +319,63 @@ impl Camera {
         let projection = proj::directx::perspective(self.fov(), self.aspect, 0.01, 10.0);
         projection * view
     }
+
+    /// The eye's distance as a multiple of its view's own, after scroll.
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    /// The unit direction of the ray from the eye through `point` on the
+    /// picture, 0..1 from its top-left, as rox sends the pointer: it's
+    /// mapped back through any fit and tilt, so it lands on the picture as
+    /// drawn.
+    pub fn ray(&self, point: [f32; 2]) -> Vec3 {
+        let ndc = Vec2::new(point[0] * 2.0 - 1.0, 1.0 - point[1] * 2.0);
+        let near = self.view_projection().inverse() * Vec4::new(ndc.x, ndc.y, 0.0, 1.0);
+        let forward = (self.target - self.eye).normalize_or(Vec3::NEG_Z);
+        if near.w.abs() < 1e-12 {
+            return forward;
+        }
+        (near.truncate() / near.w - self.eye).normalize_or(forward)
+    }
+
+    /// Where the ray through `point` meets the plane through what the camera
+    /// looks at, square to its line of sight, held inside the volume: the
+    /// place in the scene the pointer is over.
+    pub fn point_at(&self, point: [f32; 2]) -> Vec3 {
+        let ray = self.ray(point);
+        let forward = (self.target - self.eye).normalize_or(Vec3::NEG_Z);
+        let facing = ray.dot(forward).max(0.05);
+        let along = (self.target - self.eye).dot(forward) / facing;
+        let at = self.eye + ray * along;
+        at.clamp(Vec3::splat(-PLACE_LIMIT), Vec3::splat(PLACE_LIMIT))
+    }
+
+    /// How tall the picture is at what the camera looks at, in sides.
+    pub fn span(&self) -> f32 {
+        2.0 * (self.fov() * 0.5).tan() * (self.target - self.eye).length()
+    }
+}
+
+/// How far from the centre a place the pointer is over may be, in sides
+/// along each axis: inside the fade, where there's gas to touch.
+pub const PLACE_LIMIT: f32 = 0.42;
+
+impl View {
+    /// How near and how far scroll may take the eye, as multiples of the
+    /// view's own distance. In, the jets' hole fills a third of the frame and
+    /// the head fills its middle; out, the whole volume and a margin show.
+    /// The fitted views keep the row and the whirlpool from leaving the
+    /// frame's edges when out.
+    fn zoom_range(self) -> (f32, f32) {
+        match self {
+            View::Tumble | View::Orbit => (0.45, 1.6),
+            View::Front | View::Funnel => (0.55, 1.4),
+            View::Follow => (0.5, 1.5),
+            View::Drift => (0.5, 1.4),
+            View::Wide => (0.5, 1.6),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -304,7 +388,7 @@ mod tests {
     fn held(x: f32, y: f32) -> Drive {
         Drive {
             pointer: Some([x, y]),
-            pressed: true,
+            orbit: true,
             ..Drive::default()
         }
     }
@@ -382,7 +466,7 @@ mod tests {
         // A press that leaves the target holds the drag.
         dragged.update(
             &Drive {
-                pressed: true,
+                orbit: true,
                 ..Drive::default()
             },
             DT,

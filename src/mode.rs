@@ -145,6 +145,10 @@ pub const ROW_FLOOR: f32 = -0.27;
 const ROW_ROOT: f32 = 0.02;
 pub const ROW_BAR: f32 = 0.22;
 
+/// How many lit segments a band at full climbs its bar. Up, a finer meter
+/// whose rungs blur together in the smoke; down, a few tall blocks.
+pub const ROW_SEGMENTS: f32 = 9.0;
+
 /// The rim the vortex's bands sit round, in sides from its axis, and how
 /// far above the middle. Up on the rim, the bands sit wider round the
 /// frame; the fade starts at 0.37.

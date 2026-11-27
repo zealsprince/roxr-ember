@@ -32,33 +32,87 @@ struct Particle {
 
 const PI: f32 = 3.141593;
 
-// The chords across a jet's root that its particles leave from, each the
-// edge of a sheet. More, a jet fills in towards a solid fan; fewer, a few
-// bold sheets with dark gaps between them.
+// The seed lines across a jet's root that its particles leave from, each
+// the edge of a sheet. More, a jet fills in towards a solid fan; fewer, a
+// few bold sheets with dark gaps between them.
 const SHEETS: u32 = 4u;
-// How far a chord wanders off the root's centre, as a share of the jet's
-// width. Up, the sheets cross less at the axis and the root's white core
-// thins; down, every sheet runs through the core.
-const CHORD_WANDER: f32 = 0.45;
+// How far a seed line wanders off the root's centre, as a share of the
+// jet's width, quiet and at full. Up, the sheets cross less at the axis and
+// a loud jet splits into separate sheets; down, every sheet runs through
+// the core and the jet stays one bundle.
+const CHORD_WANDER: vec2<f32> = vec2<f32>(0.3, 0.75);
 // How thick a sheet leaves, as a share of the jet's width. Down, sheets are
 // knife-thin and face-on they break into dots; up, they blur into slabs.
 const SHEET_THICKNESS: f32 = 0.04;
-// How much faster a chord's middle leaves than its ends. Up, each sheet
+// How much faster a line's middle leaves than its ends. Up, each sheet
 // bows forward into a tongue; zero, it leaves as a flat front.
 const BOW: f32 = 0.35;
 
-fn spawn(i: u32) -> Particle {
-    var q: Particle;
-    q.energy = 0.0;
-    if (params.count == 0u) {
-        return q;
+// How a seed line's length breathes, as a share of the jet's width either
+// side of the root, at its shortest and longest. Its ends are where a
+// sheet's edges start, so with a fixed length every sheet had the same two
+// edges forever. Down on the first, a line shrinks to a tuft at times.
+const LINE_REACH: vec2<f32> = vec2<f32>(0.5, 1.15);
+// How far a seed line bends, as the share of a full circle its arc takes:
+// at rest, and what a note at either end of the slice adds. A straight line
+// draws a flat sheet with straight edges; bent, the sheet leaves as a
+// curled shell, and at 1 the line closes into a ring and the jet leaves as
+// a tube. Up on the note, a melody curls its jet's sheets as it climbs.
+const BEND: f32 = 0.35;
+const BEND_NOTE: f32 = 0.4;
+// How hard a gust gathers each line into strands, 0..1, and how many. Up,
+// a hit breaks its jet's sheets into filaments with dark between; zero, a
+// sheet leaves whole whatever plays.
+const CLUMP: f32 = 0.85;
+const CLUMPS: f32 = 5.0;
+// How fast a line's points leave across the jet as well as along it, as a
+// share of the jet's speed: at rest, and what the band at full and a gust
+// add. It ripples along the line, so the sheet folds and tears into strands
+// close to the root while neighbours stay together. Up, the jets fray at
+// once; zero, the sheets leave flat and the gas alone folds them.
+const TEAR: vec3<f32> = vec3<f32>(0.03, 0.07, 0.2);
+// How many ripples run along a line.
+const TEAR_WAVES: f32 = 2.5;
+// How far the root itself wanders off its place, as a share of the jet's
+// width at full. Up, a loud jet's root slews about and the jet whips; zero,
+// it leaves from one point.
+const WOBBLE: f32 = 0.45;
+// How unevenly a line's ends stop, as a share of its length, one particle
+// to the next. Up, a sheet's edges fray into a fringe; zero, an edge is the
+// path of one point and runs as one smooth curve.
+const FRAY: f32 = 0.15;
+
+// How much of a bar's jet leaves from the bar's lit body rather than its
+// top: the rest leaves from the top as any jet does. Up, the bars are
+// columns of rising light and the smoke off their tops thins; down, the
+// bars go dim and the jets leave from their tops alone.
+const BAR_SHARE: f32 = 0.55;
+// How fast the gas leaves a bar's floor and its top, as shares of the jet's
+// speed. The bar's own push carries it on.
+const BAR_RISE: vec2<f32> = vec2<f32>(0.1, 0.7);
+// How bright a gap between a bar's segments seeds against a lit segment:
+// the forces' own gap, so the rising light keeps the meter's rungs.
+const BAR_GAP: f32 = 0.35;
+
+// A point on a seed line bent into an arc that takes `bend` of a full
+// circle, at `s` from -1 to 1 along it, with `reach` either side: x along
+// the line, y off it. The arc's length stays the same however far it bends,
+// and its middle sits on the root.
+fn arc(s: f32, reach: f32, bend: f32) -> vec2<f32> {
+    let half = PI * bend;
+    if (abs(half) < 1e-3) {
+        return vec2<f32>(s * reach, 0.0);
     }
 
-    let n = f32(params.n);
+    let radius = reach / half;
+    let angle = half * s;
+    let middle = radius * (1.0 - sin(half) / half);
+    return vec2<f32>(radius * sin(angle), radius * (1.0 - cos(angle)) - middle);
+}
 
-    // Where this particle stands in its frame's slice: the slice is laid
-    // in order over the jets by their shares, and within a jet over its
-    // chords, so neighbouring indices land next to each other.
+// Where along the frame's slice a particle is, how its jet is picked, and
+// where within the jet's share it falls, 0..1.
+fn pick(i: u32) -> vec2<f32> {
     let slice = (params.particles + params.lifetime - 1u) / params.lifetime;
     let u = (f32(i / params.lifetime) + 0.5) / f32(slice);
     var e = params.count - 1u;
@@ -72,43 +126,117 @@ fn spawn(i: u32) -> Particle {
         start += share;
     }
     let local = clamp((u - start) / max(params.colours[e].w, 1e-6), 0.0, 0.9999);
-    let chord = floor(local * f32(SHEETS));
-    let s = 2.0 * fract(local * f32(SHEETS)) - 1.0;
+    return vec2<f32>(f32(e), local);
+}
+
+fn spawn(i: u32) -> Particle {
+    var q: Particle;
+    q.energy = 0.0;
+    if (params.count == 0u) {
+        return q;
+    }
+
+    let n = f32(params.n);
+
+    // Where this particle stands in its frame's slice: the slice is laid
+    // in order over the jets by their shares, and within a jet over its
+    // lines, so neighbouring indices land next to each other.
+    let picked = pick(i);
+    let e = u32(picked.x);
+    var local = picked.y;
 
     let dir = params.directions[e].xyz;
     let side = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(dir.y) > 0.9);
     let t1 = normalize(cross(dir, side));
     let t2 = cross(dir, t1);
 
-    // Each chord turns slowly and drifts off the centre on its own clock,
-    // so the sheets it draws twist as they're carried out.
+    let energy = params.origins[e].w;
+    let band = min(energy, 1.0);
+    let flare = params.colours[e].z;
+    let shape = params.shapes[e];
+    let gust = clamp(max(shape.y, flare), 0.0, 1.0);
+    let clock = shape.z;
     let fe = f32(e);
-    let angle = params.time * (0.35 + 0.07 * fe) + fe * 1.7 + chord * PI / f32(SHEETS)
-        + 0.6 * sin(params.time * 0.5 + chord * 2.3 + fe);
-    let along_chord = t1 * cos(angle) + t2 * sin(angle);
-    let off_chord = t2 * cos(angle) - t1 * sin(angle);
-    let wander = CHORD_WANDER * sin(params.time * 0.8 + chord * 1.9 + fe * 0.7);
 
     // The only randomness: where in the frame's slice of motion it starts,
-    // so one frame's line joins the next instead of leaving rungs, and a
-    // hair of thickness.
+    // so one frame's line joins the next instead of leaving rungs, a hair
+    // of thickness, and how far short of the line's end it stops.
     let generation = params.frame / params.lifetime;
     let r = random3(vec3<u32>(i, generation, 0x9e37u));
     let width = params.jet_width / n;
-    let speed = params.directions[e].w / n * (1.0 - BOW * s * s);
-    let across = along_chord * s * width + off_chord * (wander + SHEET_THICKNESS * (r.y - 0.5)) * width;
+    let speed_full = params.directions[e].w / n;
+
+    // A bar emits from its whole lit body: vertical lines up through it,
+    // from the floor to the jet's root at its top, rising slowly and
+    // brighter in its segments than in the gaps between them.
+    if (params.seed.x > 0.5) {
+        if (local < BAR_SHARE) {
+            let at = local / BAR_SHARE;
+            let line = floor(at * f32(SHEETS));
+            let h = fract(at * f32(SHEETS));
+            let top = params.origins[e].xyz / n;
+            let floor_y = params.seed.y / n;
+            let height = h * max(top.y - floor_y, 0.0);
+
+            // Each line wanders across the bar's face on its own clock.
+            let sway = 0.8 * sin(clock * 0.7 + line * 2.1 + fe) + 0.25 * sin(h * 9.0 + clock * 1.3 + line);
+            let depth = 0.6 * sin(clock * 0.5 + line * 1.4 + fe * 0.3);
+            let across = vec3<f32>(sway * width, 0.0, (depth + SHEET_THICKNESS * (r.y - 0.5)) * width * 0.6);
+            let rise = speed_full * mix(BAR_RISE.x, BAR_RISE.y, h);
+            let position = vec3<f32>(top.x, floor_y + height, top.z) + across + vec3<f32>(0.0, rise * params.dt * r.x, 0.0);
+
+            let cell = fract(height / max(params.seed.z / n, 1e-4));
+            let lit = BAR_GAP + (1.0 - BAR_GAP) * smoothstep(0.1, 0.35, cell) * (1.0 - smoothstep(0.65, 0.9, cell));
+            q.position = position;
+            q.velocity = vec3<f32>(0.0, rise, 0.0);
+            q.energy = energy * lit * (0.5 + 0.5 * h);
+            q.colour = pack2x16float(params.colours[e].xy);
+            return q;
+        }
+        local = (local - BAR_SHARE) / (1.0 - BAR_SHARE);
+    }
+
+    // On a hit each line gathers into strands: its points bunch up along
+    // it in a few knots, with gaps between, and they spread out again as
+    // the gust dies.
+    let chord = floor(local * f32(SHEETS));
+    let even = 2.0 * fract(local * f32(SHEETS)) - 1.0;
+    let gather = CLUMP * gust;
+    let s = even - gather * sin(PI * CLUMPS * even) / (PI * CLUMPS);
+
+    // Each line keeps turning, wandering off the centre, breathing and
+    // bending on the jet's own clock, which runs faster the louder the jet,
+    // so no two moments seed the same shape.
+    let k = clock + chord * 1.618 + fe * 0.37;
+    let angle = clock * 0.5 + fe * 1.7 + chord * PI / f32(SHEETS) + 0.6 * sin(clock * 0.5 + chord * 2.3 + fe);
+    let along_chord = t1 * cos(angle) + t2 * sin(angle);
+    let off_chord = t2 * cos(angle) - t1 * sin(angle);
+    let wander = mix(CHORD_WANDER.x, CHORD_WANDER.y, band) * sin(clock * 0.8 + chord * 1.9 + fe * 0.7);
+    let reach = mix(LINE_REACH.x, LINE_REACH.y, 0.5 + 0.5 * sin(k * 1.3 + 0.7 * sin(k * 0.45)));
+    let lean = select(-1.0, 1.0, (u32(chord) & 1u) == 0u);
+    let bend = clamp(BEND * sin(k * 0.7 + chord * 2.1) + BEND_NOTE * shape.x * lean, -1.0, 1.0);
+
+    // A fringe at the ends, and the root's own wander.
+    let end = 1.0 - FRAY * r.z;
+    let point = arc(s * end, reach * width, bend);
+    let wobble = (t1 * sin(clock * 1.1 + fe) + t2 * cos(clock * 0.83 + 2.0 * fe)) * WOBBLE * band * width;
+    let across = along_chord * point.x + off_chord * (point.y + (wander + SHEET_THICKNESS * (r.y - 0.5)) * width) + wobble;
+
+    let speed = speed_full * (1.0 - BOW * s * s);
     var position = params.origins[e].xyz / n + across + dir * (speed * params.dt * r.x);
     let radius = params.radius / n;
     if (radius > 0.0) {
         position = normalize(position) * max(length(position), radius * 1.01);
     }
 
-    // Straight out along the axis: the gas alone bends and opens the jet.
-    // The chord's ends are dimmer, so a sheet's edge fades instead of
-    // stopping.
+    // Out along the axis, rippling across it along the line, so the sheet
+    // folds as it leaves. The line's ends are dimmer, so a sheet's edge fades
+    // instead of stopping.
+    let ripple = sin(PI * TEAR_WAVES * s + k * 2.0 + chord * 1.3);
+    let tear = (TEAR.x + TEAR.y * band + TEAR.z * gust) * speed_full;
     q.position = position;
-    q.velocity = dir * speed;
-    q.energy = params.origins[e].w * (1.0 - 0.6 * s * s);
+    q.velocity = dir * speed + (off_chord * ripple + along_chord * 0.5 * cos(PI * TEAR_WAVES * s - k)) * tear;
+    q.energy = energy * (1.0 - 0.6 * s * s) * (1.0 - smoothstep(0.7, 1.0, abs(s * end)) * 0.5);
     q.colour = pack2x16float(params.colours[e].xy);
     return q;
 }

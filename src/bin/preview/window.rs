@@ -1,12 +1,12 @@
 //! The windowed preview: Ember at the window's size, stepped at 60 Hz on
-//! the audio clock and shown through a surface. The pointer drags the
-//! camera as it does over a render target in rox.
+//! the audio clock and shown through a surface. The pointer plays with the
+//! gas and turns the camera as it does over a render target in rox.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
@@ -14,7 +14,7 @@ use winit::window::{Window, WindowId};
 use roxr_ember::gpu::Gpu;
 
 use crate::audio::{Clock, Track};
-use crate::scene::{DT, Scene, Setup};
+use crate::scene::{DT, Pointer, Scene, Setup};
 
 /// The most steps one redraw catches up on.
 const MAX_STEPS: u32 = 3;
@@ -52,8 +52,9 @@ struct State {
     gpu: Gpu,
     scene: Scene,
     present: Present,
-    pointer: Option<[f32; 2]>,
-    pressed: bool,
+    pointer: Pointer,
+    /// Where a camera button went down, to tell a click from a drag.
+    orbit_from: Option<[f32; 2]>,
     due: Instant,
     report: Instant,
     frames: u32,
@@ -112,22 +113,50 @@ impl ApplicationHandler for App {
 
             WindowEvent::CursorMoved { position, .. } => {
                 let size = state.window.inner_size();
-                state.pointer = Some([
+                state.pointer.at = Some([
                     position.x as f32 / size.width.max(1) as f32,
                     position.y as f32 / size.height.max(1) as f32,
                 ]);
             }
 
             WindowEvent::CursorLeft { .. } => {
-                state.pointer = None;
-                state.pressed = false;
+                state.pointer = Pointer::default();
+                state.orbit_from = None;
             }
 
+            // The left button plays with the gas, the middle and the right
+            // turn the camera, as under rox.
             WindowEvent::MouseInput {
                 state: pressed,
-                button: MouseButton::Left,
+                button,
                 ..
-            } => state.pressed = pressed == ElementState::Pressed,
+            } => {
+                let down = pressed == ElementState::Pressed;
+                match button {
+                    MouseButton::Left => {
+                        state.pointer.stir = down;
+                        state.pointer.poke |= down;
+                    }
+                    MouseButton::Middle | MouseButton::Right => {
+                        state.pointer.orbit = down;
+                        if down {
+                            state.orbit_from = state.pointer.at;
+                        } else if let (Some(from), Some(to)) =
+                            (state.orbit_from.take(), state.pointer.at)
+                        {
+                            state.pointer.reset |= (to[0] - from[0]).hypot(to[1] - from[1]) < 0.01;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            WindowEvent::MouseWheel { delta, .. } => {
+                state.pointer.scroll += match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / 20.0,
+                };
+            }
 
             WindowEvent::RedrawRequested => {
                 if let Err(why) = state.frame(&self.track, &self.clock) {
@@ -220,8 +249,8 @@ impl State {
             gpu,
             scene,
             present,
-            pointer: None,
-            pressed: false,
+            pointer: Pointer::default(),
+            orbit_from: None,
             due: Instant::now(),
             report: Instant::now(),
             frames: 0,
@@ -264,7 +293,11 @@ impl State {
         let mut drive = Default::default();
         for i in (0..steps).rev() {
             let at = at.map(|at| at - f64::from(i) * f64::from(DT));
-            drive = self.scene.step(track, at, self.pointer, self.pressed);
+            drive = self.scene.step(track, at, &self.pointer);
+            // A click, a scroll and a reset are the step's that saw them.
+            self.pointer.poke = false;
+            self.pointer.scroll = 0.0;
+            self.pointer.reset = false;
         }
         self.due = (self.due + step * steps).max(now - step);
 

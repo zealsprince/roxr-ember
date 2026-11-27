@@ -31,6 +31,7 @@ use roxr_ember::drive::Drive;
 use roxr_ember::fields::Fields;
 use roxr_ember::frames::{Layout, Writer};
 use roxr_ember::gpu::Gpu;
+use roxr_ember::hand::Hand;
 use roxr_ember::mode::MAX_JETS;
 use roxr_ember::mode::Mode;
 use roxr_ember::readback::Cost;
@@ -155,6 +156,8 @@ struct Ember {
     sim: Sim,
     render: Render,
     camera: Camera,
+    /// The pointer's hand in the gas, while rox sends the pointer.
+    hand: Hand,
 
     /// The settings rox sent and the environment's overrides, and what the
     /// scene was last put in.
@@ -216,6 +219,7 @@ impl Ember {
             sim: Sim::new(gpu),
             render: Render::new(gpu, size.0, size.1),
             camera: Camera::new(size.0 as f32 / size.1 as f32),
+            hand: Hand::default(),
             chosen,
             settings,
             size,
@@ -359,6 +363,7 @@ impl Ember {
         self.render.hold(frozen);
         if !frozen {
             self.camera.update(&drive, dt);
+            self.sim.touch(self.hand.update(&drive, &self.camera, dt));
             self.sim.step(&mut self.fields, &drive, dt);
             self.render.follow(&self.sim);
             if let Some(focus) = self.sim.focus() {

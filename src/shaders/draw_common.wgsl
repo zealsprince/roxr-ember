@@ -92,8 +92,8 @@ struct Params {
     sparks: vec4<f32>,
     // The hole's lens: x how far it bends a ray grazing a point a side from
     // its centre, in radians, 0 for no lens; y the hole's radius in sides;
-    // z how bright the far side seen through it is; w how bright the photon
-    // ring round it burns.
+    // z how bright the gas spiralling down its throat glows; w how bright the
+    // photon ring round it burns.
     lens: vec4<f32>,
     // x a mote's weight, y how much the highs lift it, z its streak in
     // seconds of its motion.
@@ -102,24 +102,30 @@ struct Params {
     // in sides, y a bar's half width, z a segment's height, w how bright a
     // lit one glows, 0 for no bars.
     bars: vec4<f32>,
+    // The pointer over the picture: xy where, 0..1 from its top-left, z how
+    // far in its hover is, 0..1, w how far round it the particles light up,
+    // as a share of the picture's height.
+    hand: vec4<f32>,
 }
 
 // Where the eye sees p through the hole's lens, in xyz, and how much of it in
-// w, 0 for hidden. `image` 0 is the image seen round the hole, 1 the second
-// image on its far side. A thin lens in the plane through the hole across
-// the line of sight: a ray passing the centre at b in that plane bends
-// towards it by lens.x / b, so gas behind the hole is seen pushed out from
-// it, wrapped round the rim in a ring, and its second image lies across the
-// hole, inside the rim when it's far off to the side. Gas in front of that
-// plane is seen where it is.
-fn seen(p: vec3<f32>, image: u32) -> vec4<f32> {
+// w, 0 for hidden. A thin lens in the plane through the hole across the line
+// of sight: a ray passing the centre at b in that plane bends towards it by
+// lens.x / b, so gas behind the hole is seen pushed out from it and wrapped
+// round the rim in a ring. Gas in front of that plane is seen where it is.
+//
+// The lens's second image, the far side seen down the throat, was drawn as
+// particles too. It put every particle just behind the plane at the hole's
+// middle and stretched streaks across the rim, so close up the throat was a
+// fan of straight spokes meeting at a point. The throat is the march's now.
+fn seen(p: vec3<f32>) -> vec4<f32> {
     let e = params.eye.xyz;
     let near = length(e);
     let u = -e / near;
     let rel = p - e;
     let z = dot(rel, u);
     if (params.lens.x <= 0.0 || z <= near) {
-        return vec4<f32>(p, select(1.0, 0.0, image == 1u));
+        return vec4<f32>(p, 1.0);
     }
 
     // The ray's offset b in the lens plane, from the offset q it has to
@@ -129,18 +135,10 @@ fn seen(p: vec3<f32>, image: u32) -> vec4<f32> {
     let side = select(normalize(cross(u, vec3<f32>(0.31, 0.95, 0.1))), q / across, across > 1e-6);
     let a = z / near;
     let root = sqrt(across * across + 4.0 * a * (z - near) * params.lens.x);
-    var b = (across + root) / (2.0 * a);
-    var w = 1.0;
-    if (image == 1u) {
-        b = (across - root) / (2.0 * a);
-        w = 0.5;
-    }
+    let b = (across + root) / (2.0 * a);
 
-    // Inside the rim only the far side's image shows, faintly: the view
-    // down the throat.
-    if (abs(b) < params.lens.y) {
-        w = select(0.0, params.lens.z, image == 1u);
-    }
+    // Bent inside the rim, it has fallen in.
+    let w = select(1.0, 0.0, b < params.lens.y);
     return vec4<f32>(e + u * near + side * b, w);
 }
 

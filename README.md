@@ -54,7 +54,7 @@ Each render target has its own settings, in the canvas inspector or a Renderer p
 | Trail Length | How long the trails last, 0 to 100. At 50 they last as Ember always drew them; at 0 half as long, at 100 twice |
 | Beat Pulse | How hard the music pulses through the gas already in flight, 0 to 100. A kick sends a wave of light down every trail, from the roots to the oldest gas, shoving the gas it passes, and the whole volume churns harder in a loud phrase and goes glassy in a lull. At 0 neither |
 | Sparks | How many sparks a hit throws, 0 to 100, none at 0: short glints from the jets a kick or a hat flares, scattering out in their jet's colour, curling with the gas and burning out while they still fly |
-| Camera Drift | Whether the camera moves on its own. Off, it holds where it is and moves only when you drag it, or in Head to follow the head |
+| Camera Drift | Whether the camera moves on its own. Off, it holds where it is and moves only while you turn it, or in Head to follow the head |
 
 Ember draws at the size of its pane or item, and follows it when it's resized, without starting again. The simulation carries on through a resize.
 
@@ -90,7 +90,22 @@ rox works out signals from the audio as it plays and keeps them in a pool that e
 
 Each is offered at Response 30% and Threshold 0%. Ember sorts bands by their lower frequency into low, mid and high, whatever they're named. A Trigger or a Beat works in place of the Onset. An aggregate signal, if the pool has one, sets how fast the jets turn round the sphere. Without one they turn with the seconds of music played.
 
-Without the spectrum each band is read against its own range the same way, and Ember finds its beat in the low band, since on a loud master rox's onset rarely fires. When rox says the music has stopped, the jets breathe, slow and calm, a little brighter than in a quiet passage so the scene stays clearly lit. A rox too old to say so is taken to have stopped once its lines stop. Dragging over the target turns the camera, and it eases back to its own slow tumble when you let go.
+Without the spectrum each band is read against its own range the same way, and Ember finds its beat in the low band, since on a loud master rox's onset rarely fires. When rox says the music has stopped, the jets breathe, slow and calm, a little brighter than in a quiet passage so the scene stays clearly lit. A rox too old to say so is taken to have stopped once its lines stop.
+
+## The pointer
+
+Ember answers the pointer while it's over the picture. rox sends it only then, and never to a renderer drawing the window's backdrop, so a scene is complete without it.
+
+| Gesture | Does |
+|---|---|
+| Hover | The gas under the pointer lights up a little and turns slowly round it |
+| Left click | Bursts the gas apart where it lands, with a puff of glow and a spray of sparks in the colour of the nearest band |
+| Left drag | Pulls the gas along with the pointer |
+| Middle or right drag | Turns the camera. Let go, it eases back to its own motion |
+| Scroll | Moves the camera in and out, within limits each scene sets |
+| Middle or right click | Puts the camera back where scroll found it |
+
+On a Renderer panel the right button opens the panel's menu, so there it's the middle button that turns the camera. In Head the camera still follows the head and a drag turns it round the head. In Row and Vortex the view's fit to the pane stays, and scroll moves in and out from it. A sparks setting of 0 leaves a click's sparks out too.
 
 ## Colours
 
@@ -129,16 +144,16 @@ The Scene setting picks the scene:
 | Value | Scene |
 |---|---|
 | `jets` (the default) | Jets out of a hole in every direction, seen from a slow tumble |
-| `row` | A meter along the floor of the picture, bass on the left to highs on the right: each band's bar lit to its loudness, its gas rolling up off the top, seen from the front |
+| `row` | A meter along the floor of the picture, bass on the left to highs on the right: each band's bar lit to its loudness and giving off gas along its lit height, seen from the front |
 | `vortex` | A whirlpool: the row's bands round its rim, their gas wound in and swallowed down a funnel in the middle, seen from above at a slant |
 | `ribbons` | Six heads, a band each, drawing cords of light through still air, seen from low over the middle |
 | `rings` | A dim orb wound in rings of colour, one a band of the spectrum, seen from above its equator |
 | `head` | One bright head wandering the volume with a trail behind it, followed by the camera |
 | `ink` | Lit plumes of ink billowing and folding, on the theme's own background |
 
-In `jets` the sphere is a hole. Light passing it bends, so the gas behind it is seen pushed out round its rim and wrapped into a ring there, and a faint view of the far side shows down its throat. A photon ring circles the rim in the colours of the jets nearest it, brighter on a kick and in a loud passage. The hole draws in the gas between the jets, which spirals round it slowly and vanishes at its skin, and dust drifts in from the edges, twinkling on the highs.
+In `jets` the sphere is a hole. Light passing it bends, so the gas behind it is seen pushed out round its rim and wrapped into a ring there, and dim arms of gas spiral down its throat. A photon ring circles the rim in the colours of the jets nearest it, brighter on a kick and in a loud passage. The hole draws in the gas between the jets, which spirals round it slowly and vanishes at its skin, and dust drifts in from the edges, twinkling on the highs.
 
-In `row` each of the twelve bands stands on a bar of lit segments that climbs with it, and its gas leaves from the top of the bar, so the meter reads the spectrum at a glance and the smoke over it shows where it's been.
+In `row` each of the twelve bands is a bar of glowing segments that climbs with it, and the whole lit height of the bar gives off gas, so each bar is light and smoke rather than a block. The bars flicker with their bands, their smoke rolls up off them and fills the frame, and the height of each still reads the spectrum at a glance.
 
 In `vortex` the twelve bands sit round the rim of a whirlpool, the bass at the back left and the highs at the back right, so the spectrum reads left to right across the front as the row does. Each throws its gas round the rim and in, a loud band running further round before it winds in. The spin is fastest at the middle, where a drain swallows what reaches it down a funnel, and debris streaks in after it. A kick spins it up.
 
@@ -158,7 +173,7 @@ The preview runs Ember in a window of its own, driven by an audio file it plays 
 cargo run --release --features preview --bin roxr-ember-preview -- [FILE]
 ```
 
-It reads MP3, FLAC, WAV, Ogg Vorbis and AAC in MP4, and themes itself from the file's embedded cover. It works out the signals and the spectrum the way rox's renderer guide says rox does: the same FFT, window, bins and decibel range. Drag to turn the camera, Space pauses the audio, R resets the gas, M steps to the next mode, 1 to 7 pick one, and Escape quits. A change of mode keeps the gas, which fades out on the new mode's terms.
+It reads MP3, FLAC, WAV, Ogg Vorbis and AAC in MP4, and themes itself from the file's embedded cover. It works out the signals and the spectrum the way rox's renderer guide says rox does: the same FFT, window, bins and decibel range. The pointer does what it does under rox, Space pauses the audio, R resets the gas, M steps to the next mode, 1 to 7 pick one, and Escape quits. A change of mode keeps the gas, which fades out on the new mode's terms.
 
 | Option | Does |
 |---|---|
@@ -183,7 +198,7 @@ ffmpeg -framerate 30 -i frames/frame-%05d.ppm -c:v libx264 -pix_fmt yuv420p trac
 
 `--log-every N` sets how many frames apart its log lines come, each with every jet's energy and note. `--frames` counts 60 Hz steps from `--start` seconds, and `--every 2` keeps every second one, so this is 30 seconds of video at 30 frames a second. The images are PPM, numbered from `frame-00001.ppm`. `--size` runs from 16x16 to 3840x2160 and defaults to 1280x720. A file's render stops three seconds after the track ends.
 
-In a render, `--resize WxH@SECONDS` draws at another size from that many seconds after `--start`, as a resized pane would, and `--set KEY=VALUE@SECONDS` changes a setting then. Both repeat, and the images after a resize are the new size.
+In a render, `--pointer GESTURE` plays the pointer, timed in seconds from `--start`, and repeats: `hover@S=X,Y`, `click@S=X,Y`, `stir@S=X,Y,X2,Y2,SECONDS` and `orbit@S=X,Y,X2,Y2,SECONDS` for a drag with the left or the middle button, `scroll@S=LINES`, `reset@S` and `leave@S`, with X and Y from 0 to 1 across the picture from its top-left. `--resize WxH@SECONDS` draws at another size from that many seconds after `--start`, as a resized pane would, and `--set KEY=VALUE@SECONDS` changes a setting then. Both repeat, and the images after a resize are the new size.
 
 Given a file and `--bursts` instead, the preview draws nothing. It runs the track five ways, the three bands with rox's onset alone and with Ember's beat, and the spectrum with each jet reading its slice's mean, its peak and the mix Ember uses. For each it counts the flares and says how far every jet swings in a typical second, how often it sits pinned at the top, how many jets move in a typical second, and how alike neighbouring jets move. `--start` and `--frames` narrow it to a passage. Given `--row SECONDS`, it prints the 128 values of the spectrum's log row it works out at that point of the file, to hold against the row rox writes.
 
@@ -206,7 +221,7 @@ Every ten seconds Ember writes a line to rox's log with its frame rate, its GPU 
 
 ## How it works
 
-The gas is a fluid simulation on a 3D grid around the sphere, stepped on the GPU on Ember's own 60 Hz clock: the jets push it out, curl noise and vorticity confinement fold it, and nothing pulls it any one way. Four million particles ride the gas, each keeping the colour its jet gave it as it left, which with Trail Colour by note is the note of that moment, laid in order along a few lines across each jet's root, so the flow draws them out into thin sheets that fold and roll. Each frame adds up how densely they lie on every pixel, and that density is what glows: bright where a sheet folds or is seen edge on, faint where it's seen face on. Sparks are a few hundred more a hit in a buffer of their own, thrown along their jets and curling with the gas, and the scenes with a hole have motes, dust in a third buffer that drifts in and is swallowed. A drain draws the gas into the hole: the pressure solve feeds it from all round, so gas runs in from across the volume. The grid is ray-marched beneath them as a thin haze, and a blurred copy of the density fills the gaps with a soft veil. Each step reads rox's spectrum once, from a block of shared memory rox writes on its own clock, and holds the last write when rox hasn't made a new one. rox lends Ember a block of shared memory for frames and, on Linux, a GPU texture, both at the largest size the target can reach. When the texture can be used, the draw's last pass writes straight into its top-left corner at the target's size and rox shows that corner with no copy through the CPU. Otherwise Ember reads each frame back from the GPU into the shared memory, at the frame's own size. When the target is resized the draw makes its images again at the new size; the simulation's grid and particles don't depend on the size and carry on as they were. The protocol is rox's renderer guide, `docs/03-implementation/11-renderers.md` in the rox repository. Ember implements it on its own and uses none of rox's code. Its own code opens no files and no network connections.
+The gas is a fluid simulation on a 3D grid around the sphere, stepped on the GPU on Ember's own 60 Hz clock: the jets push it out, curl noise and vorticity confinement fold it, and nothing pulls it any one way. Four million particles ride the gas, each keeping the colour its jet gave it as it left, which with Trail Colour by note is the note of that moment, laid in order along a few lines across each jet's root, so the flow draws them out into thin sheets that fold and roll. The lines never hold one shape: each turns, wanders, breathes in length and bends towards a ring on a clock of its jet's own that runs faster the louder the jet, the note bends them further, and a rise or a hit gathers them into strands and throws them across the jet as well as along it. In Row they also run up through each bar's lit body. Each frame adds up how densely they lie on every pixel, and that density is what glows: bright where a sheet folds or is seen edge on, faint where it's seen face on. Sparks are a few hundred more a hit in a buffer of their own, thrown along their jets and curling with the gas, and the scenes with a hole have motes, dust in a third buffer that drifts in and is swallowed. A drain draws the gas into the hole: the pressure solve feeds it from all round, so gas runs in from across the volume. The grid is ray-marched beneath them as a thin haze, and a blurred copy of the density fills the gaps with a soft veil. Each step reads rox's spectrum once, from a block of shared memory rox writes on its own clock, and holds the last write when rox hasn't made a new one. rox lends Ember a block of shared memory for frames and, on Linux, a GPU texture, both at the largest size the target can reach. When the texture can be used, the draw's last pass writes straight into its top-left corner at the target's size and rox shows that corner with no copy through the CPU. Otherwise Ember reads each frame back from the GPU into the shared memory, at the frame's own size. When the target is resized the draw makes its images again at the new size; the simulation's grid and particles don't depend on the size and carry on as they were. The protocol is rox's renderer guide, `docs/03-implementation/11-renderers.md` in the rox repository. Ember implements it on its own and uses none of rox's code. Its own code opens no files and no network connections.
 
 ## Licence
 

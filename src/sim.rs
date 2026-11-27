@@ -21,8 +21,9 @@ use glam::{Vec2, Vec3};
 use crate::drive::Drive;
 use crate::fields::{Fields, MOTES, N, PARTICLES, SPARKS, SPHERE_RADIUS, Volume};
 use crate::gpu::Gpu;
+use crate::hand::Touch;
 use crate::head::Head;
-use crate::mode::{MAX_JETS, Mode, Moment, RIBBONS};
+use crate::mode::{MAX_JETS, Mode, Moment, RIBBONS, ROW_BAR, ROW_FLOOR, ROW_SEGMENTS};
 use crate::theme::{Look, TrailColour, oklab};
 
 /// The curl noise texture's cells a side. It tiles, so this only sets how
@@ -866,6 +867,17 @@ struct Params {
     drain: [f32; 4],
     motes: [f32; 4],
 
+    /// The pointer's hand, as the fields of the same names in
+    /// `sim_common.wgsl`, in cells and cells a second.
+    poke: [f32; 4],
+    sight: [f32; 4],
+    hand: [f32; 4],
+    stir: [f32; 4],
+    touch: [f32; 4],
+    /// How the jets seed: the meter's bars or chords, the floor and a
+    /// segment's height in cells.
+    seed: [f32; 4],
+
     /// xyz the origin in cells from the centre, w the energy.
     origins: [[f32; 4]; MAX_JETS],
     /// xyz the direction, w the speed in cells a second.
@@ -873,6 +885,8 @@ struct Params {
     /// xy the colour as Oklab's a and b, z the flare, w the jet's share of
     /// new particles.
     colours: [[f32; 4]; MAX_JETS],
+    /// Each jet's seeding: its note, its gust and its own clock.
+    shapes: [[f32; 4]; MAX_JETS],
 }
 
 /// The stages in the order a step runs them, for the timings.
@@ -977,7 +991,43 @@ pub struct Sim {
     spark_count: u32,
     /// Seconds until the last sparks thrown have surely burnt out.
     spark_life: f32,
+
+    /// Each jet's seeding as it moves: its note eased, its gust, its own
+    /// clock in radians, and its band last step, to tell a rise.
+    shapes: [Shape; MAX_JETS],
+    /// The pointer's hand this step, and how many of this step's new sparks
+    /// leave from it.
+    touch: Touch,
+    poke_sparks: u32,
 }
+
+/// How one jet's seed lines move, kept from step to step.
+#[derive(Clone, Copy, Debug, Default)]
+struct Shape {
+    note: f32,
+    gust: f32,
+    clock: f64,
+    band: f32,
+}
+
+/// How fast a jet's own clock runs, radians a second: at rest, and what its
+/// band at full and a gust add. Its seed lines turn, breathe and bend on
+/// it, so up, a loud jet's root churns through shapes; down, even a loud one
+/// holds a shape for seconds.
+const SHAPE_CLOCK: (f32, f32, f32) = (0.5, 0.8, 1.2);
+/// How hard a rise in a jet's band kicks its gust, per unit of rise a
+/// second, and how long the gust takes to die, to 1/e in seconds. A gust
+/// gathers the jet's sheets into strands and throws them across the jet as
+/// well as along it. Up on the first, any swell bursts the root into
+/// filaments; down, only a flare does.
+const GUST_RISE: f32 = 0.25;
+const GUST_TIME: f32 = 0.3;
+/// How long a jet's note takes to bend its seed lines, to 1/e in seconds.
+const SHAPE_NOTE_EASE: f32 = 0.2;
+/// How much of a jet's share of new particles a full gust adds, against
+/// its energy's. Up, a burst is a thick puff of gas; zero, a gust only
+/// reshapes the root.
+const GUST_SHARE: f32 = 0.5;
 
 impl Sim {
     pub fn new(gpu: &Gpu) -> Sim {
@@ -1094,6 +1144,9 @@ impl Sim {
             spark_start: 0,
             spark_count: 0,
             spark_life: 0.0,
+            shapes: [Shape::default(); MAX_JETS],
+            touch: Touch::default(),
+            poke_sparks: 0,
         }
     }
 
@@ -1174,6 +1227,51 @@ impl Sim {
         } else {
             0.0
         };
+    }
+
+    /// What the pointer's hand does on the next step. With no pointer it's
+    /// [`Touch::default`] and touches nothing.
+    pub fn touch(&mut self, touch: Touch) {
+        // Held to what the hand ever sends and a little over, whatever a
+        // caller passes, so no pointer can push the gas past its limits.
+        let numbers = [
+            touch.reach,
+            touch.depth,
+            touch.burst,
+            touch.puff,
+            touch.eddy,
+            touch.grip,
+            touch.sparks,
+            touch.hover,
+        ];
+        let sight = touch.sight.normalize_or_zero();
+        let finite = numbers.iter().all(|n| n.is_finite())
+            && touch.point.is_finite()
+            && touch.stir.is_finite()
+            && sight.length() > 0.5;
+        self.touch = if finite {
+            Touch {
+                point: touch.point.clamp(Vec3::splat(-0.5), Vec3::splat(0.5)),
+                sight,
+                reach: touch.reach.clamp(0.0, 0.3),
+                depth: touch.depth.clamp(0.0, 0.5),
+                burst: touch.burst.clamp(0.0, 60.0),
+                puff: touch.puff.clamp(0.0, 1.0),
+                eddy: touch.eddy.clamp(0.0, 0.2),
+                stir: touch.stir.clamp_length_max(1.5),
+                grip: touch.grip.clamp(0.0, 20.0),
+                sparks: touch.sparks.clamp(0.0, 500.0),
+                hover: touch.hover.clamp(0.0, 1.0),
+                ..touch
+            }
+        } else {
+            Touch::default()
+        };
+    }
+
+    /// The pointer's hand as the last step had it, for the draw's glow.
+    pub fn touching(&self) -> Touch {
+        self.touch
     }
 
     /// The kicks travelling down the trails as the draw lights them: two to
@@ -1558,6 +1656,16 @@ impl Sim {
             self.throw(drive.high_pulse, HIGH_WAVE);
         }
 
+        // A click throws a spray of sparks of its own, as many as Sparks
+        // says, the first of this step's run.
+        self.poke_sparks = 0;
+        if self.touch.sparks > 0.0 && self.sparks > 0.0 {
+            let spare = SPARKS - self.spark_count;
+            self.poke_sparks = ((self.touch.sparks * self.sparks) as u32).min(spare);
+            self.spark_count += self.poke_sparks;
+            self.spark_life = SPARK_LIFE;
+        }
+
         // The phrase's swell, which the stirring and the swirl breathe with.
         let toward = |from: f32, to: f32, tau: f32| from + (to - from) * (1.0 - (-dt / tau).exp());
         let rise = if drive.level > self.swell {
@@ -1646,6 +1754,20 @@ impl Sim {
             );
             let flare = (self.flare * reach).max(self.high_flare * high_reach);
             let place = self.mode.steer(place, &moment, band, flare);
+
+            // The jet's seeding moves on: a rise in its band kicks a gust,
+            // its note bends its seed lines, and its clock runs with it.
+            let shape = &mut self.shapes[i];
+            let rise = (band - shape.band).max(0.0) / dt;
+            shape.band = band;
+            shape.gust = (shape.gust * (-dt / GUST_TIME).exp()).max((rise * GUST_RISE).min(1.0));
+            shape.note +=
+                (drive.note(place.at) - shape.note) * (1.0 - (-dt / SHAPE_NOTE_EASE).exp());
+            let rate = SHAPE_CLOCK.0
+                + SHAPE_CLOCK.1 * band
+                + SHAPE_CLOCK.2 * shape.gust.max(flare.min(1.0));
+            shape.clock =
+                (shape.clock + f64::from(rate * dt)).rem_euclid(1e4 * std::f64::consts::TAU);
             let weight = band * band + 1e-4;
             placed += place.at * weight;
             weights += weight;
@@ -1730,17 +1852,47 @@ impl Sim {
         let mut origins = [[0.0; 4]; MAX_JETS];
         let mut directions = [[0.0; 4]; MAX_JETS];
         let mut colours = [[0.0; 4]; MAX_JETS];
-        let total: f32 = self.emitters.iter().map(|e| share(e.energy)).sum();
+        let mut shapes = [[0.0; 4]; MAX_JETS];
+        let shares: Vec<f32> = self
+            .emitters
+            .iter()
+            .zip(&self.shapes)
+            .map(|(e, shape)| share(e.energy) + GUST_SHARE * shape.gust * share(e.energy.min(1.0)))
+            .collect();
+        let total: f32 = shares.iter().sum();
         for (i, emitter) in self.emitters.iter().enumerate() {
             let band = emitter.energy.min(1.0);
             let flare = (emitter.energy - band).max(0.0);
             let speed = t.jet_speed + t.band_speed * band + t.flare_speed * flare;
             let lab = oklab(emitter.colour);
+            let shape = self.shapes[i];
 
             origins[i] = (emitter.origin * cells).extend(emitter.energy).to_array();
             directions[i] = emitter.direction.extend(speed * cells).to_array();
-            colours[i] = [lab.y, lab.z, flare, share(emitter.energy) / total.max(1e-6)];
+            colours[i] = [lab.y, lab.z, flare, shares[i] / total.max(1e-6)];
+            shapes[i] = [shape.note, shape.gust, shape.clock as f32, 0.0];
         }
+
+        // The hand, where the pointer is over the picture, in cells. The
+        // colour of a click's puff and sparks is the band's nearest the
+        // pointer on the screen.
+        let touch = self.touch;
+        let nearest = self
+            .emitters
+            .iter()
+            .min_by(|a, b| {
+                let off = |e: &&Emitter| {
+                    let to = e.origin - touch.point;
+                    (to - touch.sight * to.dot(touch.sight)).length()
+                };
+                off(a).total_cmp(&off(b))
+            })
+            .map_or(Vec3::ZERO, |e| oklab(e.colour));
+        let reach = if touch.reach > 0.0 {
+            touch.reach.max(1e-3) * cells
+        } else {
+            0.0
+        };
 
         // The swirl's axis, which wanders on two slow clocks.
         let axis = self.axis;
@@ -1830,9 +1982,21 @@ impl Sim {
                 if t.mote_disc { 1.0 } else { 0.0 },
             ],
 
+            poke: (touch.point * cells).extend(reach).to_array(),
+            sight: touch.sight.extend(touch.depth * cells).to_array(),
+            hand: [touch.burst, touch.eddy * cells, 0.0, 0.0],
+            stir: (touch.stir * cells).extend(touch.grip).to_array(),
+            touch: [nearest.y, nearest.z, touch.puff, self.poke_sparks as f32],
+            seed: if self.mode == Mode::Row {
+                [1.0, ROW_FLOOR * cells, ROW_BAR / ROW_SEGMENTS * cells, 0.0]
+            } else {
+                [0.0; 4]
+            },
+
             origins,
             directions,
             colours,
+            shapes,
         }
     }
 }
@@ -2530,6 +2694,63 @@ mod tests {
         // Every strand leaves from the head.
         for e in sim.emitters() {
             assert!(e.origin.distance(burning.centre) < 0.02, "{e:?}");
+        }
+    }
+
+    #[test]
+    fn no_pointer_makes_the_gas_go_wrong() {
+        // Every mode under a hand far past anything the pointer sends, with
+        // numbers that aren't numbers mixed in, stays finite and bounded.
+        let Some(gpu) = gpu() else { return };
+        let mut fields = Fields::new(&gpu);
+        let mut sim = Sim::new(&gpu);
+        sim.set_sparks(2.0);
+        let tuning = Tuning::default();
+        let wild = |i: u32| Touch {
+            point: Vec3::new(0.3 * (i as f32).sin(), 0.0, 0.2),
+            sight: Vec3::new(0.2, -0.3, -1.0),
+            reach: if i.is_multiple_of(7) { f32::NAN } else { 10.0 },
+            depth: 10.0,
+            burst: 1e6,
+            puff: 50.0,
+            eddy: 1e3,
+            stir: Vec3::new(1e5, -1e5, 3.0),
+            grip: 1e4,
+            sparks: 1e7,
+            screen: [0.5, 0.5],
+            hover: 1.0,
+        };
+
+        for mode in Mode::ALL {
+            sim.set_mode(mode);
+            for i in 0..60u32 {
+                sim.touch(wild(i));
+                sim.step(
+                    &mut fields,
+                    &Drive {
+                        pulse: 1.0,
+                        level: 1.0,
+                        ..Drive::default()
+                    },
+                    1.0 / 60.0,
+                );
+            }
+            let smoke = read_volume(&gpu, fields.smoke.read());
+            let velocity = read_volume(&gpu, fields.velocity.read());
+            for (s, v) in smoke.iter().zip(&velocity) {
+                assert!(s.iter().chain(v).all(|x| x.is_finite()), "{mode:?}");
+                assert!(
+                    Vec3::new(v[0], v[1], v[2]).length() <= tuning.max_speed * N as f32 * 1.01,
+                    "{mode:?}"
+                );
+            }
+            for p in read_particles(&gpu, &fields)
+                .iter()
+                .filter(|p| p.energy > 0.0)
+            {
+                assert!(p.position.is_finite() && p.velocity.is_finite(), "{mode:?}");
+                assert!(p.position.abs().max_element() <= 0.5, "{mode:?}");
+            }
         }
     }
 

@@ -62,9 +62,36 @@ fn flaring(u: f32) -> u32 {
     return params.count - 1u;
 }
 
-fn spawn(i: u32) -> Particle {
+// How fast a click's sparks leave the point under the pointer, sides a
+// second. Up, a click throws a starburst across the frame; down, a fizz.
+const POKE_SPEED: f32 = 0.45;
+
+// A spark a click throws: from the point under the pointer, out in every
+// direction across the line of sight, in the colour of the band nearest it.
+fn poke(i: u32) -> Particle {
+    var q: Particle;
+    let r = random3(vec3<u32>(i, params.frame, 0x6f1du));
+    let n = f32(params.n);
+    let sight = params.sight.xyz;
+    let side = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(sight.y) > 0.9);
+    let t1 = normalize(cross(sight, side));
+    let t2 = cross(sight, t1);
+
+    let angle = 6.2831853 * r.x;
+    let heading = normalize(t1 * cos(angle) + t2 * sin(angle) + sight * (r.y - 0.5));
+    q.position = params.poke.xyz / n + heading * 0.004 * r.z;
+    q.velocity = heading * POKE_SPEED * (0.4 + 0.6 * r.z);
+    q.energy = 0.6 + 0.4 * r.y;
+    q.colour = pack2x16float(params.touch.xy);
+    return q;
+}
+
+fn spawn(i: u32, run: u32) -> Particle {
     var q: Particle;
     q.energy = 0.0;
+    if (run < u32(params.touch.w)) {
+        return poke(i);
+    }
     if (params.count == 0u) {
         return q;
     }
@@ -116,8 +143,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     // This step's run starts again at the roots.
-    if ((i + total - params.spark_start) % total < params.spark_count) {
-        sparks[i] = spawn(i);
+    let run = (i + total - params.spark_start) % total;
+    if (run < params.spark_count) {
+        sparks[i] = spawn(i, run);
         return;
     }
 

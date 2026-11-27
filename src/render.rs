@@ -166,10 +166,10 @@ const WAVE_GLOW: f32 = 0.9;
 /// round its rim in a wider ring and the far side shows through it; down,
 /// the hole is a plain dark disc.
 const LENS: f32 = 0.05;
-/// How bright the far side seen through the hole is, against the gas seen
-/// round it. Up, the throat fills with a faint upside-down view of what's
-/// behind; zero, it's black.
-const THROAT: f32 = 0.04;
+/// How bright the gas spiralling down the hole's throat glows, in the colours
+/// of the jets round it. Up, the void fills with dim curling arms falling
+/// in; zero, it's black.
+const THROAT: f32 = 0.1;
 /// How bright the photon ring round the hole burns, in its jets' colours,
 /// and how much a kick and the level lift it. Up, a hard bright circle
 /// marks the rim; down, the rim is drawn by the bent gas alone.
@@ -180,12 +180,13 @@ const PHOTON_KICK: f32 = 1.5;
 /// up on the twinkle, the highs make it sparkle.
 const MOTE_WEIGHT: f32 = 0.12;
 const MOTE_TWINKLE: f32 = 2.0;
-/// A meter bar's half width, in sides, how many lit segments its band at
-/// full climbs, and how bright a lit segment glows. Up on the segments, a
-/// finer meter; up on the glow, the bars outshine the smoke off them.
+/// A meter bar's half width, in sides, and how bright a lit segment glows.
+/// Up on the glow, the bars outshine the smoke off them.
 const BAR_WIDTH: f32 = 0.016;
-const BAR_SEGMENTS: f32 = 9.0;
-const BAR_GLOW: f32 = 2.4;
+const BAR_GLOW: f32 = 1.5;
+/// How far round a hovering pointer the particles light up, as a share of
+/// the picture's height. The glow's strength is the particles' shader's.
+const HOVER_REACH: f32 = 0.07;
 /// How long a mote's streak is, in seconds of its motion. Up, the dust draws
 /// lines and round the hole they read as hair; down, specks.
 const MOTE_STREAK: f32 = 0.004;
@@ -448,6 +449,7 @@ struct Params {
     lens: [f32; 4],
     motes: [f32; 4],
     bars: [f32; 4],
+    hand: [f32; 4],
 }
 
 /// A 2D image a pass writes and later passes sample.
@@ -763,6 +765,8 @@ pub struct Render {
     sparks: bool,
     /// Whether the scene has motes to draw.
     motes: bool,
+    /// The pointer's hand, for the glow round a hovering pointer.
+    touch: crate::hand::Touch,
 }
 
 impl Render {
@@ -866,6 +870,7 @@ impl Render {
             lifetime: 1,
             sparks: false,
             motes: false,
+            touch: crate::hand::Touch::default(),
         }
     }
 
@@ -940,6 +945,7 @@ impl Render {
         self.set_waves(sim.waves(), sim.ring_step(), sim.lifetime());
         self.set_sparks(sim.sparks_flying());
         self.motes = sim.motes_fly();
+        self.touch = sim.touching();
     }
 
     /// The kicks travelling down the trails as [`crate::sim::Sim::waves`]
@@ -1236,12 +1242,9 @@ impl Render {
             timestamp_writes,
             ..Default::default()
         });
-        // Through a lens each particle draws twice: once where it's seen
-        // round the hole, once on the far side as its second image.
-        let images = if self.style.lens > 0.0 { 2 } else { 1 };
         pass.set_pipeline(&self.pipes.particles);
         pass.set_bind_group(0, group, &[]);
-        pass.draw(0..2 * PARTICLES, 0..images);
+        pass.draw(0..2 * PARTICLES, 0..1);
 
         if let Some(sparks) = sparks {
             pass.set_pipeline(&self.pipes.sparks);
@@ -1504,7 +1507,7 @@ impl Render {
                 [
                     crate::mode::ROW_FLOOR,
                     BAR_WIDTH,
-                    crate::mode::ROW_BAR / BAR_SEGMENTS,
+                    crate::mode::ROW_BAR / crate::mode::ROW_SEGMENTS,
                     BAR_GLOW * (1.0 + 0.5 * flash),
                 ]
             } else {
@@ -1515,6 +1518,12 @@ impl Render {
                 MOTE_TWINKLE * high,
                 style.motes.1,
                 0.0,
+            ],
+            hand: [
+                self.touch.screen[0],
+                self.touch.screen[1],
+                self.touch.hover,
+                HOVER_REACH,
             ],
         }
     }

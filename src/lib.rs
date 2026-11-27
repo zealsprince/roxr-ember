@@ -10,6 +10,7 @@ pub mod drive;
 pub mod fields;
 pub mod frames;
 pub mod gpu;
+pub mod hand;
 pub mod head;
 pub mod mode;
 pub mod readback;

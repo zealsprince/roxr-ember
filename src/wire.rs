@@ -190,6 +190,10 @@ struct Pointer {
     kind: String,
     x: Option<f32>,
     y: Option<f32>,
+    #[serde(default)]
+    button: Option<String>,
+    #[serde(default)]
+    dy: Option<f32>,
 }
 
 /// What `hello` said.
@@ -357,6 +361,17 @@ const NOTE_GATE: f32 = 0.35;
 /// so this is a rox that stopped writing without saying so.
 const SPECTRUM_STALE: f32 = 0.5;
 
+/// How far a camera button may move between down and up, in shares of the
+/// picture, and for how long it may be held, in seconds, and still count as
+/// a click that puts the view back. Up, a short careless drag resets too;
+/// down, only a dead still click does.
+const CLICK_SLOP: f32 = 0.01;
+const CLICK_TIME: f32 = 0.35;
+
+/// The most lines scroll counts between two steps, so a flung wheel or a
+/// trackpad's burst moves the zoom a few notches and not to its end at once.
+const SCROLL_HELD: f32 = 6.0;
+
 /// One input's recent range, the low and high it has moved between.
 #[derive(Clone, Copy, Debug, Default)]
 struct Range {
@@ -428,7 +443,16 @@ pub struct Mapper {
     values: Vec<f32>,
     time: f32,
     pointer: Option<[f32; 2]>,
-    pressed: bool,
+    /// The camera's buttons held, the left held, a left press and a camera
+    /// click since the last take, and the lines scrolled since then.
+    orbit: bool,
+    stir: bool,
+    poke: Option<[f32; 2]>,
+    reset: bool,
+    scroll: f32,
+    /// Where a camera button went down and the seconds since, to tell a
+    /// click from a drag when it comes up.
+    orbit_from: Option<([f32; 2], f32)>,
     /// The highest pulse since the last take.
     pulse: f32,
     /// Seconds of music played, for a pool with no aggregate.
@@ -488,7 +512,12 @@ impl Default for Mapper {
             values: Vec::new(),
             time: 0.0,
             pointer: None,
-            pressed: false,
+            orbit: false,
+            stir: false,
+            poke: None,
+            reset: false,
+            scroll: 0.0,
+            orbit_from: None,
             pulse: 0.0,
             played: 0.0,
             played_from: None,
@@ -651,20 +680,55 @@ impl Mapper {
         self.quiet = 0.0;
     }
 
+    /// One pointer event. The left button plays with the gas: a press bursts
+    /// it apart and a held drag stirs it. The middle and the right turn the
+    /// camera, and one clicked without a drag puts the view back. A press
+    /// rox sends with no button, which the contract doesn't, turns the camera
+    /// as every press did before the buttons were told apart. The back and
+    /// forward buttons do nothing.
     fn pointer(&mut self, pointer: Pointer) {
-        match pointer.kind.as_str() {
-            "leave" => {
-                self.pointer = None;
-                self.pressed = false;
-                return;
+        let at = match (pointer.x, pointer.y) {
+            (Some(x), Some(y)) if x.is_finite() && y.is_finite() => {
+                Some([x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)])
             }
-            "down" => self.pressed = true,
-            "up" => self.pressed = false,
-            _ => {}
+            _ => None,
+        };
+        if let Some(at) = at {
+            self.pointer = Some(at);
         }
 
-        if let (Some(x), Some(y)) = (pointer.x, pointer.y) {
-            self.pointer = Some([x, y]);
+        let button = pointer.button.as_deref().unwrap_or("middle");
+        match (pointer.kind.as_str(), button) {
+            ("leave", _) => {
+                self.pointer = None;
+                self.orbit = false;
+                self.stir = false;
+                self.orbit_from = None;
+            }
+            ("down", "left") => {
+                self.stir = true;
+                self.poke = at.or(self.pointer);
+            }
+            ("up", "left") => self.stir = false,
+            ("down", "middle" | "right") => {
+                self.orbit = true;
+                self.orbit_from = at.or(self.pointer).map(|p| (p, 0.0));
+            }
+            ("up", "middle" | "right") => {
+                self.orbit = false;
+                if let (Some((from, held)), Some(to)) =
+                    (self.orbit_from.take(), at.or(self.pointer))
+                {
+                    let moved = (to[0] - from[0]).hypot(to[1] - from[1]);
+                    self.reset |= moved < CLICK_SLOP && held < CLICK_TIME;
+                }
+            }
+            ("scroll", _) => {
+                if let Some(dy) = pointer.dy.filter(|d| d.is_finite()) {
+                    self.scroll = (self.scroll + dy).clamp(-SCROLL_HELD, SCROLL_HELD);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -689,7 +753,11 @@ impl Mapper {
             phase: if has_total { self.total } else { self.played },
             time: self.time,
             pointer: self.pointer,
-            pressed: self.pressed,
+            orbit: self.orbit,
+            stir: self.stir,
+            poke: self.poke,
+            reset: self.reset,
+            scroll: self.scroll,
             ..Drive::default()
         }
     }
@@ -776,7 +844,14 @@ impl Mapper {
             drive.high = third(2);
         }
 
+        // The pointer's one-off events are this step's alone.
         self.pulse = 0.0;
+        self.poke = None;
+        self.reset = false;
+        self.scroll = 0.0;
+        if let Some((_, held)) = &mut self.orbit_from {
+            *held += dt;
+        }
         drive
     }
 
@@ -1322,13 +1397,58 @@ mod tests {
         ]);
         let drive = inbox.mapper.take(DT);
         assert_eq!(drive.pointer, Some([0.3, 0.5]));
-        assert!(drive.pressed);
+        assert!(drive.stir && !drive.orbit);
+        assert_eq!(drive.poke, Some([0.3, 0.5]));
         assert!(inbox.paused);
+
+        // The click is the one step's; the button stays held.
+        let drive = inbox.mapper.take(DT);
+        assert!(drive.stir && drive.poke.is_none());
 
         inbox.take(br#"{"pointer":{"kind":"leave"}}"#);
         let drive = inbox.mapper.take(DT);
         assert_eq!(drive.pointer, None);
-        assert!(!drive.pressed);
+        assert!(!drive.stir && !drive.orbit);
+    }
+
+    #[test]
+    fn each_button_does_its_own_thing() {
+        let mut inbox = mapped(&[
+            r#"{"pointer":{"kind":"move","x":0.5,"y":0.5}}"#,
+            r#"{"pointer":{"kind":"down","x":0.5,"y":0.5,"button":"middle"}}"#,
+        ]);
+        let drive = inbox.mapper.take(DT);
+        assert!(drive.orbit && !drive.stir && drive.poke.is_none());
+
+        // Let go where it went down: a click, which puts the view back.
+        inbox.take(br#"{"pointer":{"kind":"up","x":0.5,"y":0.5,"button":"middle"}}"#);
+        let drive = inbox.mapper.take(DT);
+        assert!(!drive.orbit && drive.reset);
+        assert!(!inbox.mapper.take(DT).reset);
+
+        // A drag with the right isn't a click.
+        inbox.take(br#"{"pointer":{"kind":"down","x":0.2,"y":0.5,"button":"right"}}"#);
+        inbox.take(br#"{"pointer":{"kind":"move","x":0.6,"y":0.5}}"#);
+        assert!(inbox.mapper.take(DT).orbit);
+        inbox.take(br#"{"pointer":{"kind":"up","x":0.6,"y":0.5,"button":"right"}}"#);
+        assert!(!inbox.mapper.take(DT).reset);
+
+        // A press and release between two steps still clicks; back and
+        // forward do nothing; scroll adds up, held to a few notches.
+        inbox.take(br#"{"pointer":{"kind":"down","x":0.7,"y":0.3,"button":"left"}}"#);
+        inbox.take(br#"{"pointer":{"kind":"up","x":0.7,"y":0.3,"button":"left"}}"#);
+        inbox.take(br#"{"pointer":{"kind":"down","x":0.7,"y":0.3,"button":"back"}}"#);
+        for _ in 0..40 {
+            inbox.take(br#"{"pointer":{"kind":"scroll","x":0.7,"y":0.3,"dx":0.0,"dy":1.0}}"#);
+        }
+        let drive = inbox.mapper.take(DT);
+        assert_eq!(drive.poke, Some([0.7, 0.3]));
+        assert!(!drive.stir && !drive.orbit);
+        assert_eq!(drive.scroll, SCROLL_HELD);
+
+        // Nothing past the picture or not a number gets through.
+        inbox.take(br#"{"pointer":{"kind":"move","x":7.0,"y":-3.0}}"#);
+        assert_eq!(inbox.mapper.take(DT).pointer, Some([1.0, 0.0]));
     }
 
     #[test]

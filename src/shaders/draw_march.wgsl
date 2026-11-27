@@ -168,6 +168,38 @@ fn glow_march(origin: vec3<f32>, dir: vec3<f32>, span: vec2<f32>, jitter: f32, l
     }
 }
 
+// The hole's throat along a ray that falls into it: dim arms of gas winding
+// in towards the middle and going dark there, in the colours of the jets
+// round that side, turning slowly. Soft and curved all over, so close up
+// it's gas falling in and not a picture with edges.
+fn throat(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
+    let m = origin + dir * max(-dot(origin, dir), 0.0);
+    let b = length(m);
+    let x = clamp(b / params.radius, 0.0, 1.0);
+
+    // Round the line of sight: an angle, and arms that wind tighter towards
+    // the middle and turn with the clock and the music's phase.
+    let side = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(dir.y) > 0.9);
+    let a1 = normalize(cross(dir, side));
+    let a2 = cross(dir, a1);
+    let angle = atan2(dot(m, a2), dot(m, a1));
+    let wind = angle + THROAT_WIND * log(max(x, 0.03)) - params.eye.w * THROAT_TURN - 0.3 * params.spin;
+    let wisps = fbm(m / params.radius * 2.5 + vec3<f32>(params.eye.w * 0.15));
+    let arms = pow(0.5 + 0.5 * cos(THROAT_ARMS * wind + 3.0 * wisps), 2.0);
+
+    let tint = vents(m / max(b, 1e-5), 2.0);
+    let colour = tint.rgb / max(max(tint.r, max(tint.g, tint.b)), 1e-4);
+    return colour * arms * x * x * (1.0 - smoothstep(0.9, 1.0, x)) * params.lens.z * (0.6 + params.level);
+}
+
+// How many arms fall down the throat, how tightly they wind, in radians a
+// halving of the distance to the middle, and how fast they turn, radians a
+// second. Up on the winding, the arms coil like a whirlpool; down, they fall
+// nearly straight in.
+const THROAT_ARMS: f32 = 3.0;
+const THROAT_WIND: f32 = 2.2;
+const THROAT_TURN: f32 = 0.35;
+
 // How wide the photon ring is, in sides, before it's widened to a pixel.
 // Up, a soft halo round the hole; down, a hairline.
 const PHOTON_WIDTH: f32 = 0.0025;
@@ -193,48 +225,82 @@ fn photon(origin: vec3<f32>, dir: vec3<f32>, ndc: vec2<f32>) -> vec3<f32> {
     return colour * ring * params.lens.w;
 }
 
-// The meter's bars along a ray: the distance to the nearest one it hits, or
-// -1, in w, and the light it shows in rgb. Each stands from the floor to
-// its jet's root, lit in segments in its band's colour with dark gaps
-// between, the top segment brightest, and a dim glass shows the rest of its
-// height up to full.
-fn meter(origin: vec3<f32>, dir: vec3<f32>) -> vec4<f32> {
-    var best = vec4<f32>(0.0, 0.0, 0.0, -1.0);
+// The meter's bars along a ray: the light they give it. A bar is a column of
+// glowing gas inside its own smoke, not a solid: soft across, lit in
+// segments up to its band's level with dim gaps between, a hotter core
+// down its middle, and flickering with its band. It hides nothing behind
+// it, and the smoke in front dims it as it dims any gas.
+fn meter(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     let floor_y = params.bars.x;
     let half = params.bars.y;
     let segment = params.bars.z;
-    let full = floor_y + segment * BAR_STEPS + 0.02;
+    let flat = dir.xz;
+    let flat2 = dot(flat, flat);
+    if (flat2 < 1e-6) {
+        return vec3<f32>(0.0);
+    }
 
+    var light = vec3<f32>(0.0);
     for (var i = 0u; i < params.emitter_count; i++) {
         let e = params.emitters[i];
-        let low = vec3<f32>(e.x - half, floor_y, e.z - half * 0.6);
-        let high = vec3<f32>(e.x + half, full, e.z + half * 0.6);
-        let a = (low - origin) / dir;
-        let b = (high - origin) / dir;
-        let near = max(max(min(a.x, b.x), min(a.y, b.y)), min(a.z, b.z));
-        let far = min(min(max(a.x, b.x), max(a.y, b.y)), max(a.z, b.z));
-        if (far < max(near, 0.0) || (best.w > 0.0 && near > best.w)) {
+
+        // Where the ray passes nearest the bar's upright axis, and how far
+        // off it, in the bar's soft widths.
+        let t = dot(e.xz - origin.xz, flat) / flat2;
+        if (t <= 0.0) {
+            continue;
+        }
+        let miss = length(origin.xz + flat * t - e.xz) / (half * BAR_SOFT);
+        let body = exp(-miss * miss);
+        if (body < 1e-3) {
             continue;
         }
 
-        let y = origin.y + dir.y * max(near, 0.0) - floor_y;
+        // Up the bar: its segments, lit up to its root at the top with the
+        // highest the hottest, fading in off the floor.
+        let y = origin.y + dir.y * t - floor_y;
         let top = e.y - floor_y;
         let cell = fract(y / segment);
-        let lit = smoothstep(0.08, 0.16, cell) * (1.0 - smoothstep(0.78, 0.86, cell));
-        let below = 1.0 - smoothstep(top - 0.25 * segment, top, y);
-        let peak = smoothstep(top - 1.2 * segment, top - 0.2 * segment, y) * below;
+        let rung = smoothstep(0.04, 0.3, cell) * (1.0 - smoothstep(0.7, 0.96, cell));
+        let seg = BAR_GAP_GLOW + (1.0 - BAR_GAP_GLOW) * rung;
+        let below = 1.0 - smoothstep(top - 0.5 * segment, top + 0.3 * segment, y);
+        let floor_in = smoothstep(-0.5 * segment, 0.6 * segment, y);
+        let peak = smoothstep(top - 2.0 * segment, top, y);
+
+        // Each bar flickers on its own, faster and deeper the louder its band.
+        let energy = min(e.w, 1.5);
+        let flutter = noise(vec3<f32>(params.eye.w * (4.0 + 6.0 * energy), f32(i) * 7.3, y * 40.0));
+        let flicker = 1.0 - BAR_FLICKER * energy * flutter;
+
         let colour = params.colours[i].rgb;
-        let glow = colour * lit * (below * params.bars.w * (0.6 + 0.6 * peak)) + colour * BAR_GLASS;
-        best = vec4<f32>(glow, max(near, 0.0));
+        let core = exp(-miss * miss * 6.0);
+        let lit = seg * below * floor_in * (0.45 + 0.55 * peak) * flicker * params.bars.w * (0.35 + 0.65 * min(energy, 1.0));
+        light += (colour * body + mix(colour, vec3<f32>(1.0), 0.5) * core * BAR_CORE) * lit;
+
+        // The glass the bar stands in, up to full, dim: the meter at rest.
+        let full = segment * BAR_STEPS;
+        light += colour * body * BAR_GLASS * floor_in * (1.0 - smoothstep(full - segment, full, y));
     }
-    return best;
+    return light;
 }
 
 // How many segments a bar stands at most, its glass's full height. And how
 // bright the unlit glass is against the lit segments. Up, the whole meter
 // shows dimly at rest; zero, only what's lit.
 const BAR_STEPS: f32 = 9.0;
-const BAR_GLASS: f32 = 0.025;
+const BAR_GLASS: f32 = 0.02;
+// How soft a bar's sides are, as a multiple of its half width. Up, the bars
+// melt into their smoke; down, they harden towards blocks.
+const BAR_SOFT: f32 = 0.85;
+// How bright a gap between segments glows against a lit segment. Up, the
+// bar reads as one column of light; down, the rungs stand apart.
+const BAR_GAP_GLOW: f32 = 0.35;
+// How much brighter a bar's core burns, going half towards white. Up, each
+// bar has a white-hot filament; zero, it's one colour across.
+const BAR_CORE: f32 = 0.8;
+// How deep a loud bar flickers, 0..1. Up, the lit segments sputter like
+// flame; zero, they hold steady.
+const BAR_FLICKER: f32 = 0.35;
 
 // How deep the sphere's limb prints against its middle, 0..1. Down, it
 // prints as a bowl, pale at the rim and deep in the middle; at 1, flat.
@@ -348,12 +414,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     var behind = mix(params.back[0].rgb, params.back[1].rgb, uv.y);
     var hit = sphere(origin, dir);
     var span = cube(origin, dir);
+    var bars = vec3<f32>(0.0);
     if (params.bars.w > 0.0) {
-        let bar = meter(origin, dir);
-        if (bar.w > 0.0 && bar.w < span.y) {
-            span.y = bar.w;
-            behind = bar.rgb;
-        }
+        bars = meter(origin, dir);
     }
     // Through a lens the sphere is a hole, ending every ray that passes
     // inside its rim, and a void: nothing on it but the photon ring round
@@ -372,7 +435,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let beside = select(n, normalize(origin + next * next_hit), next_hit > 0.0);
         behind = surface(n, dir, beside);
         if (params.lens.x > 0.0) {
-            behind = vec3<f32>(0.0);
+            behind = throat(origin, dir);
         }
     }
 
@@ -448,7 +511,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         colour = mix(light_sum + through * behind, hue, cover);
     } else {
         let particles = (hue * shine + vec3<f32>(white)) * params.resolve.x + haze * params.resolve.w;
-        colour = light_sum + through * behind + particles;
+        colour = light_sum + through * behind + particles + bars * (0.4 + 0.6 * through);
         if (params.scene.w > 0.0) {
             colour += core(origin, dir);
         }

@@ -35,6 +35,21 @@ const RING_REACH: f32 = 2.0;
 // swallows goes dark the moment it arrives; down, it piles up glowing there.
 const DRAIN_DECAY: f32 = 6.0;
 
+// How bright a gap between a bar's segments burns against a lit segment.
+// Up, a bar is one solid column of glow; down, its segments stand apart as
+// rungs of light.
+const SEGMENT_GAP: f32 = 0.3;
+
+// The heat and smoke a click's puff holds the gas at, at its middle. Up, a
+// click flashes a ball of glow; down, it only pushes.
+const PUFF_HEAT: f32 = 0.9;
+const PUFF_SMOKE: f32 = 0.3;
+
+// How fast the gas under a hovering pointer takes up the eddy's speed, a
+// rate a second. Up, the gas wheels round the pointer at once; down, it
+// leans into the turn slowly.
+const EDDY_GRIP: f32 = 2.0;
+
 fn strength(id: vec3<i32>) -> f32 {
     return textureLoad(vorticity, clamped(id), 0).r;
 }
@@ -110,19 +125,49 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // loud it repaints the gas in its own colour.
     var near_root = 0.0;
     for (var e = 0u; e < params.count; e++) {
-        let w = jet(e, p);
+        // A bar gives off gas along its whole lit height, its segments
+        // hotter than the gaps between them, so the smoke over it carries
+        // their light up as it rolls.
+        let bar = column(e, p);
+        let w = max(jet(e, p), bar.x);
         if (w <= 0.0) {
             continue;
         }
 
         let energy = params.origins[e].w;
         let dir = params.directions[e].xyz;
-        let speed = params.directions[e].w * w;
-        heat = max(heat, params.jet_heat * energy * w);
+        let push = select(w, max(jet(e, p), bar.x * bar.y), bar.x > 0.0);
+        let speed = params.directions[e].w * push;
+        var lit = 1.0;
+        if (bar.x > 0.0) {
+            let cell = fract((p.y - params.seed.y) / max(params.seed.z, 1.0));
+            lit = SEGMENT_GAP + (1.0 - SEGMENT_GAP) * smoothstep(0.1, 0.35, cell) * (1.0 - smoothstep(0.65, 0.9, cell));
+        }
+        heat = max(heat, params.jet_heat * energy * w * lit);
         density = max(density, params.jet_smoke * min(0.25 + energy, 1.5) * w);
         colour = mix(colour, params.colours[e].xy, min(w * (0.3 + 2.0 * energy), 1.0));
         v += dir * max(speed - dot(v, dir), 0.0);
         near_root = max(near_root, w);
+    }
+
+    // The pointer's hand. A click puffs glow of the nearest band's colour
+    // where it lands, a hovering pointer turns a slow eddy round its line
+    // of sight, and a held drag pulls the gas along with it. The click's
+    // push itself is a divergence, in the divergence pass.
+    let hand = hand_at(p);
+    if (hand > 0.01) {
+        let puff = params.touch.z * hand;
+        if (puff > 0.0) {
+            heat = max(heat, PUFF_HEAT * puff);
+            density = max(density, PUFF_SMOKE * puff);
+            colour = mix(colour, params.touch.xy, min(puff, 1.0));
+        }
+
+        let q = p - params.poke.xyz;
+        let off = q - params.sight.xyz * dot(q, params.sight.xyz);
+        let turn = cross(params.sight.xyz, off) / max(length(off), 1e-3);
+        v += turn * params.hand.y * hand * (1.0 - exp(-EDDY_GRIP * dt));
+        v += (params.stir.xyz - v) * hand * (1.0 - exp(-params.stir.w * dt));
     }
 
     // Cool and thin, faster on a sphere towards the faces so nothing ever

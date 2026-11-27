@@ -102,6 +102,27 @@ struct Params {
     // they're born round a disc across the swirl's axis, 0 over a sphere.
     motes: vec4<f32>,
 
+    // The pointer's hand in the gas. poke: xyz the point under the pointer
+    // on the scene's focus plane, in cells, w how far round the line of
+    // sight through it the hand reaches, in cells. sight: xyz that line's
+    // unit direction, w how far along it either way the hand reaches, in
+    // cells. hand: x how hard a click bursts the gas apart, as divergence a
+    // second; y how fast the eddy under a hovering pointer turns, in cells a
+    // second. stir: xyz the velocity a held drag stirs the gas towards, in
+    // cells a second, w how fast the gas takes it up, a rate a second.
+    // touch: xy the colour of the band nearest the pointer as Oklab's a and
+    // b, z a click's puff of glow, 0..1, w how many of this step's new
+    // sparks leave from the poke. All 0 with no pointer.
+    poke: vec4<f32>,
+    sight: vec4<f32>,
+    hand: vec4<f32>,
+    stir: vec4<f32>,
+    touch: vec4<f32>,
+    // How the jets seed: x 1 when they stand on the meter's bars, so the
+    // whole lit height of each bar emits, 0 for the chords across a root; y
+    // the bars' floor and z a segment's height, in cells.
+    seed: vec4<f32>,
+
     // xyz the origin in cells from the centre, w the energy, a flare over 1.
     origins: array<vec4<f32>, 12>,
     // xyz the unit direction, w the speed in cells a second.
@@ -109,6 +130,11 @@ struct Params {
     // xy the colour as Oklab's a and b, z the flare, w the share of new
     // particles.
     colours: array<vec4<f32>, 12>,
+    // How each jet's seeding moves: x the note in its slice, -1..1, eased; y
+    // a gust, 0..1, that a rise in its band or a flare kicks and that
+    // decays; z its own clock in radians, running faster the louder it is;
+    // w unused.
+    shapes: array<vec4<f32>, 12>,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -151,6 +177,47 @@ fn jet(e: u32, p: vec3<f32>) -> f32 {
     let start = smoothstep(-1.5, swell, along);
     let end = 1.0 - smoothstep(0.4 * params.jet_depth, params.jet_depth, along);
     return exp(-across * across) * start * end;
+}
+
+// How much jet `e`'s bar covers p, and the share of the jet's speed it
+// pushes there, for jets that stand on the meter's bars: the bar's whole lit
+// height, from the floor up to the jet's root at its top, gives off gas,
+// slowly at the floor and at the jet's own speed by the top.
+fn column(e: u32, p: vec3<f32>) -> vec2<f32> {
+    if (params.seed.x < 0.5) {
+        return vec2<f32>(0.0);
+    }
+
+    let top = params.origins[e].xyz;
+    let floor_y = params.seed.y;
+    let across = length(p.xz - top.xz) / params.jet_width;
+    if (across > 2.5 || p.y < floor_y - 1.0 || p.y > top.y + 1.0) {
+        return vec2<f32>(0.0);
+    }
+
+    let height = clamp((p.y - floor_y) / max(top.y - floor_y, 1.0), 0.0, 1.0);
+    let cover = exp(-across * across) * smoothstep(floor_y - 1.0, floor_y + 1.5, p.y) * (1.0 - smoothstep(top.y, top.y + 1.0, p.y));
+    return vec2<f32>(cover, COLUMN_FLOOR_PUSH + (1.0 - COLUMN_FLOOR_PUSH) * height * height);
+}
+
+// What share of a jet's speed a bar pushes its gas up at its floor. Up, the
+// smoke pours off the whole bar as fast as off its top; down, the low part
+// of a bar only smoulders and the gas leaves from the top.
+const COLUMN_FLOOR_PUSH: f32 = 0.2;
+
+// The pointer's hand at p, 0..1: full on the line of sight through the
+// point under the pointer at the focus plane, falling off round that line
+// and along it.
+fn hand_at(p: vec3<f32>) -> f32 {
+    if (params.poke.w <= 0.0) {
+        return 0.0;
+    }
+
+    let q = p - params.poke.xyz;
+    let along = dot(q, params.sight.xyz);
+    let off = length(q - params.sight.xyz * along) / params.poke.w;
+    let deep = along / max(params.sight.w, 1.0);
+    return exp(-off * off - deep * deep);
 }
 
 // How much of the drain's pull lands at p, 0..1: a shell over the sphere's

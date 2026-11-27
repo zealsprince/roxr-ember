@@ -10,6 +10,7 @@ use roxr_ember::camera::Camera;
 use roxr_ember::drive::Drive;
 use roxr_ember::fields::Fields;
 use roxr_ember::gpu::Gpu;
+use roxr_ember::hand::Hand;
 use roxr_ember::mode::Mode;
 use roxr_ember::render::Render;
 use roxr_ember::settings::{Chosen, Settings};
@@ -24,6 +25,32 @@ use crate::signals::{Analyser, RANGES};
 
 /// rox's renderer and this step on a 60 Hz clock.
 pub const DT: f32 = 1.0 / 60.0;
+
+/// The pointer over the scene for one step, as rox's pointer lines would
+/// leave the drive: where it is, which buttons are held, and what happened
+/// since the last step.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Pointer {
+    pub at: Option<[f32; 2]>,
+    pub orbit: bool,
+    pub stir: bool,
+    pub poke: bool,
+    pub scroll: f32,
+    pub reset: bool,
+}
+
+impl Pointer {
+    /// Puts this pointer on `drive`, in place of the mapper's, which hears
+    /// no pointer lines in the preview.
+    pub fn onto(&self, drive: &mut Drive) {
+        drive.pointer = self.at;
+        drive.orbit = self.orbit && self.at.is_some();
+        drive.stir = self.stir && self.at.is_some();
+        drive.poke = self.at.filter(|_| self.poke);
+        drive.scroll = self.scroll;
+        drive.reset = self.reset;
+    }
+}
 
 /// When the music stops, rox sends lines for about a second while the
 /// signals settle, then none.
@@ -148,6 +175,7 @@ pub struct Scene {
     sim: Sim,
     pub render: Render,
     pub camera: Camera,
+    hand: Hand,
     mapper: Mapper,
     analyser: Analyser,
     theme: Theme,
@@ -194,6 +222,7 @@ impl Scene {
             sim,
             render,
             camera,
+            hand: Hand::default(),
             mapper,
             analyser: Analyser::new(track.rate),
             theme,
@@ -280,15 +309,10 @@ impl Scene {
     }
 
     /// One step: the analysis at `at` seconds into the track, or the music
-    /// stopped for `None`, then the camera and the simulation. Returns the
-    /// drive the step ran on, which the draw then takes.
-    pub fn step(
-        &mut self,
-        track: &Track,
-        at: Option<f64>,
-        pointer: Option<[f32; 2]>,
-        pressed: bool,
-    ) -> Drive {
+    /// stopped for `None`, then the camera and the simulation, with the
+    /// pointer as `pointer` says. Returns the drive the step ran on, which
+    /// the draw then takes.
+    pub fn step(&mut self, track: &Track, at: Option<f64>, pointer: &Pointer) -> Drive {
         let frame = at.and_then(|at| track.frame_at(at));
         if frame.is_some() {
             self.stopped = 0.0;
@@ -313,13 +337,13 @@ impl Scene {
         }
 
         let mut drive = self.mapper.take(DT).shaped(self.settings.response());
-        drive.pointer = pointer;
-        drive.pressed = pressed;
+        pointer.onto(&mut drive);
 
         let look = self.theme.step(DT);
         self.render.set_look(&look);
         self.sim.set_look(&look);
         self.camera.update(&drive, DT);
+        self.sim.touch(self.hand.update(&drive, &self.camera, DT));
         self.sim.step(&mut self.fields, &drive, DT);
         self.render.follow(&self.sim);
         if let Some(focus) = self.sim.focus() {

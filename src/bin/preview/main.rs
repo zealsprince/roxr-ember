@@ -21,6 +21,7 @@
 mod art;
 mod audio;
 mod bursts;
+mod gesture;
 mod scene;
 mod signals;
 mod window;
@@ -39,7 +40,7 @@ use audio::{Clock, Player, Track};
 use scene::{DT, Scene, Setup};
 
 const USAGE: &str = "usage: roxr-ember-preview [FILE] [--mute] [--no-audio-device] [LOOK]
-       roxr-ember-preview [FILE] --frames N --out DIR [--size WxH] [--resize WxH@SECONDS]... [--start SECONDS] [--every K] [LOOK]
+       roxr-ember-preview [FILE] --frames N --out DIR [--size WxH] [--resize WxH@SECONDS]... [--pointer GESTURE]... [--start SECONDS] [--every K] [LOOK]
        roxr-ember-preview FILE --bursts
        roxr-ember-preview FILE --bursts [--start SECONDS] [--frames N] [--mode MODE]
        roxr-ember-preview FILE --row SECONDS
@@ -48,7 +49,9 @@ LOOK:  [--cover IMAGE | --no-cover] [--palette #ACCENT,#HIGHLIGHT[,#BACKGROUND][
 MODE:  jets|row|vortex|ribbons|rings|head|ink
 KEY:   mode, colours (cover, palette, own), ground (theme, dark), wild (0 to 100),
        trail_colour (note, band), trail_length (0 to 100), pulse (0 to 100),
-       sparks (0 to 100), camera_drift (true or false)";
+       sparks (0 to 100), camera_drift (true or false)
+GESTURE: hover@S=X,Y  click@S=X,Y  stir@S=X,Y,X2,Y2,SECONDS  orbit@S=X,Y,X2,Y2,SECONDS
+       scroll@S=LINES  reset@S  leave@S";
 
 /// What the command line asked for.
 struct Options {
@@ -79,6 +82,8 @@ struct Options {
     palettes: Vec<(f64, roxr_ember::theme::Palette)>,
     /// How many frames apart the render's log lines come.
     log_every: u32,
+    /// Pointer gestures from `--pointer`, for a render.
+    pointer: gesture::Script,
 }
 
 fn options() -> Result<Options, String> {
@@ -105,6 +110,7 @@ fn options() -> Result<Options, String> {
         resizes: Vec::new(),
         palettes: Vec::new(),
         log_every: 60,
+        pointer: gesture::Script::default(),
     };
 
     let mut args = std::env::args().skip(1);
@@ -157,6 +163,7 @@ fn options() -> Result<Options, String> {
                 options.resizes.push((number(at)?, size(to)?));
             }
             "--set" => options.sets.push(set(&value("--set")?)?),
+            "--pointer" => options.pointer.add(&value("--pointer")?)?,
             "-h" | "--help" => return Err(USAGE.into()),
             flag if flag.starts_with("--") => return Err(format!("no option {flag}\n{USAGE}")),
             file => options.file = Some(PathBuf::from(file)),
@@ -169,9 +176,11 @@ fn options() -> Result<Options, String> {
             "--size and --resize run from 16x16 to 3840x2160, as a render target's does".into(),
         );
     }
-    if !(options.resizes.is_empty() && options.palettes.is_empty()) && options.frames.is_none() {
+    if !(options.resizes.is_empty() && options.palettes.is_empty() && options.pointer.is_empty())
+        && options.frames.is_none()
+    {
         return Err(format!(
-            "--resize and a timed --palette go with --frames\n{USAGE}"
+            "--resize, --pointer and a timed --palette go with --frames\n{USAGE}"
         ));
     }
     options.resizes.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -333,7 +342,7 @@ fn run() -> Result<(), String> {
     };
 
     eprintln!(
-        "drag to orbit, space pauses the audio, R resets the smoke, M or 1 to 6 change the mode, Escape quits"
+        "click or drag with the left button to play with the gas, drag with the middle or right to turn the camera, scroll to zoom, space pauses the audio, R resets the smoke, M or 1 to 7 change the mode, Escape quits"
     );
     window::run(track, clock, setup)
 }
@@ -425,6 +434,7 @@ fn headless(
     // seconds from --start, each taken at the first step at or past it.
     let mut resizes = options.resizes.iter().peekable();
     let mut palettes = options.palettes.iter().peekable();
+    let mut script = options.pointer.clone();
     let mut sets = options
         .sets
         .iter()
@@ -451,7 +461,12 @@ fn headless(
             );
         }
 
-        let drive = scene.step(track, Some(at), None, false);
+        // The pointer's gestures run from --start, with nothing before it.
+        let mut pointer = scene::Pointer::default();
+        if into >= -0.5 * f64::from(DT) {
+            pointer = script.step(into, f64::from(DT));
+        }
+        let drive = scene.step(track, Some(at), &pointer);
         let buffer = scene.draw(&drive);
 
         let index = step.checked_sub(warm);

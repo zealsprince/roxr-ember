@@ -39,7 +39,20 @@ pub struct Drive {
     pub time: f32,
     /// Where the pointer is over the target, 0..1 from its top-left.
     pub pointer: Option<[f32; 2]>,
-    pub pressed: bool,
+    /// Whether a button that turns the camera, the middle or the right, is
+    /// held.
+    pub orbit: bool,
+    /// Whether the left button is held, stirring the gas.
+    pub stir: bool,
+    /// Where the left button went down since the last step, if it did: a
+    /// click that bursts the gas apart. A press and release between two
+    /// steps still counts.
+    pub poke: Option<[f32; 2]>,
+    /// Lines scrolled since the last step, positive away from the user.
+    pub scroll: f32,
+    /// A click of a camera button with no drag since the last step, which
+    /// puts the view back.
+    pub reset: bool,
 }
 
 /// Where each of the three bands sits along the spectrum, as [`Drive::energy`]

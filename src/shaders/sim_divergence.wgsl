@@ -45,8 +45,14 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     for (var e = 0u; e < params.count; e++) {
         let flare = params.colours[e].z;
         if (flare > 0.0) {
-            divergence -= params.expansion * flare * jet(e, p);
+            divergence -= params.expansion * flare * max(jet(e, p), column(e, p).x);
         }
+    }
+
+    // A click bursts the gas apart round the line of sight under the
+    // pointer, as a flare throws it out of a root.
+    if (params.hand.x > 0.0) {
+        divergence -= params.hand.x * hand_at(p);
     }
 
     // The drain draws the gas in: a sink the solve feeds from all round,

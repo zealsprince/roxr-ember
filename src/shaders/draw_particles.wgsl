@@ -79,8 +79,8 @@ fn hidden(p: vec3<f32>) -> bool {
 
 // Where a particle's end is drawn through the lens and how much of it, or a
 // weight of 0 for a particle drawing nothing: dead, behind the sphere, or
-// with no second image.
-fn place(q: Particle, tail: f32, streak: f32, image: u32) -> vec4<f32> {
+// fallen into the hole.
+fn place(q: Particle, tail: f32, streak: f32, cap: f32) -> vec4<f32> {
     if (q.energy <= 0.0) {
         return vec4<f32>(0.0);
     }
@@ -88,36 +88,45 @@ fn place(q: Particle, tail: f32, streak: f32, image: u32) -> vec4<f32> {
     // behind it on a straight line; past the plane `seen` says.
     let e = params.eye.xyz;
     let in_front = params.lens.x <= 0.0 || dot(q.position - e, -e) <= dot(e, e);
-    if (in_front && (image == 1u || hidden(q.position))) {
+    if (in_front && hidden(q.position)) {
         return vec4<f32>(0.0);
     }
 
     // A streak is never shorter than about a pixel, or a slow particle
-    // would draw nothing at all.
+    // would draw nothing at all, and never longer than `cap`, or the fast
+    // gas at a root or racing into the hole draws long straight rays that
+    // read as the edges of a solid.
     let speed = length(q.velocity);
     let dir = select(normalize(q.position), q.velocity / speed, speed > 1e-5);
-    let end = q.position - dir * max(speed * streak, params.particle.z) * tail;
-    return seen(end, image);
+    let end = q.position - dir * clamp(speed * streak, params.particle.z, max(cap, params.particle.z)) * tail;
+    return seen(end);
 }
+
+// The longest a streak is drawn, in sides: a particle's, a spark's and a
+// mote's. Up, fast gas draws rays; down, everything is dashes. A spark is
+// meant to read as a streak, so it gets more.
+const STREAK_CAP: f32 = 0.008;
+const SPARK_CAP: f32 = 0.03;
+const MOTE_CAP: f32 = 0.015;
 
 const NOWHERE: vec4<f32> = vec4<f32>(2.0, 2.0, 2.0, 1.0);
 
 @vertex
-fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) image: u32) -> Out {
+fn vs(@builtin(vertex_index) vertex: u32) -> Out {
     var out: Out;
     let q = particles[vertex / 2u];
     let tail = f32(vertex % 2u);
 
-    // Off the screen: a dead particle, one behind the sphere, or one with no
-    // image here, draws nothing. Both ends are judged by the head, so a
+    // Off the screen: a dead particle, one behind the sphere, or one fallen
+    // into the hole, draws nothing. Both ends are judged by the head, so a
     // streak isn't cut in half at the rim.
-    let head = place(q, 0.0, params.particle.y, image);
+    let head = place(q, 0.0, params.particle.y, STREAK_CAP);
     if (head.w <= 0.0) {
         out.clip = NOWHERE;
         out.colour = vec4<f32>(0.0);
         return out;
     }
-    let at = place(q, tail, params.particle.y, image);
+    let at = place(q, tail, params.particle.y, STREAK_CAP);
     out.clip = params.view_projection * vec4<f32>(at.xyz, 1.0);
 
     // Near the sphere a jet is white-hot: the first stretch out of a vent
@@ -146,6 +155,16 @@ fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) image: u32) -
     if (params.pulse.z > 0.0 && (params.waves[0].y + params.waves[0].w + params.waves[1].y + params.waves[1].w) > 0.0) {
         w *= 1.0 + params.pulse.z * wave_at(vertex / 2u);
     }
+    // A hovering pointer lights the gas round it a little, so the scene shows
+    // it sees the pointer before anything is pressed.
+    if (params.hand.z > 0.0) {
+        let ndc = out.clip.xy / max(out.clip.w, 1e-6);
+        let aspect = f32(params.size.x) / f32(params.size.y);
+        let off = (vec2<f32>(0.5 + 0.5 * ndc.x, 0.5 - 0.5 * ndc.y) - params.hand.xy) * vec2<f32>(aspect, 1.0);
+        let d = length(off) / params.hand.w;
+        w *= 1.0 + HOVER_GLOW * params.hand.z * exp(-d * d);
+    }
+
     let ab = unpack2x16float(q.colour);
     var hue = ramp(params.particle.w + ROOT_RAMP * heat, ab);
     if (params.scene.y > 0.5) {
@@ -156,6 +175,10 @@ fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) image: u32) -
     return out;
 }
 
+// How much brighter the gas right under a hovering pointer is. Up, the
+// pointer carries a lamp through the smoke; zero, a hover only stirs it.
+const HOVER_GLOW: f32 = 0.8;
+
 // A spark, from the sparks' buffer bound in the particles' place: a long
 // thin streak back along its flight, weighing enough to show alone, hotter
 // up the ramp than the gas it crosses.
@@ -165,13 +188,13 @@ fn vs_sparks(@builtin(vertex_index) vertex: u32) -> Out {
     let q = particles[vertex / 2u];
     let tail = f32(vertex % 2u);
 
-    let head = place(q, 0.0, params.particle.y * params.sparks.y, 0u);
+    let head = place(q, 0.0, params.particle.y * params.sparks.y, SPARK_CAP);
     if (head.w <= 0.0) {
         out.clip = NOWHERE;
         out.colour = vec4<f32>(0.0);
         return out;
     }
-    let at = place(q, tail, params.particle.y * params.sparks.y, 0u);
+    let at = place(q, tail, params.particle.y * params.sparks.y, SPARK_CAP);
     out.clip = params.view_projection * vec4<f32>(at.xyz, 1.0);
 
     // The tail fades to nothing, so the streak tapers instead of ending.
@@ -196,13 +219,13 @@ fn vs_motes(@builtin(vertex_index) vertex: u32) -> Out {
     let q = particles[i];
     let tail = f32(vertex % 2u);
 
-    let head = place(q, 0.0, params.motes.z, 0u);
+    let head = place(q, 0.0, params.motes.z, MOTE_CAP);
     if (head.w <= 0.0) {
         out.clip = NOWHERE;
         out.colour = vec4<f32>(0.0);
         return out;
     }
-    let at = place(q, tail, params.motes.z, 0u);
+    let at = place(q, tail, params.motes.z, MOTE_CAP);
     out.clip = params.view_projection * vec4<f32>(at.xyz, 1.0);
 
     let r = f32(pcg3(vec3<u32>(i, 3u, 9u)).x >> 8u) / 16777216.0;

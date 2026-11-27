@@ -199,7 +199,7 @@ fn kick(t: f32) -> Moment {
     )
 }
 
-/// At rest, the pointer pressed and dragged right over two seconds, then up
+/// At rest, a camera button pressed and dragged right over two seconds, then up
 /// over one, then let go.
 fn drag(t: f32) -> Moment {
     let pointer = match t {
@@ -297,7 +297,7 @@ fn main() {
         let mut drive = mapper.take(DT);
         if let Some((pointer, pressed)) = moment.pointer {
             drive.pointer = Some(pointer);
-            drive.pressed = pressed;
+            drive.orbit = pressed;
         }
 
         camera.update(&drive, DT);
