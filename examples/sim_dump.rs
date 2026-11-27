@@ -2,8 +2,10 @@
 //! did: slices of the fields as binary PPM images, the GPU time of each
 //! pass, and a long stress run's bounds.
 //!
-//! `cargo run --release --example sim_dump -- [dump] [time] [stress SECONDS]`
-//! with no arguments runs dump and time. Images go to the directory in
+//! `cargo run --release --example sim_dump -- [dump] [time [MODE]] [stress SECONDS] [hash]`
+//! with no arguments runs dump and time, the time in the jets. `hash` runs every mode through
+//! the same scripted drive and prints a hash of its gas, its velocity and
+//! its particles, so a change can be shown to leave a mode alone. Images go to the directory in
 //! `EMBER_DUMP`, or `target/dump`.
 //!
 //! In a smoke slice red is heat, green density and blue the colour's
@@ -31,8 +33,17 @@ fn main() {
         std::fs::create_dir_all(&out).expect("the dump directory");
         dump(&gpu, &out);
     }
-    if all || args.iter().any(|a| a == "time") {
-        time(&gpu);
+    if let Some(i) = args
+        .iter()
+        .position(|a| a == "time")
+        .or(all.then_some(usize::MAX))
+    {
+        // An optional mode after it: `time ribbons`.
+        let mode = args
+            .get(i.wrapping_add(1))
+            .and_then(|name| Mode::from_name(name))
+            .unwrap_or_default();
+        time(&gpu, mode);
     }
     if let Some(i) = args.iter().position(|a| a == "stress") {
         let seconds = args
@@ -40,6 +51,74 @@ fn main() {
             .and_then(|s| s.parse().ok())
             .unwrap_or(120.0);
         stress(&gpu, seconds);
+    }
+    if args.iter().any(|a| a == "hash") {
+        hash(&gpu);
+    }
+}
+
+/// Every mode through ten seconds of a drive that moves every band, the
+/// spectrum's own slices included, with kicks and hits on the kit, then a
+/// hash of the whole state. Each mode runs twice, to show the run itself
+/// repeats.
+fn hash(gpu: &Gpu) {
+    use std::hash::{Hash, Hasher};
+
+    let script = |step: u32| {
+        let t = step as f32 / 60.0;
+        let mut energy = [0.0; roxr_ember::mode::MAX_JETS];
+        for (k, e) in energy.iter_mut().enumerate() {
+            *e = 0.5 + 0.5 * (t * (0.7 + 0.13 * k as f32) + k as f32).sin();
+        }
+        Drive {
+            low: 0.5 + 0.5 * (t * 1.3).sin(),
+            mid: 0.5 + 0.5 * (t * 0.9).cos(),
+            high: 0.5 + 0.5 * (t * 2.1).sin(),
+            level: 0.7,
+            pulse: if step.is_multiple_of(29) { 1.0 } else { 0.0 },
+            high_pulse: if step.is_multiple_of(17) { 0.8 } else { 0.0 },
+            jets: Some(roxr_ember::drive::Jets { count: 12, energy }),
+            playing: Some(true),
+            phase: t,
+            ..Default::default()
+        }
+    };
+
+    if Tuning::from_env().jets_cut {
+        println!("the jets on their cut tuning");
+    }
+    for mode in Mode::ALL {
+        let mut sums = Vec::new();
+        for _ in 0..2 {
+            let mut fields = Fields::new(gpu);
+            let mut sim = Sim::with(gpu, Tuning::from_env(), mode);
+            for step in 0..600 {
+                let mut drive = script(step);
+                if let Some(jets) = &mut drive.jets {
+                    jets.count = mode.jets();
+                }
+                sim.step(&mut fields, &drive, 1.0 / 60.0);
+            }
+
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            for volume in [fields.smoke.read(), fields.velocity.read()] {
+                for texel in read_volume(gpu, volume) {
+                    texel.map(f32::to_bits).hash(&mut hash);
+                }
+            }
+            for p in read_particles(gpu, &fields) {
+                p.position.to_array().map(f32::to_bits).hash(&mut hash);
+                p.velocity.to_array().map(f32::to_bits).hash(&mut hash);
+                p.energy.to_bits().hash(&mut hash);
+            }
+            sums.push(hash.finish());
+        }
+        let repeats = if sums[0] == sums[1] {
+            "repeats"
+        } else {
+            "DIFFERS RUN TO RUN"
+        };
+        println!("hash {:<8} {:016x} ({repeats})", mode.name(), sums[0]);
     }
 }
 
@@ -301,9 +380,9 @@ impl std::fmt::Display for Stats {
 
 /// The GPU time of each pass, averaged over two seconds of a busy drive
 /// after the fluid has filled in.
-fn time(gpu: &Gpu) {
+fn time(gpu: &Gpu, mode: Mode) {
     let mut fields = Fields::new(gpu);
-    let mut sim = Sim::new(gpu);
+    let mut sim = Sim::with(gpu, Tuning::from_env(), mode);
     let dt = 1.0 / 60.0;
     let busy = |i: u32| Drive {
         low: 0.7,
@@ -345,7 +424,10 @@ fn time(gpu: &Gpu) {
 
     let runs = f64::from(runs);
     let iterations = Tuning::default().iterations;
-    println!("GPU ms a step at N = {N}, mean of {runs}:");
+    println!(
+        "GPU ms a step at N = {N} in {}, mean of {runs}:",
+        mode.name()
+    );
     for (name, sum) in &sums {
         let note = if *name == "jacobi" {
             format!(" ({iterations} iterations)")
@@ -362,6 +444,20 @@ fn time(gpu: &Gpu) {
         "  wall             {:.3} encode, submit and wait, on the CPU's clock",
         wall / runs
     );
+}
+
+/// Every signal at random, for the switching runs.
+fn random_drive(i: u32, r: &mut dyn FnMut() -> f32) -> Drive {
+    Drive {
+        low: r(),
+        mid: r(),
+        high: r(),
+        level: r(),
+        pulse: r(),
+        high_pulse: r(),
+        phase: i as f32 * 0.02 * r(),
+        ..Default::default()
+    }
 }
 
 /// Every extreme held for `seconds` of simulated time each, the step
@@ -433,6 +529,15 @@ fn stress(gpu: &Gpu, seconds: f32) {
             }),
         ),
         (
+            "rings, full, pulse 1 every other step",
+            Mode::Rings,
+            Box::new(move |i, _| Drive {
+                pulse: if i.is_multiple_of(2) { 1.0 } else { 0.0 },
+                high_pulse: if i.is_multiple_of(3) { 1.0 } else { 0.0 },
+                ..full
+            }),
+        ),
+        (
             "head, full, pulse 1 every other step",
             Mode::Head,
             Box::new(move |i, _| Drive {
@@ -453,32 +558,42 @@ fn stress(gpu: &Gpu, seconds: f32) {
         (
             "every mode in turn, switched every 5 s, random",
             Mode::Jets,
-            Box::new(|i, r| Drive {
-                low: r(),
-                mid: r(),
-                high: r(),
-                level: r(),
-                pulse: r(),
-                high_pulse: r(),
-                phase: i as f32 * 0.02 * r(),
-                ..Default::default()
-            }),
+            Box::new(random_drive),
+        ),
+        (
+            "rings and every other mode by turns, switched every 5 s, random",
+            Mode::Rings,
+            Box::new(random_drive),
         ),
     ];
 
+    // The rings handed to and from every other mode: rings, jets, rings,
+    // row, and so on, so each switch either way is run.
+    let by_turns: Vec<Mode> = Mode::ALL
+        .into_iter()
+        .filter(|&m| m != Mode::Rings)
+        .flat_map(|m| [Mode::Rings, m])
+        .collect();
+
     for (name, mode, mut script) in scenarios {
         let mut fields = Fields::new(gpu);
-        let mut sim = Sim::with_mode(gpu, mode);
+        let mut sim = Sim::with(gpu, Tuning::from_env(), mode);
         let start = Instant::now();
         let (mut clock, mut next, mut step) = (0.0f32, 10.0f32, 0u32);
         let mut worst_fill = 0.0f64;
 
-        let switching = name.starts_with("every mode");
+        let order: &[Mode] = if name.starts_with("every mode") {
+            &Mode::ALL
+        } else if name.starts_with("rings and") {
+            &by_turns
+        } else {
+            &[]
+        };
         while clock < seconds {
-            if switching {
-                let turn = (clock / 5.0) as usize % Mode::ALL.len();
-                if sim.mode() != Mode::ALL[turn] {
-                    sim.set_mode(Mode::ALL[turn]);
+            if !order.is_empty() {
+                let turn = order[(clock / 5.0) as usize % order.len()];
+                if sim.mode() != turn {
+                    sim.set_mode(turn);
                 }
             }
             let dt = 1.0 / 120.0 + random() * (1.0 / 30.0 - 1.0 / 120.0);

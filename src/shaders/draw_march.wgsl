@@ -121,7 +121,7 @@ fn surface(n: vec3<f32>, dir: vec3<f32>, beside: vec3<f32>) -> vec3<f32> {
         let face = glow * ORB_FACE;
         let edge = glow * pow(1.0 - facing, 2.0) * ORB_RIM;
         let seams = glow * threads * ORB_SEAMS;
-        let heart = mix(glow, vec3<f32>(params.glow.w), 0.5) * pow(facing, 10.0) * ORB_HEART;
+        let heart = mix(glow, vec3<f32>(params.glow.w * params.strands.z), 0.5) * pow(facing, 10.0) * ORB_HEART;
         return face + edge + seams + heart + vent * 0.5;
     }
     return body + vent + lit + rim;
@@ -306,7 +306,15 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let d = tent(vec2<i32>(id.xy));
     let count = d.a;
     let hue = d.rgb / max(count, 1e-5);
-    let shine = count * count / (count + KNEE);
+    let knee = select(KNEE, params.strands.y, params.strands.y > 0.0);
+    var shine = count * count / (count + knee);
+    // A shoulder, where the mode has one: past it piled-up strands stop
+    // brightening, so they keep their hue instead of every channel running
+    // into the tonemapper's white together.
+    let shoulder = params.strands.x;
+    if (shoulder > 0.0) {
+        shine = shoulder * (1.0 - exp(-shine / shoulder));
+    }
     // White grows with the count past the knee but levels off, so a few
     // pixels where strands happen to cross can't flare into specks.
     let over = max(count - params.resolve.y, 0.0);

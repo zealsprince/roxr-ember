@@ -216,6 +216,30 @@ mod tests {
     }
 
     #[test]
+    fn the_manifest_offers_every_scene_and_only_those() {
+        // A scene missing from the Scene setting can't be picked in rox, and
+        // a choice Ember doesn't know would draw the jets.
+        let manifest: serde_json::Value =
+            serde_json::from_str(include_str!("../plugin.json")).expect("plugin.json");
+        let settings = &manifest["capabilities"]["renderer"]["settings"];
+        let scene = settings
+            .as_array()
+            .and_then(|all| all.iter().find(|s| s["key"] == "mode"))
+            .expect("a mode setting");
+        let offered: Vec<&str> = scene["choices"]
+            .as_array()
+            .expect("choices")
+            .iter()
+            .filter_map(|c| c["value"].as_str())
+            .collect();
+        assert_eq!(offered, Mode::ALL.map(Mode::name));
+
+        let mut chosen = Chosen::default();
+        chosen.take(&values(r#"{"mode":"rings"}"#));
+        assert_eq!(chosen.now().mode, Mode::Rings);
+    }
+
+    #[test]
     fn an_override_wins_over_the_target() {
         let mut chosen = Chosen::with_overrides(Some(Mode::Head), None);
         chosen.take(&values(r#"{"mode":"ribbons","colours":"palette"}"#));

@@ -113,6 +113,15 @@ fn spawn(i: u32) -> Particle {
     return q;
 }
 
+// A tracer's velocity over the step: the gas's at the step's midpoint, so
+// in a curved flow it keeps to its circle instead of stepping off it along
+// the tangent every step.
+fn tracer(position: vec3<f32>, dt: f32, n: f32) -> vec3<f32> {
+    let here = textureSampleLevel(velocity_in, trilinear, position + 0.5, 0.0).xyz / n;
+    let mid = position + 0.5 * dt * here;
+    return textureSampleLevel(velocity_in, trilinear, mid + 0.5, 0.0).xyz / n;
+}
+
 @compute @workgroup_size(256)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
@@ -133,9 +142,31 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let n = f32(params.n);
     let dt = params.dt;
 
-    // Take up the gas's motion.
-    let gas = textureSampleLevel(velocity_in, trilinear, q.position + 0.5, 0.0).xyz / n;
-    var v = mix(q.velocity, gas, 1.0 - exp(-params.particle_drag * dt));
+    // Take up the gas's motion at the particle's drag, or as a tracer
+    // ride it exactly.
+    var v: vec3<f32>;
+    if (params.trace > 0.0) {
+        v = tracer(q.position, dt, n);
+    } else {
+        let gas = textureSampleLevel(velocity_in, trilinear, q.position + 0.5, 0.0).xyz / n;
+        v = mix(q.velocity, gas, 1.0 - exp(-params.particle_drag * dt));
+    }
+
+    // A spinning orb pumps gas in at its poles and flings it out round its
+    // equator, which carries every ribbon into the equator's plane as one
+    // sheet. Near the orb a particle keeps the gas's speed round and out
+    // but not across the circles of latitude, so each band spirals out
+    // along a cone of its own. The gas itself still flows as it must.
+    if (params.latitude_hold > 0.0 && params.radius > 0.0) {
+        let r = length(q.position);
+        let axis = params.swirl_axis.xyz;
+        let towards_pole = axis - q.position * (dot(axis, q.position) / max(r * r, 1e-12));
+        let reach = 1.0 - smoothstep(0.6 * params.latitude_reach, params.latitude_reach, r * n);
+        if (length(towards_pole) > 1e-3 && reach > 0.0) {
+            let polar = normalize(towards_pole);
+            v -= polar * dot(v, polar) * params.latitude_hold * reach;
+        }
+    }
 
     // The fine curls, drifting, finer than the grid can hold. Sampled where
     // the particle is, so neighbours get the same push and stay together.

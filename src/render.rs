@@ -162,6 +162,19 @@ struct Style {
     veil: f32,
     bloom: f32,
     vignette: f32,
+    /// A multiple of how fast dense strands burn towards white.
+    white: f32,
+    /// The brightest the particles' light gets however densely they lie, in
+    /// units of their density, or 0 for no limit.
+    shoulder: f32,
+    /// The density below which particles fade faster than their count, or
+    /// 0 for the march's own.
+    knee: f32,
+    /// The place on the ramp the particles' colour is taken at, as a
+    /// multiple of the shared one.
+    ramp: f32,
+    /// A multiple of the orb's hot heart, which goes half towards white.
+    heart: f32,
 }
 
 impl Style {
@@ -176,6 +189,11 @@ impl Style {
             veil: 1.0,
             bloom: 1.0,
             vignette: 0.35,
+            white: 1.0,
+            shoulder: 0.0,
+            knee: 0.0,
+            ramp: 1.0,
+            heart: 1.0,
         };
 
         match mode {
@@ -191,6 +209,34 @@ impl Style {
                 roots: Roots::Jets,
                 particles: 1.1,
                 bloom: 2.5,
+                ..shared
+            },
+            // Coils of every band lie edge on at the orb's limb, and summed
+            // as the jets are drawn they burned to one white ring there.
+            Mode::Rings => Style {
+                // A dim glass the ribbons are seen across. Up, the strands
+                // in front of it vanish into its face.
+                orb: 0.3,
+                // Its heart dims with it, so it doesn't burn white through
+                // the glass.
+                heart: 0.3,
+                // No white-hot roots: the coils wind over them, so a white
+                // root whitened the whole limb.
+                roots: Roots::None,
+                // Heavy, so a strand that has peeled off still shows. The
+                // shoulder caps how bright piled coils get, so they keep
+                // their hue; up, the limb burns pale again. The knee sinks
+                // the thin scatter between strands into the dark; down, it
+                // reads as haze.
+                particles: 1.6,
+                shoulder: 0.35,
+                knee: 2.0,
+                // Up, the densest crossings go pale; down, never.
+                white: 0.1,
+                // Low on the ramp, so each band is a deep dye; up, the
+                // coils go pastel and run together.
+                ramp: 0.75,
+                // The shared bloom: more turned the limb into a halo.
                 ..shared
             },
             // The head is a point of light dragging its strands: the core
@@ -248,6 +294,7 @@ struct Params {
     glow: [f32; 4],
     key: [f32; 4],
     ink: [f32; 4],
+    strands: [f32; 4],
 }
 
 /// A 2D image a pass writes and later passes sample.
@@ -1110,9 +1157,14 @@ impl Render {
                 PARTICLE_WEIGHT * lines * style.particles,
                 STREAK,
                 1.5 * pixel,
-                PARTICLE_RAMP,
+                PARTICLE_RAMP * style.ramp,
             ],
-            resolve: [DENSITY_GLOW, WHITE_FROM, WHITE_GAIN, VEIL * style.veil],
+            resolve: [
+                DENSITY_GLOW,
+                WHITE_FROM,
+                WHITE_GAIN * style.white,
+                VEIL * style.veil,
+            ],
             fade: [self.fade, FADE.0, FADE.1, 0.0],
             emitters,
             colours,
@@ -1127,6 +1179,7 @@ impl Render {
             glow: if style.lit { [0.0; 4] } else { glow },
             key: key.extend(INK_KEY).to_array(),
             ink: [INK_AMBIENT, INK_LIGHTNESS, INK_COVER, INK_FORWARD],
+            strands: [style.shoulder, style.knee, style.heart, 0.0],
         }
     }
 }
@@ -1320,7 +1373,7 @@ mod tests {
             render.set_look(&Look::own(mode));
             camera.set_view(mode.view());
             render.set_focus(match mode {
-                Mode::Ribbons | Mode::Head => Some(Focus {
+                Mode::Ribbons | Mode::Rings | Mode::Head => Some(Focus {
                     centre: Vec3::new(0.05, 0.0, 0.0),
                     radius: mode.sphere(SPHERE_RADIUS).max(0.02),
                     colour: Vec3::new(0.2, 0.4, 1.0),

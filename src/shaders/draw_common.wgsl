@@ -68,6 +68,11 @@ struct Params {
     // lightness, z how fast the particles cover what's behind them per
     // unit of their density, w the light's forward scattering.
     ink: vec4<f32>,
+    // x the brightest the particles' light gets however densely they lie,
+    // in units of their density, 0 for no limit; y the density below which
+    // they fade faster than their count, 0 for the march's own; z a
+    // multiple of the orb's hot heart.
+    strands: vec4<f32>,
 }
 
 // The smoke at p in the cube around the origin: x density, y heat, and in

@@ -10,7 +10,7 @@
 //! top, which sets the band it answers (through [`crate::drive::Drive::energy`])
 //! and the colour it takes from the look. A mode hears the spectrum in
 //! [`Mode::jets`] slices, and may throw more jets than that: the ribbons
-//! throw two a slice, one on each side of the orb.
+//! and the rings throw two a slice, one on each side of the orb.
 
 use std::f32::consts::{PI, TAU};
 
@@ -30,6 +30,10 @@ pub enum Mode {
     /// A glowing orb wound in ribbons: jets run along its surface with a
     /// strong swirl, so the gas whips round it and peels away.
     Ribbons,
+    /// The same orb wound in rings, one a band in its own colour with dark
+    /// between: the gas is held to the orb's spin and each band to its
+    /// latitude, so the ribbons wind round instead of whipping off.
+    Rings,
     /// One bright head on a slow path through the volume, its strands
     /// trailing behind it.
     Head,
@@ -118,6 +122,36 @@ const RIBBON_HUG: f32 = 0.2;
 /// kick only brightens it.
 const RIBBON_THROW: f32 = 1.1;
 
+/// How far from the orb's equator the bass ring's jets leave and how far
+/// the highest's do, in radians of latitude. Up, the rings spread towards
+/// the poles; down, they crowd the equator into one band. The top bands' jets
+/// leave along a straight tangent, which carries them back towards the
+/// equator, so the highest winds at about 50 degrees, not the 72 here.
+const RING_LATITUDE: (f32, f32) = (0.14, 1.25);
+
+/// How far a quiet ribbon's jet leans off the orb's surface, and how much
+/// of that its band at full takes back, in radians. The orb's spin outruns
+/// the jets at its skin, so this shows at the roots, where up, the ribbons
+/// leave the skin at a steeper angle. What peels a quiet ribbon off is
+/// [`RING_LIFT`].
+const RING_LEAN: f32 = 0.25;
+const RING_HUG: f32 = 0.2;
+
+/// How far off the orb's skin a silent ribbon's root sits, in sides; a
+/// band's loudness brings it down to the skin as its square. The orb holds
+/// the gas near its skin and lets go further out, so up, quiet ribbons peel
+/// off at once and only the loud ones wind; zero, every ribbon winds alike.
+const RING_LIFT: f32 = 0.05;
+
+/// How far a flare tips a ribbon off the orb, in radians at a full flare,
+/// for the bass ribbons at the equator; the higher a ribbon sits on the
+/// spectrum the less of it it takes, so a hat doesn't spout the polar ones
+/// straight up and down. Up, a kick spouts the bass ribbons off the orb,
+/// and the one on the near side hangs below the orb in the picture as a
+/// tail; down, a kick only brightens them. The ring a kick throws off the
+/// equator is the gas's own, `ring_speed` in the tuning.
+const RING_THROW: f32 = 0.5;
+
 /// How wide the head's strands open round its trail, at the bottom of the
 /// spectrum and at the top, in radians from straight back. Up, the trail
 /// splays into a fan; down, it's one thick tail.
@@ -148,13 +182,21 @@ const INK_REACH: f32 = 0.27;
 const INK_SKEW: f32 = 1.1;
 
 impl Mode {
-    pub const ALL: [Mode; 5] = [Mode::Jets, Mode::Row, Mode::Ribbons, Mode::Head, Mode::Ink];
+    pub const ALL: [Mode; 6] = [
+        Mode::Jets,
+        Mode::Row,
+        Mode::Ribbons,
+        Mode::Rings,
+        Mode::Head,
+        Mode::Ink,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Mode::Jets => "jets",
             Mode::Row => "row",
             Mode::Ribbons => "ribbons",
+            Mode::Rings => "rings",
             Mode::Head => "head",
             Mode::Ink => "ink",
         }
@@ -190,7 +232,7 @@ impl Mode {
             Mode::Row => 12,
             // Six bands of ribbon, so each has room on the orb and the
             // winding reads band by band.
-            Mode::Ribbons => 6,
+            Mode::Ribbons | Mode::Rings => 6,
             // Eight strands to the head's trail: enough that the trail's
             // colour follows where the music sits, few enough that each
             // strand is a strand.
@@ -200,11 +242,11 @@ impl Mode {
         }
     }
 
-    /// How many jets the mode throws: one a slice, but two for the ribbons,
-    /// one on each side of the orb.
+    /// How many jets the mode throws: one a slice, but two for the ribbons
+    /// and the rings, one on each side of the orb.
     pub fn emitters(self) -> usize {
         match self {
-            Mode::Ribbons => 2 * self.jets(),
+            Mode::Ribbons | Mode::Rings => 2 * self.jets(),
             _ => self.jets(),
         }
     }
@@ -213,7 +255,7 @@ impl Mode {
     pub fn sphere(self, radius: f32) -> f32 {
         match self {
             Mode::Jets => radius,
-            Mode::Ribbons => ORB_RADIUS,
+            Mode::Ribbons | Mode::Rings => ORB_RADIUS,
             Mode::Row | Mode::Head | Mode::Ink => 0.0,
         }
     }
@@ -243,7 +285,7 @@ impl Mode {
             Mode::Jets => View::Tumble,
             Mode::Row => View::Front,
             Mode::Ink => View::Drift,
-            Mode::Ribbons => View::Orbit,
+            Mode::Ribbons | Mode::Rings => View::Orbit,
             Mode::Head => View::Follow,
         }
     }
@@ -255,7 +297,9 @@ impl Mode {
     pub fn axis(self, time: f32, tumble: f32) -> Vec3 {
         let clock = time * tumble;
         match self {
-            Mode::Ribbons => Vec3::new(0.3 * clock.sin(), 1.0, 0.3 * (clock * 0.73).cos()),
+            Mode::Ribbons | Mode::Rings => {
+                Vec3::new(0.3 * clock.sin(), 1.0, 0.3 * (clock * 0.73).cos())
+            }
             _ => Vec3::new(clock.sin() * 0.6, 1.0, (clock * 0.73).cos() * 0.6),
         }
         .normalize()
@@ -269,6 +313,7 @@ impl Mode {
                 Mode::Jets => jet_place(i as f32, (i as f32 + 0.5) / slices as f32, moment),
                 Mode::Row => row_place(i as f32, (i as f32 + 0.5) / slices as f32, moment),
                 Mode::Ribbons => ribbon_place(i, slices, moment),
+                Mode::Rings => ring_place(i, slices, moment),
                 Mode::Head => head_place(i, slices, moment),
                 Mode::Ink => ink_place(i, slices, moment),
             })
@@ -289,6 +334,21 @@ impl Mode {
                     + RIBBON_THROW * low * flare.min(1.0);
                 let lean = lean.min(PI / 2.0);
                 Place {
+                    direction: (along * lean.cos() + normal * lean.sin()).normalize(),
+                    ..place
+                }
+            }
+            Mode::Rings => {
+                let normal = place.origin.normalize_or(moment.axis);
+                let along = place.direction - normal * place.direction.dot(normal);
+                let along = along.normalize_or(place.direction);
+                let low = (1.0 - place.at).powi(2);
+                let lean = RING_LEAN - RING_HUG * energy.clamp(0.0, 1.0)
+                    + RING_THROW * low * flare.min(1.0);
+                let lean = lean.min(PI / 2.0);
+                let lift = RING_LIFT * (1.0 - energy.clamp(0.0, 1.0)).powi(2);
+                Place {
+                    origin: place.origin + normal * lift,
                     direction: (along * lean.cos() + normal * lean.sin()).normalize(),
                     ..place
                 }
@@ -390,6 +450,42 @@ fn ribbon_place(i: usize, slices: usize, moment: &Moment) -> Place {
     Place {
         origin: normal * moment.radius,
         direction: (along * RIBBON_LEAN.cos() + normal * RIBBON_LEAN.sin()).normalize(),
+        at,
+    }
+}
+
+/// Two ribbons a band on opposite sides of the orb at one latitude, so the
+/// pair winds into one ring of the band's colour. The bands alternate north
+/// and south of the equator, the bass nearest it and the highs towards the
+/// poles, so each hemisphere holds three rings with dark between them. Each
+/// leaves along the surface the way the swirl turns, leaning a little off
+/// it; [`Mode::steer`] sets the lean from the music.
+fn ring_place(i: usize, slices: usize, moment: &Moment) -> Place {
+    let band = i / 2;
+    let hemisphere = if band.is_multiple_of(2) { 1.0 } else { -1.0 };
+    let at = (band as f32 + 0.5) / slices as f32;
+    let f = i as f32;
+
+    let share = band as f32 / (slices - 1).max(1) as f32;
+    let latitude = hemisphere
+        * (RING_LATITUDE.0
+            + (RING_LATITUDE.1 - RING_LATITUDE.0) * share
+            + 0.04 * (moment.clock * 0.21 + f * 1.3).sin());
+    // The bands step round by the golden angle so no two roots line up,
+    // and a band's second ribbon sits opposite its first.
+    let longitude = moment.turn
+        + band as f32 * 2.39996
+        + if i.is_multiple_of(2) { 0.0 } else { PI }
+        + 0.1 * (moment.clock * 0.17 + f * 2.1).sin();
+
+    let (first, second) = across(moment.axis);
+    let normal = (first * longitude.cos() + second * longitude.sin()) * latitude.cos()
+        + moment.axis * latitude.sin();
+    let along = moment.axis.cross(normal).normalize_or(first);
+
+    Place {
+        origin: normal * moment.radius,
+        direction: (along * RING_LEAN.cos() + normal * RING_LEAN.sin()).normalize(),
         at,
     }
 }
@@ -509,6 +605,59 @@ mod tests {
     }
 
     #[test]
+    fn rings_leave_along_the_orb_and_steer_with_the_music() {
+        let mode = Mode::Rings;
+        let moment = moment(mode);
+        for place in mode.places(&moment) {
+            let normal = place.origin.normalize();
+            assert!((place.origin.length() - ORB_RADIUS).abs() < 1e-5);
+
+            // Along the surface the way the swirl turns, leaning off it.
+            let swirl = moment.axis.cross(normal);
+            assert!(place.direction.dot(swirl) > 0.0, "{place:?}");
+            let quiet = mode.steer(place, &moment, 0.0, 0.0).direction.dot(normal);
+            let loud = mode.steer(place, &moment, 1.0, 0.0).direction.dot(normal);
+            let thrown = mode.steer(place, &moment, 1.0, 1.0).direction.dot(normal);
+            assert!(loud < quiet, "a loud ribbon should hug the orb");
+
+            // A quiet ribbon's root sits off the skin, a loud one's on it.
+            let height =
+                |energy: f32| mode.steer(place, &moment, energy, 0.0).origin.length() - ORB_RADIUS;
+            assert!(
+                height(1.0).abs() < 1e-5,
+                "a full band's root is on the skin"
+            );
+            assert!(height(0.0) > height(0.5) && height(0.5) > height(1.0));
+            if place.at < 0.2 {
+                assert!(thrown > loud + 0.3, "a flare should tip it off: {thrown}");
+            } else {
+                assert!(thrown < 0.75, "a flare shouldn't spout it: {thrown}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_rings_band_pairs_opposite_at_one_latitude() {
+        // A band's two ribbons sit on opposite sides of the orb at the same
+        // height, and the bands take turns north and south.
+        let mode = Mode::Rings;
+        let moment = moment(mode);
+        let places = mode.places(&moment);
+        let height = |p: &Place| p.origin.normalize().dot(moment.axis);
+        for (band, pair) in places.chunks(2).enumerate() {
+            assert!(
+                (height(&pair[0]) - height(&pair[1])).abs() < 0.1,
+                "{pair:?}"
+            );
+            let north = height(&pair[0]) > 0.0;
+            assert_eq!(north, band.is_multiple_of(2), "band {band}");
+
+            let across = |p: &Place| p.origin - moment.axis * p.origin.dot(moment.axis);
+            assert!(across(&pair[0]).dot(across(&pair[1])) < 0.0, "{pair:?}");
+        }
+    }
+
+    #[test]
     fn the_heads_strands_trail_behind_it() {
         let mode = Mode::Head;
         let moment = moment(mode);
@@ -526,6 +675,6 @@ mod tests {
             assert_eq!(Mode::from_name(mode.name()), Some(mode));
         }
         assert_eq!(Mode::from_name("bars"), None);
-        assert_eq!(Mode::names(), "jets|row|ribbons|head|ink");
+        assert_eq!(Mode::names(), "jets|row|ribbons|rings|head|ink");
     }
 }

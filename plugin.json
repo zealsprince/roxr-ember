@@ -33,6 +33,7 @@
             { "value": "jets", "label": "Jets" },
             { "value": "row", "label": "Row" },
             { "value": "ribbons", "label": "Ribbons" },
+            { "value": "rings", "label": "Rings" },
             { "value": "head", "label": "Head" },
             { "value": "ink", "label": "Ink" }
           ],

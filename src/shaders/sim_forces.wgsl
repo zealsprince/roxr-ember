@@ -24,8 +24,57 @@
 const SKIN: f32 = 10.0;
 const SKIN_DECAY: f32 = 8.0;
 
+// How thick the band round the orb's equator a kick throws out is, as the
+// sine of its latitude, and how far out the throw reaches, in the orb's
+// radii. Up on the first, the ring is a fat belt; up on the second, it's
+// pushed further before it coasts.
+const RING_WIDTH: f32 = 0.12;
+const RING_REACH: f32 = 2.0;
+
 fn strength(id: vec3<i32>) -> f32 {
     return textureLoad(vorticity, clamped(id), 0).r;
+}
+
+// The orb's flow: the same swirl, held off the cube's faces along its
+// axis, and near the orb's skin the gas taken up whole, round it and slowly
+// out, away from the jets' roots.
+fn orb_flow(v_in: vec3<f32>, p: vec3<f32>, near_root: f32, dt: f32) -> vec3<f32> {
+    var v = v_in;
+    let axis = params.swirl_axis.xyz;
+    let off = p - axis * dot(p, axis);
+    let across = length(off);
+    if (across <= 0.5 || params.swirl_speed <= 0.0) {
+        return v;
+    }
+
+    let around = cross(axis, off) / across;
+    let reach = select(params.swirl_radius / across, across / params.swirl_radius, across < params.swirl_radius);
+    let target_speed = params.swirl_speed * reach;
+    var grip = params.swirl_grip;
+    if (params.swirl_height > 0.0) {
+        grip *= 1.0 - smoothstep(params.swirl_height, 2.0 * params.swirl_height, abs(dot(p, axis)));
+    }
+    v += around * (target_speed - dot(v, around)) * (1.0 - exp(-grip * dt));
+
+    let r = length(p);
+    if (params.orb_grip > 0.0 && params.radius > 0.0) {
+        let height = max(r - params.radius, 0.0);
+        let hold = (1.0 - smoothstep(0.4 * params.orb_shell, params.orb_shell, height)) * (1.0 - near_root);
+        let goal = around * target_speed + (p / r) * params.orb_peel * height;
+        v += (goal - v) * (1.0 - exp(-params.orb_grip * hold * dt));
+    }
+
+    // A kick throws the gas round the equator straight out as one ring:
+    // a floor on its outward speed in a thin band round the equator, fading
+    // out a little way off the orb so the ring leaves rather than streams.
+    if (params.ring > 0.0 && params.radius > 0.0) {
+        let out = p / r;
+        let latitude = dot(out, axis) / RING_WIDTH;
+        let near = 1.0 - smoothstep(params.radius, RING_REACH * params.radius, r);
+        let w = exp(-latitude * latitude) * near;
+        v += out * max(params.ring * w - dot(v, out), 0.0);
+    }
+    return v;
 }
 
 @compute @workgroup_size(4, 4, 4)
@@ -87,10 +136,14 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     // The swirl, a Rankine vortex round an axis through the centre that
     // tumbles slowly: solid turning inside its radius, falling off outside.
+    // The orb's flow is its own, so the other scenes' swirl stays as it was
+    // built, to the bit.
     let axis = params.swirl_axis.xyz;
     let off = p - axis * dot(p, axis);
     let across = length(off);
-    if (across > 0.5 && params.swirl_speed > 0.0) {
+    if (params.swirl_height > 0.0 || params.orb_grip > 0.0) {
+        v = orb_flow(v, p, near_root, dt);
+    } else if (across > 0.5 && params.swirl_speed > 0.0) {
         let around = cross(axis, off) / across;
         let reach = select(params.swirl_radius / across, across / params.swirl_radius, across < params.swirl_radius);
         let target_speed = params.swirl_speed * reach;

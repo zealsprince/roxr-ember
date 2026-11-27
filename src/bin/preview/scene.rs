@@ -13,7 +13,7 @@ use roxr_ember::gpu::Gpu;
 use roxr_ember::mode::Mode;
 use roxr_ember::render::Render;
 use roxr_ember::settings::{Chosen, Settings};
-use roxr_ember::sim::Sim;
+use roxr_ember::sim::{Sim, Tuning};
 use roxr_ember::slices::Reduce;
 use roxr_ember::spectrum::Snapshot;
 use roxr_ember::theme::{Colours, Hues, Palette, Theme};
@@ -165,7 +165,7 @@ impl Scene {
         theme.cover(setup.cover);
         theme.step(roxr_ember::theme::EASE);
 
-        let sim = Sim::with_mode(gpu, setup.mode);
+        let sim = Sim::with(gpu, Tuning::from_env(), setup.mode);
         let mut render = Render::new(gpu, width, height);
         render.set_mode(sim.mode());
         let mut camera = Camera::with_view(width as f32 / height as f32, setup.mode.view());
@@ -238,7 +238,7 @@ impl Scene {
     /// Clears the smoke and starts the simulation again.
     pub fn reset(&mut self) {
         self.fields = Fields::new(&self.gpu);
-        self.sim = Sim::with_mode(&self.gpu, self.sim.mode());
+        self.sim = Sim::with(&self.gpu, Tuning::from_env(), self.sim.mode());
     }
 
     /// The analysis and the mapping at `at` seconds into the track, with no

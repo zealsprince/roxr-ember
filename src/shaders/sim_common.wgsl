@@ -58,6 +58,31 @@ struct Params {
     // the dark sphere, 0 for the orb the ribbons hug.
     skin: f32,
 
+    // How far across a jet reaches in its widths, 0 for no limit; how far
+    // along the axis the swirl reaches in cells, 0 for the whole cube; the
+    // orb's grip, a rate a second; how far it reaches off the skin, in
+    // cells; and how fast its flow carries gas out, a rate a second on the
+    // height above the skin. The grip is 0 but for the orb.
+    jet_reach: f32,
+    swirl_height: f32,
+    orb_grip: f32,
+    orb_shell: f32,
+    orb_peel: f32,
+    // 1 when the particles ride the gas as tracers, 0 when they take up
+    // its speed at their drag.
+    trace: f32,
+    // How much of the particles' motion across the circles of latitude
+    // round the orb is taken out, 0..1, and how far out from the orb's
+    // centre that reaches, in cells. 0 but for the orb.
+    latitude_hold: f32,
+    latitude_reach: f32,
+    // How fast a kick throws the gas round the orb's equator straight out,
+    // in cells a second, 0 with no kick and but for the orb.
+    ring: f32,
+    pad_a: f32,
+    pad_b: f32,
+    pad_c: f32,
+
     // xyz the origin in cells from the centre, w the energy, a flare over 1.
     origins: array<vec4<f32>, 12>,
     // xyz the unit direction, w the speed in cells a second.
@@ -100,6 +125,9 @@ fn jet(e: u32, p: vec3<f32>) -> f32 {
     }
 
     let across = length(d - dir * along) / params.jet_width;
+    if (params.jet_reach > 0.0 && across > params.jet_reach) {
+        return 0.0;
+    }
     let swell = select(0.0, 0.6 * params.jet_depth, params.radius <= 0.0);
     let start = smoothstep(-1.5, swell, along);
     let end = 1.0 - smoothstep(0.4 * params.jet_depth, params.jet_depth, along);

@@ -52,6 +52,16 @@ const SPECTRUM: [Vec3; STOPS] = [
 const RIBBON_HUES: [f32; STOPS] = [
     70.0, 55.0, 40.0, 25.0, 5.0, 345.0, 325.0, 305.0, 285.0, 265.0, 245.0, 225.0,
 ];
+/// The rings run round the wheel by latitude, not by band: from the south
+/// pole to the north, blue, violet, red, orange, gold and green. The bands
+/// take turns north and south, so the bass's orange sits by the equator
+/// between the next two bands' red and gold, and the rings that pile up
+/// edge on at the orb's limb are neighbours on the wheel and sum to a warm
+/// colour. Laid fire to ice by band, as the ribbons are, the limb summed to
+/// one pink; round the wheel by band, to white.
+const RING_HUES: [f32; STOPS] = [
+    48.0, 40.0, 18.0, 10.0, 88.0, 80.0, 318.0, 310.0, 158.0, 150.0, 258.0, 250.0,
+];
 /// The head is fire trailing verdigris: an orange and gold core for the low
 /// end, its fringe green through teal to cyan for the highs.
 const HEAD_HUES: [f32; STOPS] = [
@@ -167,6 +177,7 @@ impl Look {
         let hues = match mode {
             Mode::Jets | Mode::Row => return Look::DEFAULT,
             Mode::Ribbons => RIBBON_HUES,
+            Mode::Rings => RING_HUES,
             Mode::Head => HEAD_HUES,
             Mode::Ink => INK_HUES,
         };
@@ -953,7 +964,7 @@ mod tests {
         assert_eq!(Look::own(Mode::Jets), Look::DEFAULT);
         assert_eq!(Look::own(Mode::Row), Look::DEFAULT);
 
-        let looks = [Mode::Ribbons, Mode::Head, Mode::Ink].map(Look::own);
+        let looks = [Mode::Ribbons, Mode::Rings, Mode::Head, Mode::Ink].map(Look::own);
         for (i, look) in looks.iter().enumerate() {
             assert_ne!(look.jets, SPECTRUM);
             for other in &looks[i + 1..] {
@@ -966,10 +977,13 @@ mod tests {
             }
         }
 
-        // The ribbons burn at the bottom and run cold at the top.
-        let ribbons = Look::own(Mode::Ribbons);
-        assert!(ribbons.jet(0.05).x > ribbons.jet(0.05).z);
-        assert!(ribbons.jet(0.95).z > ribbons.jet(0.95).x);
+        // The ribbons and the rings burn at the bottom and run cold at the
+        // top.
+        for mode in [Mode::Ribbons, Mode::Rings] {
+            let look = Look::own(mode);
+            assert!(look.jet(0.05).x > look.jet(0.05).z, "{mode:?}");
+            assert!(look.jet(0.95).z > look.jet(0.95).x, "{mode:?}");
+        }
     }
 
     #[test]

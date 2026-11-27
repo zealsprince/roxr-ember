@@ -45,7 +45,7 @@ const USAGE: &str = "usage: roxr-ember-preview [FILE] [--mute] [--no-audio-devic
        roxr-ember-preview FILE --row SECONDS
 LOOK:  [--cover IMAGE | --no-cover] [--palette #ACCENT,#HIGHLIGHT[,#BACKGROUND]] [--colours cover|palette|own]
        [--mode MODE] [--no-beat] [--no-spectrum] [--reduce peak|mean] [--set KEY=VALUE[@SECONDS]]...
-MODE:  jets|row|ribbons|head|ink
+MODE:  jets|row|ribbons|rings|head|ink
 KEY:   mode, colours, wild (0 to 100), camera_drift (true or false)";
 
 /// What the command line asked for.
@@ -311,7 +311,7 @@ fn run() -> Result<(), String> {
     };
 
     eprintln!(
-        "drag to orbit, space pauses the audio, R resets the smoke, M or 1 to 5 change the mode, Escape quits"
+        "drag to orbit, space pauses the audio, R resets the smoke, M or 1 to 6 change the mode, Escape quits"
     );
     window::run(track, clock, setup)
 }

@@ -177,7 +177,51 @@ pub struct Tuning {
     /// sheet dims as one. Up, jets die near the root; down, they glow out
     /// to the fade.
     pub particle_decay: f32,
+
+    /// How far across a jet reaches, in its widths, or 0 for no limit. A
+    /// jet holds the gas it covers to at least its speed along it, which
+    /// stops any gas there that runs against it, and its cover only fades
+    /// across it, so with no limit it reaches some nine widths.
+    pub jet_reach: f32,
+    /// How far along the swirl's axis either way the swirl reaches before
+    /// it fades out, in sides, or 0 for a swirl through the whole cube.
+    pub swirl_height: f32,
+    /// How fast the gas round the orb takes up the orb's own flow whole,
+    /// across and out as well as round, a rate a second; 0 for none.
+    pub orb_grip: f32,
+    /// How far off the orb's skin that grip reaches, in sides, fading out.
+    pub orb_shell: f32,
+    /// How fast the orb's flow carries gas out, as a rate a second on its
+    /// height above the skin.
+    pub orb_peel: f32,
+    /// How much of `orb_shell` the level at full takes away, 0..1, so a
+    /// loud passage lets the gas go nearer the skin.
+    pub level_release: f32,
+    /// Whether the particles ride the gas exactly, stepped at the midpoint,
+    /// in place of taking up its speed at `particle_drag`. A particle that
+    /// lags the gas round a tight curve drifts out of it.
+    pub particle_trace: bool,
+    /// How much of a particle's motion across the circles of latitude round
+    /// the orb is taken out, 0..1, and how far out from the orb's centre
+    /// that reaches, in sides. 0 for none.
+    pub latitude_hold: f32,
+    pub latitude_reach: f32,
+    /// How fast a full kick throws the gas round the orb's equator out, in
+    /// sides a second, 0 for none.
+    pub ring_speed: f32,
+
+    /// Whether the jets scene runs on [`jets_cut`], a jet's hold cut at a
+    /// few widths and the scene retuned round it, in place of the tuning it
+    /// shipped with. [`JETS_CUT`] unless a debug override says otherwise.
+    pub jets_cut: bool,
 }
+
+/// Whether the jets scene runs with a jet's hold on the gas cut at a few
+/// widths, on the tuning retuned for it. Off, the jets run as they shipped,
+/// where each jet's velocity floor reaches across a slab through the whole
+/// volume and deletes any flow running against it. Flipping this is all
+/// that putting the cut in takes.
+pub const JETS_CUT: bool = false;
 
 impl Default for Tuning {
     fn default() -> Tuning {
@@ -233,15 +277,46 @@ impl Default for Tuning {
             particle_turbulence: 0.015,
             particle_scale: 0.018,
             particle_decay: 0.3,
+
+            jet_reach: 0.0,
+            swirl_height: 0.0,
+            orb_grip: 0.0,
+            orb_shell: 0.0,
+            orb_peel: 0.0,
+            level_release: 0.0,
+            particle_trace: false,
+            latitude_hold: 0.0,
+            latitude_reach: 0.0,
+            ring_speed: 0.0,
+
+            jets_cut: JETS_CUT,
         }
     }
 }
 
-/// A mode's take on the tuning. The jets and the row run on it as given;
-/// the others change what their scene needs and keep the limits and the
-/// iterations, which the pipelines are built on.
+impl Tuning {
+    /// The default tuning with the debug overrides the preview and the
+    /// examples take from the environment: `EMBER_JETS_CUT=1` runs the jets
+    /// on [`jets_cut`] and `EMBER_JETS_CUT=0` as they shipped, whatever
+    /// [`JETS_CUT`] says. The renderer rox runs never calls this.
+    pub fn from_env() -> Tuning {
+        let mut tuning = Tuning::default();
+        match std::env::var("EMBER_JETS_CUT").as_deref() {
+            Ok("1") => tuning.jets_cut = true,
+            Ok("0") => tuning.jets_cut = false,
+            _ => {}
+        }
+        tuning
+    }
+}
+
+/// A mode's take on the tuning. The row, and the jets unless they run on
+/// [`jets_cut`], run on it as given; the others change what their scene
+/// needs and keep the limits and the iterations, which the pipelines are
+/// built on.
 pub fn tuning_for(mode: Mode, base: Tuning) -> Tuning {
     match mode {
+        Mode::Jets if base.jets_cut => jets_cut(base),
         Mode::Jets | Mode::Row => base,
 
         // A hard swirl peaking just off the orb's skin, which the ribbons
@@ -271,6 +346,86 @@ pub fn tuning_for(mode: Mode, base: Tuning) -> Tuning {
             calm_root: 0.05,
             turbulence: 3.0,
             kick_turbulence: 4.0,
+            cooling: 0.7,
+            ..base
+        },
+
+        // The ribbons' orb with its gas held to the spin: a jet's hold ends a
+        // few widths out, the spin ends short of the faces, the gas at the
+        // skin turns with the orb and the particles ride it exactly, so
+        // each band winds into a ring of its own.
+        Mode::Rings => Tuning {
+            // Narrow, and slower than the swirl at the skin, so each ribbon
+            // leaves as a band and the spin winds it before it gets away.
+            // Up, neighbouring rings on a hemisphere merge into one sheath;
+            // down, each is a thin cord with dark either side.
+            jet_width: 0.018,
+            jet_depth: 0.05,
+            jet_speed: 0.08,
+            // What a loud band adds. Up, the rings carry further out
+            // before the stirring takes them; down, they stay in a tight
+            // coil round the orb.
+            band_speed: 0.65,
+            flare_speed: 0.9,
+            // Up, the orb's spin is fierce even in a quiet passage; down,
+            // the ribbons only wind when the mids come in.
+            swirl_speed: 0.28,
+            mid_swirl: 0.32,
+            kick_swirl: 0.3,
+            // Just outside the orb: the spin is fastest at its skin and
+            // falls off beyond, which is what peels the ribbons away.
+            swirl_radius: 0.12,
+            swirl_grip: 5.0,
+            swirl_tumble: 0.05,
+            // A jet's hold on the gas ends three widths from its axis.
+            // With none, each jet stopped the swirl dead across a slab
+            // through the whole orb, wherever the swirl ran against it.
+            jet_reach: 3.0,
+            // The spin ends short of the cube's faces along its axis. Run
+            // through to the faces, it sucked gas in down the axis from both
+            // ends, onto the orb's poles and out round its equator, and the
+            // ribbons left as streams in that plane.
+            swirl_height: 0.2,
+            // How hard the orb holds the gas at its skin to its spin, and
+            // how far out the hold reaches before it lets go, in sides. Up
+            // on the grip or the reach, every ribbon winds more turns before
+            // it peels; down, they unwind into a spiral sooner.
+            orb_grip: 30.0,
+            orb_shell: 0.05,
+            // How fast the orb lets its gas drift out, the further out the
+            // faster. Up, the ribbons spiral away in a turn; down, they wrap
+            // the orb tight for several.
+            orb_peel: 0.2,
+            // How much of the hold a loud passage lets go. Up, the rings
+            // breathe out across the frame when the music swells and pull
+            // back in when it thins; zero, they keep one size whatever plays.
+            level_release: 0.9,
+            // The particles ride the gas exactly. Taking up its speed at a
+            // drag, they lagged it round the orb and were flung off the
+            // ribbons they drew.
+            particle_trace: true,
+            // How much the particles near the orb keep to their latitude,
+            // and how far out. Up, each band winds at its own latitude with
+            // dark between and spirals off along its own cone; zero, the
+            // orb's pump flattens every ribbon into one sheet round its
+            // equator, which piles them into a white ring at the limb.
+            latitude_hold: 1.0,
+            latitude_reach: 0.3,
+            // How fast a kick throws the gas round the equator out as a
+            // ring. Up, the ring flies to the frame's edge; down, a kick
+            // only swells the equator's coil. At half this it barely read
+            // on real music.
+            ring_speed: 0.9,
+            // The ribbons stay smooth for this far off the orb before the
+            // stirring takes them. Up, longer clean bands; down, they fray
+            // on the skin.
+            calm_root: 0.05,
+            // How hard the stirring tears the ribbons. Up, what peels off
+            // the orb frays into a haze that fills the frame; down, it
+            // leaves as a strand that keeps its colour.
+            turbulence: 1.0,
+            high_turbulence: 0.5,
+            kick_turbulence: 2.0,
             cooling: 0.7,
             ..base
         },
@@ -341,6 +496,38 @@ pub fn tuning_for(mode: Mode, base: Tuning) -> Tuning {
     }
 }
 
+/// The jets with a jet's hold on the gas cut at three widths, retuned so
+/// the scene keeps its framing and its feel. With the hold uncut, every jet
+/// held a slab through the whole volume to at least its speed along it,
+/// which deleted the flow running against it: the return flow between the
+/// jets, and the curls the confinement and the stirring made out there.
+/// Cut, that flow lives, the gas carries some three quarters more energy and
+/// the jets entrain more and reach further, so what drives them comes down.
+pub fn jets_cut(base: Tuning) -> Tuning {
+    Tuning {
+        // A jet's hold on the gas ends three widths from its axis.
+        jet_reach: 3.0,
+        // What a loud band adds to a jet's speed, down from 0.6: with the
+        // return flow alive a loud jet carried its gas past the fade. Up,
+        // the loud jets reach the frame's edge again; down, a drop moves
+        // them less.
+        band_speed: 0.5,
+        // The stirring and the confinement, down from 2.5, 1.5 and 4.0:
+        // the curls they make out between the jets now last, and at the
+        // shipped strength the gas between the jets went to haze.
+        // Up, more wisps and a fuller, foggier frame; down, smoother jets
+        // with darker gaps.
+        turbulence: 1.8,
+        confinement: 2.0,
+        high_confinement: 3.2,
+        // Drag on all motion, up from 0.6, so the energy the cut frees
+        // settles instead of piling up. Up, the gas stalls nearer the
+        // sphere; down, it keeps rolling round the frame.
+        velocity_decay: 0.85,
+        ..base
+    }
+}
+
 /// How long the orb's and the head's colour takes to follow where the music
 /// sits on the spectrum, to 1/e in seconds. Down, it flickers between the
 /// look's colours on every hit; up, it only turns with whole passages.
@@ -365,7 +552,7 @@ const HEAD_FLARE: f32 = 0.8;
 const HEAD_IDLE: f32 = 0.45;
 
 /// What a mode's scene centres on, as the draw and the camera see it: the
-/// ribbons' orb or the head, where it is, how big, what colour it burns and
+/// orb or the head, where it is, how big, what colour it burns and
 /// how hard.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Focus {
@@ -445,6 +632,23 @@ struct Params {
     fade_power: f32,
     /// How hard the sphere's cold skin kills gas that spreads over it.
     skin: f32,
+
+    /// In widths, cells, a rate, cells and a rate: as the tuning's of the
+    /// same names.
+    jet_reach: f32,
+    swirl_height: f32,
+    orb_grip: f32,
+    orb_shell: f32,
+    orb_peel: f32,
+    /// 1 when the particles ride the gas as tracers.
+    trace: f32,
+    /// A share and cells, as the tuning's of the same names.
+    latitude_hold: f32,
+    latitude_reach: f32,
+    /// The kick's throw round the orb's equator, in cells a second.
+    ring: f32,
+    /// Holds the arrays below to WGSL's 16-byte alignment.
+    pad: [f32; 3],
 
     /// xyz the origin in cells from the centre, w the energy.
     origins: [[f32; 4]; MAX_JETS],
@@ -648,6 +852,25 @@ impl Sim {
     pub fn set_mode(&mut self, mode: Mode) {
         self.mode = mode;
         self.tuning = tuning_for(mode, self.base);
+    }
+
+    /// The unit axis the swirl turned round on the last step.
+    pub fn axis(&self) -> Vec3 {
+        self.axis
+    }
+
+    /// The tuning the current mode runs on.
+    pub fn tuning(&self) -> Tuning {
+        self.tuning
+    }
+
+    /// Changes the current mode's tuning in place, for instruments that
+    /// switch one force off at a time. A change of mode puts the mode's own
+    /// back. The iterations stay at most what the sim was made with, since
+    /// the timer has room for that many passes.
+    pub fn tune(&mut self, change: impl FnOnce(&mut Tuning)) {
+        change(&mut self.tuning);
+        self.tuning.iterations = self.tuning.iterations.clamp(1, self.base.iterations);
     }
 
     /// What the scene centres on, for the modes that have one.
@@ -1036,7 +1259,7 @@ impl Sim {
         let colour = self.look.jet(self.sits);
 
         match self.mode {
-            Mode::Ribbons => Some(Focus {
+            Mode::Ribbons | Mode::Rings => Some(Focus {
                 centre: Vec3::ZERO,
                 radius: self.radius(),
                 colour,
@@ -1130,6 +1353,17 @@ impl Sim {
             particles: PARTICLES,
             fade_power: self.mode.fade_power(),
             skin: if self.mode == Mode::Jets { 1.0 } else { 0.0 },
+
+            jet_reach: t.jet_reach,
+            swirl_height: t.swirl_height * cells,
+            orb_grip: t.orb_grip,
+            orb_shell: t.orb_shell * (1.0 - t.level_release * drive.level) * cells,
+            orb_peel: t.orb_peel,
+            trace: if t.particle_trace { 1.0 } else { 0.0 },
+            latitude_hold: t.latitude_hold,
+            latitude_reach: t.latitude_reach * cells,
+            ring: t.ring_speed * self.kick * cells,
+            pad: [0.0; 3],
 
             origins,
             directions,
@@ -1435,6 +1669,30 @@ mod tests {
     }
 
     #[test]
+    fn the_jets_cut_takes_the_jets_alone() {
+        // Off, the jets run on the base tuning as given; on, on their cut
+        // tuning, and no other mode sees the switch.
+        let off = Tuning {
+            jets_cut: false,
+            ..Tuning::default()
+        };
+        let on = Tuning {
+            jets_cut: true,
+            ..off
+        };
+        assert_eq!(tuning_for(Mode::Jets, off).jet_reach, 0.0);
+        assert_eq!(tuning_for(Mode::Jets, off).band_speed, off.band_speed);
+        assert_eq!(tuning_for(Mode::Jets, on).jet_reach, 3.0);
+        assert!(tuning_for(Mode::Jets, on).band_speed < off.band_speed);
+        for mode in Mode::ALL.into_iter().filter(|&m| m != Mode::Jets) {
+            let (a, b) = (tuning_for(mode, off), tuning_for(mode, on));
+            assert_eq!(a.jet_reach, b.jet_reach, "{mode:?}");
+            assert_eq!(a.band_speed, b.band_speed, "{mode:?}");
+            assert_eq!(a.turbulence, b.turbulence, "{mode:?}");
+        }
+    }
+
+    #[test]
     fn stays_finite_bounded_and_out_of_the_sphere() {
         let Some(gpu) = gpu() else { return };
         let mut fields = Fields::new(&gpu);
@@ -1696,7 +1954,7 @@ mod tests {
             assert_eq!(sim.emitters().len(), mode.emitters());
             assert_eq!(
                 sim.focus().is_some(),
-                matches!(mode, Mode::Ribbons | Mode::Head)
+                matches!(mode, Mode::Ribbons | Mode::Rings | Mode::Head)
             );
 
             let smoke = read_volume(&gpu, fields.smoke.read());
@@ -1724,7 +1982,7 @@ mod tests {
                 assert!(p.position.abs().max_element() <= 0.5, "{mode:?} {p:?}");
                 // A particle born before a switch may sit inside a sphere
                 // the new mode added, and is pushed out on its next step.
-                if mode != Mode::Ribbons {
+                if !matches!(mode, Mode::Ribbons | Mode::Rings) {
                     assert!(p.position.length() >= radius * 0.99, "{mode:?} {p:?}");
                 }
             }
@@ -1736,7 +1994,7 @@ mod tests {
         // The smoke's centre of mass stays on the orb's equator and in the
         // ink's middle, give or take the jets' own lopsidedness.
         let Some(gpu) = gpu() else { return };
-        for mode in [Mode::Ribbons, Mode::Ink] {
+        for mode in [Mode::Ribbons, Mode::Rings, Mode::Ink] {
             let mut fields = Fields::new(&gpu);
             let mut sim = Sim::with_mode(&gpu, mode);
             let loud = Drive {

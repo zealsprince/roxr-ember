@@ -26,7 +26,7 @@ use roxr_ember::gpu::Gpu;
 use roxr_ember::mode::Mode;
 use roxr_ember::readback::padded_row;
 use roxr_ember::render::Render;
-use roxr_ember::sim::Sim;
+use roxr_ember::sim::{Sim, Tuning};
 use roxr_ember::theme::Look;
 use roxr_ember::wire::{Mapper, PoolEntry};
 
@@ -259,7 +259,7 @@ fn main() {
         .and_then(|i| Mode::from_name(args.get(i + 1)?))
         .unwrap_or_default();
     let mut fields = Fields::new(&gpu);
-    let mut sim = Sim::with_mode(&gpu, mode);
+    let mut sim = Sim::with(&gpu, Tuning::from_env(), mode);
     let mut render = Render::new(&gpu, width, height);
     render.set_mode(sim.mode());
     let look = Look::own(mode);
