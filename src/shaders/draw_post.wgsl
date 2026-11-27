@@ -58,36 +58,48 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     if (paper > 0.0) {
         let body = textureLoad(hdr, vec2<i32>(id.xy), 0).a;
         let light = (scene + glow * params.bloom.z * params.print.w) * params.post.x * max(vignette, 0.0);
-        let printed = print(aces(clamp(finite(light), vec3<f32>(0.0), vec3<f32>(64.0))), glow, body);
+        let printed = print(clamp(finite(light), vec3<f32>(0.0), vec3<f32>(64.0)), glow, body);
         encoded = mix(encoded, srgb(printed) + vec3<f32>(grain), paper);
     }
 
     textureStore(output, vec2<i32>(id.xy), vec4<f32>(clamp(encoded, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0));
 }
 
-// How faint light lifts into a wash: the brightness the dark would show is
-// raised to this before it soaks the paper. Down, the faintest wisps print
-// as visible stains; at 1, a thin veil that glows on the dark is all but
-// lost on paper.
-const PRINT_LIFT: f32 = 0.6;
-// The brightness past which light that burns towards white on the dark
-// burns dark on paper instead. Down, more of each jet's body darkens; up,
-// only the hottest roots.
-const PRINT_CORE: f32 = 0.55;
+// How faint light lifts into a wash: the light's strength is raised to this
+// before it soaks the paper. Down, the faintest wisps print as visible
+// stains; at 1, a thin veil that glows on the dark is all but lost on paper.
+const PRINT_LIFT: f32 = 0.7;
+// The light at which the pigment is half as deep as it gets. The strength
+// is light over light plus this, which never reaches 1, so a dense stroke
+// keeps getting deeper by less and less and its strands still show in it.
+// Taken from the film curve's output, which tops out at 1, every stroke past
+// a modest brightness printed as one flat tone. Up, the print is paler and
+// only the densest gas goes deep; down, more of it does.
+const PRINT_KNEE: f32 = 0.6;
+// The strength past which light that burns towards white on the dark burns
+// dark on paper instead. Down, more of each jet's body darkens; up, only
+// the hottest roots.
+const PRINT_CORE: f32 = 0.6;
 
-// What `lit`, the colour the dark would show, prints as on the ground, with
-// `glow` the bloom round it and `body` the share of the sphere's own body
-// under it. What burns white on the dark has lost its hue to the white, so
-// there the pigment takes the hue of the glow round it: a jet's hot root
-// prints as the deepest shade of its own colour, not a grey blot.
+// What `lit`, the linear light the dark would show, prints as on the ground,
+// with `glow` the bloom round it and `body` the share of the sphere's own
+// body under it, deeper towards its middle. What burns white on the dark has
+// lost its hue to the white, so there the pigment takes the hue of the glow
+// round it: a jet's hot root prints as the deepest shade of its own colour,
+// not a grey blot.
 fn print(lit: vec3<f32>, glow: vec3<f32>, body: f32) -> vec3<f32> {
     let peak = max(lit.r, max(lit.g, lit.b));
-    let strength = pow(peak, PRINT_LIFT);
+    let strength = pow(peak / (peak + PRINT_KNEE), PRINT_LIFT);
     let around = glow / max(max(glow.r, max(glow.g, glow.b)), 1e-4);
-    let hue = mix(lit / max(peak, 1e-4), around, smoothstep(PRINT_CORE, 1.0, peak));
+    let hot = smoothstep(PRINT_CORE, 1.0, strength);
+    let hue = mix(lit / max(peak, 1e-4), around, hot);
 
     let soak = (vec3<f32>(1.0) - hue) * strength * params.print.x;
-    let grey = strength * params.print.y + params.print.z * smoothstep(PRINT_CORE, 1.0, peak);
-    let ground = params.ground.rgb * (1.0 - params.pulse.w * body);
+    let grey = strength * params.print.y + params.print.z * hot * hot;
+
+    // The sphere is the ground sunk into the page: its own colour deepened
+    // and richer, more so towards its middle, never a black disc.
+    let sunk = params.pulse.w * body;
+    let ground = pow(params.ground.rgb, vec3<f32>(1.0 + 3.0 * sunk)) * (1.0 - 0.45 * sunk);
     return ground * exp(-(soak + vec3<f32>(grey)));
 }

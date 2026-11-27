@@ -91,6 +91,17 @@ struct Params {
     // along the gas's age each has reached in seconds, y and w how strong.
     waves: array<vec4<f32>, 2>,
 
+    // The drain: x how fast it draws the gas in, as convergence a second at
+    // its heart; y how far it reaches, in cells, off the sphere's skin or
+    // round its centre; z how far below the centre along the swirl's axis
+    // its centre sits, in cells, with no sphere; w 1 when what reaches it
+    // vanishes. All 0 but for the scenes with a hole.
+    drain: vec4<f32>,
+    // The motes: x 1 when they fly; y how fast they fall towards the drain,
+    // in sides a second; z the radius they're born at, in sides; w 1 when
+    // they're born round a disc across the swirl's axis, 0 over a sphere.
+    motes: vec4<f32>,
+
     // xyz the origin in cells from the centre, w the energy, a flare over 1.
     origins: array<vec4<f32>, 12>,
     // xyz the unit direction, w the speed in cells a second.
@@ -140,6 +151,19 @@ fn jet(e: u32, p: vec3<f32>) -> f32 {
     let start = smoothstep(-1.5, swell, along);
     let end = 1.0 - smoothstep(0.4 * params.jet_depth, params.jet_depth, along);
     return exp(-across * across) * start * end;
+}
+
+// How much of the drain's pull lands at p, 0..1: a shell over the sphere's
+// skin, or with no sphere a ball below the centre on the swirl's axis.
+fn drained(p: vec3<f32>) -> f32 {
+    if (params.drain.x <= 0.0) {
+        return 0.0;
+    }
+    if (params.radius > 0.0) {
+        return 1.0 - smoothstep(0.0, params.drain.y, length(p) - params.radius);
+    }
+    let heart = -params.swirl_axis.xyz * params.drain.z;
+    return 1.0 - smoothstep(0.4 * params.drain.y, params.drain.y, distance(p, heart));
 }
 
 // How far into the fade towards the faces p is, 0..1, by the mode's norm.

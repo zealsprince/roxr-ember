@@ -36,6 +36,12 @@ pub const PARTICLE_BYTES: u64 = 32;
 /// sparks still in flight, which vanish mid-streak.
 pub const SPARKS: u32 = 1 << 16;
 
+/// Motes, the slow faint dust a scene with a hole has drifting into it, laid
+/// out as the particles are in a buffer of their own. Each lives until the
+/// hole takes it and is born again at the edge, so this many is how many
+/// there are. Up, the dust thickens to a haze; down, a few specks.
+pub const MOTES: u32 = 1 << 14;
+
 /// xyz in cells per second.
 pub const VELOCITY: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// r density, g heat, and in b and a the colour as Oklab's a and b, each
@@ -122,6 +128,8 @@ pub struct Fields {
     pub particles: wgpu::Buffer,
     /// The sparks, [`SPARKS`] of the same.
     pub sparks: wgpu::Buffer,
+    /// The motes, [`MOTES`] of the same.
+    pub motes: wgpu::Buffer,
 }
 
 impl Fields {
@@ -142,6 +150,12 @@ impl Fields {
             sparks: gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("sparks"),
                 size: u64::from(SPARKS) * PARTICLE_BYTES,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            }),
+            motes: gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("motes"),
+                size: u64::from(MOTES) * PARTICLE_BYTES,
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             }),

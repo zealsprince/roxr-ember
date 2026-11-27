@@ -16,10 +16,6 @@ use crate::mode::View;
 /// run off the frame and the sphere is a small dark heart in them.
 const DISTANCE: f32 = 0.85;
 
-/// How far the eye sits in front of a scene: further back, so a row along
-/// the bottom fits whole with its columns above it.
-const FRONT_DISTANCE: f32 = 1.2;
-
 /// The idle turn, in radians a second: a full orbit in about two minutes.
 const IDLE_TURN: f32 = TAU / 120.0;
 
@@ -35,8 +31,9 @@ const BOB_RATE: f32 = 0.21;
 const TUMBLE: f32 = 1.1;
 const TUMBLE_PERIOD: f32 = 170.0;
 
-/// How far a front view sways from side to side, in radians.
-const SWAY: f32 = 0.25;
+/// How far a front view sways from side to side, in radians. Up, the meter
+/// swings out of the frame at either end, as it did at 0.25.
+const SWAY: f32 = 0.1;
 
 /// How far the eye sits from the orb in an orbit, and how high above its
 /// equator it rides, in radians. Up on the height, the orb's pole and its
@@ -60,6 +57,28 @@ const DRIFT_DISTANCE: f32 = 1.05;
 /// the picture from shaking with the head's turns.
 const FOLLOW_SHARE: f32 = 0.7;
 const FOLLOW_EASE: f32 = 1.4;
+
+/// How far either side of the middle a front view keeps in frame across the
+/// picture's width, in sides, and how high above the centre it aims. The
+/// eye comes as close as that allows, so a wide pane fills with the row and
+/// a square or tall one steps back to keep it whole.
+const FRONT_WIDTH: f32 = 0.52;
+const FRONT_AIM: f32 = -0.03;
+
+/// How low a wide view rides over the middle, in radians, and how far out.
+/// Low, so a cord climbing reads as climbing; close, so cords roaming the
+/// volume run off the frame's edges.
+const WIDE_PITCH: f32 = 0.22;
+const WIDE_DISTANCE: f32 = 0.78;
+
+/// How far either side of the middle a funnel view keeps across the width,
+/// in sides: the whirlpool's rim and a little of its spray. Its slant over
+/// the whirlpool in a wide picture and in a tall one, in radians: steeper in
+/// a tall pane, so the round rim fills its height instead of a thin band
+/// across the middle. And how far it sways, in radians.
+const FUNNEL_WIDTH: f32 = 0.42;
+const FUNNEL_PITCH: (f32, f32) = (0.62, 1.1);
+const FUNNEL_SWAY: f32 = 0.12;
 
 /// A drag across the whole target turns the orbit this far, in radians.
 const DRAG_YAW: f32 = TAU * 0.6;
@@ -189,6 +208,7 @@ impl Camera {
 
         let aim = match self.view {
             View::Follow => self.follow * FOLLOW_SHARE,
+            View::Front => Vec3::Y * FRONT_AIM,
             _ => Vec3::ZERO,
         };
         self.target += (aim - self.target) * (1.0 - (-dt / FOLLOW_EASE).exp());
@@ -211,6 +231,19 @@ impl Camera {
                 let pitch = (PITCH + bob + self.offset.y).clamp(-PITCH_LIMIT, PITCH_LIMIT);
                 (sway + self.offset.x, pitch)
             }
+            View::Wide => {
+                let bob = BOB * (self.clock * BOB_RATE * 0.5 * TAU).sin();
+                let pitch = (WIDE_PITCH + bob + self.offset.y).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+                (self.turn + self.offset.x, pitch)
+            }
+            View::Funnel => {
+                let sway = FUNNEL_SWAY * (self.clock * TAU / 70.0).sin();
+                let tall = ((1.0 - self.aspect) / 0.5).clamp(0.0, 1.0);
+                let slant = FUNNEL_PITCH.0 + (FUNNEL_PITCH.1 - FUNNEL_PITCH.0) * tall;
+                let bob = BOB * (self.clock * BOB_RATE * TAU).sin();
+                let pitch = (slant + bob + self.offset.y).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+                (sway + self.offset.x, pitch)
+            }
             View::Orbit | View::Follow | View::Drift => {
                 let bob = 2.0 * BOB * (self.clock * BOB_RATE * 0.5 * TAU).sin();
                 let pitch = (ORBIT_PITCH + bob + self.offset.y).clamp(-PITCH_LIMIT, PITCH_LIMIT);
@@ -220,7 +253,9 @@ impl Camera {
 
         let distance = match self.view {
             View::Tumble => DISTANCE,
-            View::Front => FRONT_DISTANCE,
+            View::Front => self.fit(FRONT_WIDTH),
+            View::Wide => WIDE_DISTANCE,
+            View::Funnel => self.fit(FUNNEL_WIDTH),
             View::Orbit => ORBIT_DISTANCE,
             View::Follow => FOLLOW_DISTANCE,
             View::Drift => DRIFT_DISTANCE,
@@ -228,6 +263,14 @@ impl Camera {
         let turn = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(-pitch);
         self.eye = self.target + turn * Vec3::new(0.0, 0.0, distance);
         self.up = turn * Vec3::Y;
+    }
+
+    /// How far back the eye sits to keep `half` sides either side of what it
+    /// looks at across the picture's width. A tall picture keeps a square
+    /// one's width, see [`Camera::fov`], so it steps back as far as that.
+    fn fit(&self, half: f32) -> f32 {
+        let across = (self.fov() * 0.5).tan() * self.aspect.min(16.0 / 9.0);
+        half / across.max(1e-3)
     }
 
     /// The vertical field of view the picture is drawn with. In a picture

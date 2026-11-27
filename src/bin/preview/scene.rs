@@ -137,7 +137,7 @@ pub fn values(settings: &Settings) -> Values {
     values.insert("trail_colour".into(), settings.trail.name().into());
     values.insert("trail_length".into(), f64::from(settings.trails).into());
     values.insert("pulse".into(), f64::from(settings.pulse).into());
-    values.insert("sparks".into(), settings.sparks.into());
+    values.insert("sparks".into(), f64::from(settings.sparks).into());
     values.insert("camera_drift".into(), settings.drift.into());
     values
 }

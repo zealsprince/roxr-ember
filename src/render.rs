@@ -15,7 +15,7 @@ use glam::Vec3;
 
 use crate::camera::Camera;
 use crate::drive::Drive;
-use crate::fields::{Fields, N, PARTICLES, SPARKS, SPHERE_RADIUS};
+use crate::fields::{Fields, MOTES, N, PARTICLES, SPARKS, SPHERE_RADIUS};
 use crate::gpu::Gpu;
 use crate::mode::{MAX_JETS, Mode, Moment};
 use crate::readback::Output;
@@ -147,17 +147,48 @@ const INK_LIGHT: [f32; 3] = [-0.8, 0.55, 0.3];
 /// size, so its weight is past that knee and doesn't follow the image's
 /// height. Up, each spark is a bright stroke and a shower blazes white;
 /// down, they sink into the gas.
-const SPARK_WEIGHT: f32 = 2.2;
+const SPARK_WEIGHT: f32 = 0.7;
 /// How long a spark's streak is against a particle's at the same speed. Up,
-/// sparks draw long thin rays; down, dashes.
-const SPARK_STREAK: f32 = 8.0;
-/// The place on the ramp a spark's colour is taken at: up its jet's colour
-/// towards white, so a spark reads hotter than the gas round it.
-const SPARK_RAMP: f32 = 1.25;
+/// sparks draw long thin rays; down, dashes. At 8 they ran a tenth of the
+/// cube's side and read as scratches.
+const SPARK_STREAK: f32 = 2.5;
+/// The place on the ramp a spark's colour is taken at: a little up from its
+/// jet's colour, so it reads hot but keeps its hue instead of white.
+const SPARK_RAMP: f32 = 1.0;
 /// How much brighter a kick's wave makes the gas it passes, at full strength
 /// and the middle of Beat Pulse. Up, a ring of light runs down every trail
 /// on a kick; zero, the wave only shoves.
 const WAVE_GLOW: f32 = 0.9;
+
+/// How hard the jets' hole bends light: the deflection, in radians, of a
+/// ray grazing a point a side from its centre, so a ray grazing the hole's
+/// rim bends by this over its radius. Up, the gas behind the hole wraps
+/// round its rim in a wider ring and the far side shows through it; down,
+/// the hole is a plain dark disc.
+const LENS: f32 = 0.05;
+/// How bright the far side seen through the hole is, against the gas seen
+/// round it. Up, the throat fills with a faint upside-down view of what's
+/// behind; zero, it's black.
+const THROAT: f32 = 0.04;
+/// How bright the photon ring round the hole burns, in its jets' colours,
+/// and how much a kick and the level lift it. Up, a hard bright circle
+/// marks the rim; down, the rim is drawn by the bent gas alone.
+const PHOTON_RING: f32 = 0.5;
+const PHOTON_KICK: f32 = 1.5;
+/// How much a mote weighs in the density image, a speck alone, and how much
+/// of its brightness the highs lift. Up on the weight, the dust is a haze;
+/// up on the twinkle, the highs make it sparkle.
+const MOTE_WEIGHT: f32 = 0.12;
+const MOTE_TWINKLE: f32 = 2.0;
+/// A meter bar's half width, in sides, how many lit segments its band at
+/// full climbs, and how bright a lit segment glows. Up on the segments, a
+/// finer meter; up on the glow, the bars outshine the smoke off them.
+const BAR_WIDTH: f32 = 0.016;
+const BAR_SEGMENTS: f32 = 9.0;
+const BAR_GLOW: f32 = 2.4;
+/// How long a mote's streak is, in seconds of its motion. Up, the dust draws
+/// lines and round the hole they read as hair; down, specks.
+const MOTE_STREAK: f32 = 0.004;
 
 /// How a particle's hot root is found: by the sphere's skin, by the
 /// nearest jet, fading in from the nearest jet, or not at all.
@@ -199,6 +230,17 @@ struct Style {
     ramp: f32,
     /// A multiple of the orb's hot heart, which goes half towards white.
     heart: f32,
+    /// Whether the jets stand on bars, a meter's lit segments up to each
+    /// band's loudness.
+    bars: bool,
+    /// A mote's weight and its streak, in seconds of its motion: specks
+    /// for dust, or streaks for debris whose fall should read as motion.
+    motes: (f32, f32),
+    /// How hard the sphere bends the light passing it, as the deflection
+    /// it gives a ray grazing a point a side from its centre, in radians;
+    /// 0 for none. Bending light, the sphere is a hole: it draws as a void
+    /// with what's behind it smeared round its rim.
+    lens: f32,
     /// On paper: how hard the light's hue soaks out the rest of the ground's
     /// colour; how much every bit of light darkens it whatever its hue; how
     /// dark what burns white on the dark goes; how dark the sphere's body
@@ -247,28 +289,53 @@ impl Style {
             knee: 0.0,
             ramp: 1.0,
             heart: 1.0,
+            motes: (MOTE_WEIGHT, MOTE_STREAK),
+            bars: false,
+            lens: 0.0,
             print: Print::SHARED,
         };
 
         match mode {
-            Mode::Jets => shared,
-            Mode::Row => Style {
-                roots: Roots::Open,
+            // The sphere is a hole: it bends what's behind it round its rim
+            // and draws as a void. On paper it's the ground deepened in its
+            // own hue towards the middle, ringed by the pigment its photon
+            // ring prints, never a black disc punched in the page.
+            Mode::Jets => Style {
+                lens: LENS,
+                print: Print {
+                    body: 0.85,
+                    ..Print::SHARED
+                },
                 ..shared
             },
-            // The orb is the lamp: up, it outshines its ribbons; down, it
-            // sinks behind them. Its bloom is up so it haloes.
+            // A meter: each band's bar lit to its loudness, its smoke
+            // rising off the top.
+            Mode::Row => Style {
+                roots: Roots::Open,
+                bars: true,
+                ..shared
+            },
+            // The debris streaks as it spirals in, so the whirl reads even
+            // where the arms have thinned out.
+            Mode::Vortex => Style {
+                roots: Roots::Open,
+                motes: (2.5 * MOTE_WEIGHT, 6.0 * MOTE_STREAK),
+                ..shared
+            },
+            // Cords of light: each head a white-hot tip, the cord behind it
+            // in its colour, heavy enough that one cord on its own reads as
+            // a line. The shoulder keeps crossing cords in their own colours
+            // instead of burning white where they cross.
             Mode::Ribbons => Style {
-                orb: 0.9,
                 roots: Roots::Jets,
-                particles: 1.1,
-                bloom: 2.5,
-                // The orb prints as a drop of dye with a dark rim, its
-                // halo a wash bled into the paper. Up on the bleed, the wash
-                // spreads into a stain round it.
+                particles: 0.3,
+                shoulder: 0.9,
+                white: 0.5,
+                bloom: 1.0,
+                // On paper, strokes of dye with the heads' tips the deepest.
                 print: Print {
-                    body: 0.0,
-                    bleed: 0.35,
+                    ink: 2.3,
+                    bleed: 0.4,
                     ..Print::SHARED
                 },
                 ..shared
@@ -378,6 +445,9 @@ struct Params {
     pulse: [f32; 4],
     waves: [[f32; 4]; 2],
     sparks: [f32; 4],
+    lens: [f32; 4],
+    motes: [f32; 4],
+    bars: [f32; 4],
 }
 
 /// A 2D image a pass writes and later passes sample.
@@ -480,6 +550,7 @@ struct Pipelines {
     post: wgpu::ComputePipeline,
     particles: wgpu::RenderPipeline,
     sparks: wgpu::RenderPipeline,
+    motes: wgpu::RenderPipeline,
     veil_across: wgpu::ComputePipeline,
     veil_down: wgpu::ComputePipeline,
 }
@@ -690,6 +761,8 @@ pub struct Render {
     lifetime: u32,
     /// Whether any spark may be in flight to draw.
     sparks: bool,
+    /// Whether the scene has motes to draw.
+    motes: bool,
 }
 
 impl Render {
@@ -724,6 +797,11 @@ impl Render {
                 gpu,
                 &shader(include_str!("shaders/draw_particles.wgsl")),
                 "vs_sparks",
+            ),
+            motes: particle_pipeline(
+                gpu,
+                &shader(include_str!("shaders/draw_particles.wgsl")),
+                "vs_motes",
             ),
             veil_across: gpu.compute("draw veil across", veil_source, "across"),
             veil_down: gpu.compute("draw veil down", veil_source, "down"),
@@ -787,6 +865,7 @@ impl Render {
             ring: 0,
             lifetime: 1,
             sparks: false,
+            motes: false,
         }
     }
 
@@ -860,6 +939,7 @@ impl Render {
         self.set_focus(sim.focus());
         self.set_waves(sim.waves(), sim.ring_step(), sim.lifetime());
         self.set_sparks(sim.sparks_flying());
+        self.motes = sim.motes_fly();
     }
 
     /// The kicks travelling down the trails as [`crate::sim::Sim::waves`]
@@ -1050,12 +1130,44 @@ impl Render {
                 })
         });
 
+        let mote_group = self.motes.then(|| {
+            self.gpu
+                .device
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("draw motes"),
+                    layout: &self.pipes.motes.get_bind_group_layout(0),
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: self.params.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: fields.motes.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(&self.light),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::Sampler(&self.filtered),
+                        },
+                    ],
+                })
+        });
+
         let post = match &self.targets.lent_group {
             Some(group) if lent => group,
             _ => &self.targets.post_group,
         };
         // The particles go first: the veil and the march read their density.
-        self.draw_particles(encoder, &particle_group, spark_group.as_ref());
+        self.draw_particles(
+            encoder,
+            &particle_group,
+            spark_group.as_ref(),
+            mote_group.as_ref(),
+        );
 
         let steps = self.steps(&light_group, &march_group, post);
         let last = steps.len() - 1;
@@ -1100,6 +1212,7 @@ impl Render {
         encoder: &mut wgpu::CommandEncoder,
         group: &wgpu::BindGroup,
         sparks: Option<&wgpu::BindGroup>,
+        motes: Option<&wgpu::BindGroup>,
     ) {
         let timestamp_writes = self
             .timer
@@ -1123,14 +1236,22 @@ impl Render {
             timestamp_writes,
             ..Default::default()
         });
+        // Through a lens each particle draws twice: once where it's seen
+        // round the hole, once on the far side as its second image.
+        let images = if self.style.lens > 0.0 { 2 } else { 1 };
         pass.set_pipeline(&self.pipes.particles);
         pass.set_bind_group(0, group, &[]);
-        pass.draw(0..2 * PARTICLES, 0..1);
+        pass.draw(0..2 * PARTICLES, 0..images);
 
         if let Some(sparks) = sparks {
             pass.set_pipeline(&self.pipes.sparks);
             pass.set_bind_group(0, sparks, &[]);
             pass.draw(0..2 * SPARKS, 0..1);
+        }
+        if let Some(motes) = motes {
+            pass.set_pipeline(&self.pipes.motes);
+            pass.set_bind_group(0, motes, &[]);
+            pass.draw(0..2 * MOTES, 0..1);
         }
     }
 
@@ -1371,6 +1492,28 @@ impl Render {
                 SPARK_WEIGHT * style.particles,
                 SPARK_STREAK,
                 SPARK_RAMP,
+                0.0,
+            ],
+            lens: [
+                style.lens,
+                self.radius,
+                THROAT,
+                PHOTON_RING * (1.0 + PHOTON_KICK * (flash + self.level)),
+            ],
+            bars: if style.bars {
+                [
+                    crate::mode::ROW_FLOOR,
+                    BAR_WIDTH,
+                    crate::mode::ROW_BAR / BAR_SEGMENTS,
+                    BAR_GLOW * (1.0 + 0.5 * flash),
+                ]
+            } else {
+                [0.0; 4]
+            },
+            motes: [
+                style.motes.0 * lines.sqrt(),
+                MOTE_TWINKLE * high,
+                style.motes.1,
                 0.0,
             ],
         }

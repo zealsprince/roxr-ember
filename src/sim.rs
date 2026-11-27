@@ -19,10 +19,10 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, Vec3};
 
 use crate::drive::Drive;
-use crate::fields::{Fields, N, PARTICLES, SPARKS, SPHERE_RADIUS, Volume};
+use crate::fields::{Fields, MOTES, N, PARTICLES, SPARKS, SPHERE_RADIUS, Volume};
 use crate::gpu::Gpu;
 use crate::head::Head;
-use crate::mode::{MAX_JETS, Mode, Moment};
+use crate::mode::{MAX_JETS, Mode, Moment, RIBBONS};
 use crate::theme::{Look, TrailColour, oklab};
 
 /// The curl noise texture's cells a side. It tiles, so this only sets how
@@ -93,9 +93,10 @@ const HIGH_WAVE: f32 = 0.5;
 /// trails surge forward as the wave passes and fold; zero, it only lights.
 const WAVE_SHOVE: f32 = 1.2;
 
-/// How many sparks a full flare throws. Up, a kick bursts into a shower;
-/// down, a few streaks.
-const SPARK_BURST: f32 = 900.0;
+/// How many sparks a full flare throws at the middle of Sparks. Up, a kick
+/// bursts into a shower; down, a few glints. At 900 a busy passage kept a
+/// few thousand alive round the roots, and they summed to white fans.
+const SPARK_BURST: f32 = 220.0;
 /// What a hit on the kit throws against a kick, as a share.
 const HIGH_SPARKS: f32 = 0.35;
 /// The longest a spark can last, in seconds, past which the pass that flies
@@ -263,18 +264,37 @@ pub struct Tuning {
     /// sides a second, 0 for none.
     pub ring_speed: f32,
 
-    /// Whether the jets scene runs on [`jets_cut`], a jet's hold cut at a
-    /// few widths and the scene retuned round it, in place of the tuning it
-    /// shipped with. [`JETS_CUT`] unless a debug override says otherwise.
+    /// How fast the drain draws the gas in, as convergence a second at its
+    /// heart, 0 for none. The pressure solve feeds it from all round, so
+    /// gas runs in towards it from across the volume.
+    pub drain: f32,
+    /// How far the drain reaches, in sides: off the sphere's skin, or with
+    /// no sphere round its own centre.
+    pub drain_reach: f32,
+    /// How far below the centre along the swirl's axis the drain sits with
+    /// no sphere, in sides.
+    pub drain_depth: f32,
+    /// How fast motes fall towards the drain, in sides a second, and the
+    /// radius they're born at, in sides; no motes with a radius of 0. They
+    /// are born over a sphere, or round a disc across the swirl's axis.
+    pub mote_fall: f32,
+    pub mote_radius: f32,
+    pub mote_disc: bool,
+
+    /// Whether the jets scene runs as the [`wormhole`], a jet's hold cut at
+    /// a few widths and the scene retuned round it, in place of the tuning
+    /// it shipped with. [`JETS_CUT`] unless a debug override says otherwise.
     pub jets_cut: bool,
 }
 
 /// Whether the jets scene runs with a jet's hold on the gas cut at a few
-/// widths, on the tuning retuned for it. Off, the jets run as they shipped,
-/// where each jet's velocity floor reaches across a slab through the whole
-/// volume and deletes any flow running against it. Flipping this is all
-/// that putting the cut in takes.
-pub const JETS_CUT: bool = false;
+/// widths, as the wormhole, [`wormhole`]. Off, the jets run as they shipped
+/// before it, where each jet's velocity floor reaches across a slab through
+/// the whole volume and deletes any flow running against it. The wormhole
+/// needs it on: with the floor uncut, the gas the hole draws in barely turns
+/// round it (`examples/hole_flow.rs` measures a fifth of the spin past 0.21
+/// sides), since every floor deletes the swirl crossing its slab.
+pub const JETS_CUT: bool = true;
 
 impl Default for Tuning {
     fn default() -> Tuning {
@@ -341,6 +361,12 @@ impl Default for Tuning {
             latitude_hold: 0.0,
             latitude_reach: 0.0,
             ring_speed: 0.0,
+            drain: 0.0,
+            drain_reach: 0.0,
+            drain_depth: 0.0,
+            mote_fall: 0.0,
+            mote_radius: 0.0,
+            mote_disc: false,
 
             jets_cut: JETS_CUT,
         }
@@ -350,7 +376,7 @@ impl Default for Tuning {
 impl Tuning {
     /// The default tuning with the debug overrides the preview and the
     /// examples take from the environment: `EMBER_JETS_CUT=1` runs the jets
-    /// on [`jets_cut`] and `EMBER_JETS_CUT=0` as they shipped, whatever
+    /// as the [`wormhole`] and `EMBER_JETS_CUT=0` as they shipped, whatever
     /// [`JETS_CUT`] says. The renderer rox runs never calls this.
     pub fn from_env() -> Tuning {
         let mut tuning = Tuning::default();
@@ -369,37 +395,130 @@ impl Tuning {
 /// built on.
 pub fn tuning_for(mode: Mode, base: Tuning) -> Tuning {
     match mode {
-        Mode::Jets if base.jets_cut => jets_cut(base),
-        Mode::Jets | Mode::Row => base,
+        Mode::Jets if base.jets_cut => wormhole(base),
+        Mode::Jets => base,
 
-        // A hard swirl peaking just off the orb's skin, which the ribbons
-        // run with, so they wind round it and only tear once they peel off
-        // into the slower gas further out.
-        Mode::Ribbons => Tuning {
-            // Narrow, and slower than the swirl at the skin, so each ribbon
-            // leaves as a band and the spin winds it before it gets away.
-            jet_width: 0.03,
+        // A meter: twelve narrow jets off the tops of their bars, the smoke
+        // thick and lasting so it rolls up and fills the frame above them.
+        Mode::Row => Tuning {
+            // Narrow, so twelve stand apart across the floor as columns.
+            jet_width: 0.02,
             jet_depth: 0.05,
-            jet_speed: 0.08,
-            band_speed: 0.32,
-            flare_speed: 0.9,
-            // Up, the orb's spin is fierce even in a quiet passage; down,
-            // the ribbons only wind when the mids come in.
-            swirl_speed: 0.28,
-            mid_swirl: 0.32,
-            kick_swirl: 0.3,
-            // Just outside the orb: the spin is fastest at its skin and
-            // falls off beyond, which is what peels the ribbons away.
-            swirl_radius: 0.12,
-            swirl_grip: 5.0,
+            band_speed: 0.5,
+            // Up, more smoke billows off the bars and hangs in the top of
+            // the frame; down, the columns stay thin and clear.
+            jet_smoke: 0.6,
+            density_decay: 0.28,
+            cooling: 0.5,
+            particle_decay: 0.22,
+            turbulence: 2.2,
+            ..base
+        },
+
+        // A whirlpool: the row's twelve bands round a ring, thrown round
+        // it and in, a hard spin that's fastest at the middle, and a drain
+        // under the middle that swallows what winds in, so the gas spirals
+        // down a funnel.
+        Mode::Vortex => Tuning {
+            // Narrow and quick, so each band leaves the rim as its own arm
+            // before the spin takes it.
+            jet_width: 0.03,
+            jet_depth: 0.06,
+            jet_speed: 0.1,
+            band_speed: 0.45,
+            flare_speed: 0.6,
+            // The spin at the core's edge; it falls off as one over the
+            // radius past it, so the rim turns at a fifth of this. Up, the
+            // arms wind tighter into the middle; down, they reach in nearly
+            // straight.
+            swirl_speed: 0.45,
+            mid_swirl: 0.35,
+            kick_swirl: 0.35,
+            swirl_radius: 0.05,
+            swirl_grip: 2.0,
+            swirl_tumble: 0.0,
+            // The spin stops this far above and below the disc, so it turns
+            // as a whirlpool and not as a column through the cube.
+            swirl_height: 0.16,
+            jet_reach: 3.0,
+            // How hard the drain swallows, how wide its mouth is and how far
+            // under the middle. Up on the first, the arms race in and down;
+            // down, they wind round the middle and pile up.
+            drain: 25.0,
+            drain_reach: 0.12,
+            drain_depth: 0.16,
+            // Debris round the rim, falling into the funnel.
+            mote_fall: 0.02,
+            mote_radius: 0.36,
+            mote_disc: true,
+            // Gentle stirring, so an arm holds together as a spiral all the
+            // way in. Up, the arms tear into a field of smoke that hides the
+            // whirl; down, they're smooth sweeps.
+            // How long the arms' particles last, a rate a second. Down, an
+            // arm reaches further round into the throat before it fades.
+            particle_decay: 0.15,
+            calm_root: 0.06,
+            turbulence: 0.4,
+            high_turbulence: 0.6,
+            kick_turbulence: 1.2,
+            confinement: 0.8,
+            high_confinement: 1.2,
+            velocity_decay: 0.5,
+            cooling: 0.5,
+            ..base
+        },
+
+        // Six heads drawing cords through still air: a narrow jet straight
+        // back out of each, smooth for a long way, the particles riding the
+        // gas exactly so a cord keeps its line, and a slow wide turn of the
+        // whole volume that carries the cords round in arcs.
+        Mode::Ribbons => Tuning {
+            // A cord's width at its head and how fast it leaves backwards.
+            // Up on the width, the cords go to flat bands; down, threads.
+            // Slow, so the head lays the cord down where it passes and the
+            // air keeps it there: thrown back fast, each cord blew up into
+            // a turbulent plume and the six plumes made one cloud.
+            jet_width: 0.014,
+            jet_depth: 0.035,
+            jet_speed: 0.01,
+            band_speed: 0.04,
+            // Little heat and smoke in the grid: a cord is its particles,
+            // and the grid's gas round them fogged six cords into one cloud.
+            // Up, each cord trails a haze; down, it's a bare line.
+            jet_heat: 0.3,
+            jet_smoke: 0.1,
+            // A kick only flicks the cords: at the shipped expansion every
+            // kick blew each head's cord into a puff of smoke.
+            expansion: 3.0,
+            flare_speed: 0.12,
+            // A kick lights every cord's head, not only the bass's.
+            flare_reach: 1.5,
+            // The wind: a slow turn round an axis that tumbles, wider than
+            // the frame. Up, the cords sweep round the frame and back; down,
+            // they lie where they were drawn.
+            swirl_speed: 0.02,
+            mid_swirl: 0.035,
+            kick_swirl: 0.04,
+            swirl_radius: 0.32,
+            swirl_grip: 0.6,
             swirl_tumble: 0.05,
-            // The ribbons stay smooth for this far off the orb before the
-            // stirring takes them. Up, longer clean bands; down, they fray
-            // on the skin.
-            calm_root: 0.05,
-            turbulence: 3.0,
-            kick_turbulence: 4.0,
-            cooling: 0.7,
+            jet_reach: 3.0,
+            particle_trace: true,
+            // Barely any stirring and no confinement: the particles ride the
+            // gas exactly, so every curl the air holds crumples the cords.
+            // Up, the old cord frays into smoke; down, it stays a line.
+            turbulence: 0.05,
+            high_turbulence: 0.1,
+            kick_turbulence: 0.3,
+            confinement: 0.0,
+            high_confinement: 0.3,
+            particle_turbulence: 0.002,
+            // How long a cord glows behind its head, rates a second. Down,
+            // longer cords, up to the particles' six seconds.
+            cooling: 0.35,
+            density_decay: 0.25,
+            particle_decay: 0.14,
+            velocity_decay: 0.5,
             ..base
         },
 
@@ -581,6 +700,36 @@ pub fn jets_cut(base: Tuning) -> Tuning {
     }
 }
 
+/// The jets as a wormhole: the cut tuning with a drain round the sphere, so
+/// the gas the jets entrain between them runs back in and vanishes at the
+/// skin, a slow spin close round it, and motes falling in.
+pub fn wormhole(base: Tuning) -> Tuning {
+    Tuning {
+        // How hard the hole swallows and how far off its skin the sink
+        // reaches. Up, the gas between the jets streams in visibly and the
+        // jets' trails bend back towards the hole; down, it only drifts.
+        drain: 7.0,
+        drain_reach: 0.035,
+        // A spin close round the hole: up, the trails near it wind round
+        // before they leave; down, they leave straight.
+        swirl_speed: 0.05,
+        mid_swirl: 0.08,
+        swirl_radius: 0.12,
+        // Motes born at the frame's edge falling into the hole.
+        mote_fall: 0.025,
+        mote_radius: 0.42,
+        ..jets_cut(base)
+    }
+}
+
+/// How fast a ribbon's head turns up on a note at the top of its band's
+/// slice, and down at its bottom, radians a second; and how long the note
+/// it climbs by takes to follow the music, to 1/e in seconds. Up on the
+/// first, a melody draws its own shape in the cord's height; down, the
+/// cords wander as they like.
+const CLIMB: f32 = 1.1;
+const CLIMB_EASE: f32 = 0.25;
+
 /// How long the orb's and the head's colour takes to follow where the music
 /// sits on the spectrum, to 1/e in seconds. Down, it flickers between the
 /// look's colours on every hit; up, it only turns with whole passages.
@@ -713,6 +862,10 @@ struct Params {
     /// strong it is now.
     waves: [[f32; 4]; 2],
 
+    /// The drain and the motes, as `drain` and `motes` in `sim_common.wgsl`.
+    drain: [f32; 4],
+    motes: [f32; 4],
+
     /// xyz the origin in cells from the centre, w the energy.
     origins: [[f32; 4]; MAX_JETS],
     /// xyz the direction, w the speed in cells a second.
@@ -746,6 +899,7 @@ struct Pipelines {
     project: wgpu::ComputePipeline,
     particles: wgpu::ComputePipeline,
     sparks: wgpu::ComputePipeline,
+    motes: wgpu::ComputePipeline,
 }
 
 /// GPU timestamps around every pass, when the device has them.
@@ -795,6 +949,10 @@ pub struct Sim {
     /// The head mode's head. It travels in every mode, so switching to the
     /// head picks it up mid-path.
     head: Head,
+    /// The ribbons' heads, which travel in every mode as the head does, and
+    /// the note each climbs by, eased.
+    strands: [Head; RIBBONS],
+    climbs: [f32; RIBBONS],
     focus: Option<Focus>,
     /// Where along the spectrum the music sits, 0..1, eased: the jets'
     /// places weighted by their energy squared.
@@ -807,7 +965,7 @@ pub struct Sim {
     trail: TrailColour,
     persistence: f32,
     beat: f32,
-    sparks: bool,
+    sparks: f32,
     /// The level eased to the phrase, and its longer mean.
     swell: f32,
     swell_mean: f32,
@@ -864,6 +1022,7 @@ impl Sim {
             project: pipeline("sim project", include_str!("shaders/sim_project.wgsl")),
             particles: pipeline("sim particles", include_str!("shaders/sim_particles.wgsl")),
             sparks: pipeline("sim sparks", include_str!("shaders/sim_sparks.wgsl")),
+            motes: pipeline("sim motes", include_str!("shaders/sim_motes.wgsl")),
         };
 
         let trilinear = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
@@ -921,12 +1080,14 @@ impl Sim {
             emitters: Vec::new(),
             axis: Vec3::Y,
             head: Head::default(),
+            strands: std::array::from_fn(Head::strand),
+            climbs: [0.0; RIBBONS],
             focus: None,
             sits: 0.5,
             trail: TrailColour::Band,
             persistence: 1.0,
             beat: 0.0,
-            sparks: false,
+            sparks: 0.0,
             swell: 0.0,
             swell_mean: 0.0,
             waves: [(0.0, 0.0); WAVES],
@@ -1005,10 +1166,14 @@ impl Sim {
         };
     }
 
-    /// Whether hits throw sparks from the next one on. Sparks in flight
-    /// fly on either way.
-    pub fn set_sparks(&mut self, on: bool) {
-        self.sparks = on;
+    /// How many sparks hits throw from the next one on, 1 as tuned and 0
+    /// for none. Sparks in flight fly on either way.
+    pub fn set_sparks(&mut self, amount: f32) {
+        self.sparks = if amount.is_finite() {
+            amount.clamp(0.0, 2.0)
+        } else {
+            0.0
+        };
     }
 
     /// The kicks travelling down the trails as the draw lights them: two to
@@ -1243,7 +1408,24 @@ impl Sim {
                 ],
             )
         });
-        self.dispatch_particles(&mut encoder, &group, sparks.as_ref(), &mut slot);
+        let motes = self.motes_fly().then(|| {
+            self.gpu.bind(
+                &self.pipelines.motes,
+                &[
+                    uniform(),
+                    view(fields.velocity.read()),
+                    wgpu::BindingResource::Sampler(&self.trilinear),
+                    fields.motes.as_entire_binding(),
+                ],
+            )
+        });
+        self.dispatch_particles(
+            &mut encoder,
+            &group,
+            sparks.as_ref(),
+            motes.as_ref(),
+            &mut slot,
+        );
         self.spark_start = (self.spark_start + self.spark_count) % SPARKS;
 
         if let Some(timer) = &self.timer {
@@ -1316,6 +1498,7 @@ impl Sim {
         encoder: &mut wgpu::CommandEncoder,
         group: &wgpu::BindGroup,
         sparks: Option<&wgpu::BindGroup>,
+        motes: Option<&wgpu::BindGroup>,
         slot: &mut u32,
     ) {
         let mut pass = self.begin(encoder, slot);
@@ -1328,12 +1511,22 @@ impl Sim {
             pass.set_bind_group(0, sparks, &[]);
             pass.dispatch_workgroups(SPARKS.div_ceil(256), 1, 1);
         }
+        if let Some(motes) = motes {
+            pass.set_pipeline(&self.pipelines.motes);
+            pass.set_bind_group(0, motes, &[]);
+            pass.dispatch_workgroups(MOTES.div_ceil(256), 1, 1);
+        }
+    }
+
+    /// Whether the scene has motes drifting into its hole.
+    pub fn motes_fly(&self) -> bool {
+        self.tuning.mote_radius > 0.0
     }
 
     /// Whether any spark may be in flight: they're on, or one thrown before
     /// they went off hasn't burnt out yet.
     pub fn sparks_flying(&self) -> bool {
-        self.sparks || self.spark_life > 0.0
+        self.sparks > 0.0 || self.spark_life > 0.0
     }
 
     /// Places the jets for this step, lights them from their bands and
@@ -1402,6 +1595,17 @@ impl Sim {
         let music = 0.5 * drive.level + 0.5 * drive.energy(0.1);
         self.head.advance((music + 0.5 * self.flare).min(1.0), dt);
 
+        // Each ribbon's head runs with its band and climbs with the note in
+        // it, eased so a trill doesn't shake the cord.
+        let ease = 1.0 - (-dt / CLIMB_EASE).exp();
+        for (k, strand) in self.strands.iter_mut().enumerate() {
+            let at = (k as f32 + 0.5) / RIBBONS as f32;
+            let note = drive.note(at) * drive.energy(at).sqrt();
+            self.climbs[k] += (note - self.climbs[k]) * ease;
+            let band = drive.energy(at) * (1.0 - LEVEL_SHARE + LEVEL_SHARE * drive.level);
+            strand.advance_climbing(band, CLIMB * self.climbs[k], dt);
+        }
+
         let moment = Moment {
             turn,
             clock,
@@ -1409,6 +1613,8 @@ impl Sim {
             axis: self.axis,
             head: self.head.position,
             heading: self.head.heading,
+            strands: self.strands.map(|h| h.position),
+            strand_headings: self.strands.map(|h| h.heading),
         };
 
         self.emitters.clear();
@@ -1474,7 +1680,7 @@ impl Sim {
         let colour = self.look.jet(self.sits);
 
         match self.mode {
-            Mode::Ribbons | Mode::Rings => Some(Focus {
+            Mode::Rings => Some(Focus {
                 centre: Vec3::ZERO,
                 radius: self.radius(),
                 colour,
@@ -1489,7 +1695,7 @@ impl Sim {
                 colour,
                 strength: HEAD_IDLE + (1.0 - HEAD_IDLE) * self.head.strength + flare,
             }),
-            Mode::Jets | Mode::Row | Mode::Ink => None,
+            Mode::Jets | Mode::Row | Mode::Vortex | Mode::Ribbons | Mode::Ink => None,
         }
     }
 
@@ -1507,9 +1713,10 @@ impl Sim {
             .map_or(0, |(i, _)| i);
         self.waves[faintest] = (0.0, strength * share);
 
-        if self.sparks {
+        if self.sparks > 0.0 {
             let spare = SPARKS - self.spark_count;
-            let burst = SPARK_BURST * strength * if share < 1.0 { HIGH_SPARKS } else { 1.0 };
+            let burst =
+                SPARK_BURST * self.sparks * strength * if share < 1.0 { HIGH_SPARKS } else { 1.0 };
             self.spark_count += (burst as u32).min(spare);
             self.spark_life = SPARK_LIFE;
         }
@@ -1609,6 +1816,19 @@ impl Sim {
             spark_start: self.spark_start,
             spark_count: self.spark_count,
             waves: self.waves(),
+
+            drain: [
+                t.drain * (1.0 + self.kick),
+                t.drain_reach * cells,
+                t.drain_depth * cells,
+                if t.drain > 0.0 { 1.0 } else { 0.0 },
+            ],
+            motes: [
+                if self.motes_fly() { 1.0 } else { 0.0 },
+                t.mote_fall,
+                t.mote_radius,
+                if t.mote_disc { 1.0 } else { 0.0 },
+            ],
 
             origins,
             directions,
@@ -2199,7 +2419,7 @@ mod tests {
             assert_eq!(sim.emitters().len(), mode.emitters());
             assert_eq!(
                 sim.focus().is_some(),
-                matches!(mode, Mode::Ribbons | Mode::Rings | Mode::Head)
+                matches!(mode, Mode::Rings | Mode::Head)
             );
 
             let smoke = read_volume(&gpu, fields.smoke.read());
@@ -2227,7 +2447,7 @@ mod tests {
                 assert!(p.position.abs().max_element() <= 0.5, "{mode:?} {p:?}");
                 // A particle born before a switch may sit inside a sphere
                 // the new mode added, and is pushed out on its next step.
-                if !matches!(mode, Mode::Ribbons | Mode::Rings) {
+                if mode != Mode::Rings {
                     assert!(p.position.length() >= radius * 0.99, "{mode:?} {p:?}");
                 }
             }
@@ -2239,7 +2459,7 @@ mod tests {
         // The smoke's centre of mass stays on the orb's equator and in the
         // ink's middle, give or take the jets' own lopsidedness.
         let Some(gpu) = gpu() else { return };
-        for mode in [Mode::Ribbons, Mode::Rings, Mode::Ink] {
+        for mode in [Mode::Rings, Mode::Ink] {
             let mut fields = Fields::new(&gpu);
             let mut sim = Sim::with_mode(&gpu, mode);
             let loud = Drive {

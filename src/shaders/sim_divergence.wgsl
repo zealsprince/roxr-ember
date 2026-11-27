@@ -49,5 +49,16 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
 
+    // The drain draws the gas in: a sink the solve feeds from all round,
+    // kept off the jets' roots so they still leave whole.
+    let sink = drained(p);
+    if (sink > 0.0) {
+        var cover = 0.0;
+        for (var e = 0u; e < params.count; e++) {
+            cover = max(cover, jet(e, p));
+        }
+        divergence += params.drain.x * sink * (1.0 - min(cover, 1.0));
+    }
+
     textureStore(divergence_out, id, tame(vec4<f32>(divergence), 1000.0));
 }

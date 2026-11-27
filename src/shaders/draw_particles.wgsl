@@ -77,27 +77,48 @@ fn hidden(p: vec3<f32>) -> bool {
     return h > 0.0 && -b - sqrt(h) < far;
 }
 
-@vertex
-fn vs(@builtin(vertex_index) vertex: u32) -> Out {
-    var out: Out;
-    let q = particles[vertex / 2u];
-    let tail = f32(vertex % 2u);
-
-    // Off the screen: a dead particle or one behind the sphere draws
-    // nothing.
-    if (q.energy <= 0.0 || hidden(q.position)) {
-        out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
-        out.colour = vec4<f32>(0.0);
-        return out;
+// Where a particle's end is drawn through the lens and how much of it, or a
+// weight of 0 for a particle drawing nothing: dead, behind the sphere, or
+// with no second image.
+fn place(q: Particle, tail: f32, streak: f32, image: u32) -> vec4<f32> {
+    if (q.energy <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    // Without a lens, or in front of its plane, the sphere hides what's
+    // behind it on a straight line; past the plane `seen` says.
+    let e = params.eye.xyz;
+    let in_front = params.lens.x <= 0.0 || dot(q.position - e, -e) <= dot(e, e);
+    if (in_front && (image == 1u || hidden(q.position))) {
+        return vec4<f32>(0.0);
     }
 
     // A streak is never shorter than about a pixel, or a slow particle
     // would draw nothing at all.
     let speed = length(q.velocity);
     let dir = select(normalize(q.position), q.velocity / speed, speed > 1e-5);
-    let streak = max(speed * params.particle.y, params.particle.z);
-    let p = q.position - dir * streak * tail;
-    out.clip = params.view_projection * vec4<f32>(p, 1.0);
+    let end = q.position - dir * max(speed * streak, params.particle.z) * tail;
+    return seen(end, image);
+}
+
+const NOWHERE: vec4<f32> = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+
+@vertex
+fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) image: u32) -> Out {
+    var out: Out;
+    let q = particles[vertex / 2u];
+    let tail = f32(vertex % 2u);
+
+    // Off the screen: a dead particle, one behind the sphere, or one with no
+    // image here, draws nothing. Both ends are judged by the head, so a
+    // streak isn't cut in half at the rim.
+    let head = place(q, 0.0, params.particle.y, image);
+    if (head.w <= 0.0) {
+        out.clip = NOWHERE;
+        out.colour = vec4<f32>(0.0);
+        return out;
+    }
+    let at = place(q, tail, params.particle.y, image);
+    out.clip = params.view_projection * vec4<f32>(at.xyz, 1.0);
 
     // Near the sphere a jet is white-hot: the first stretch out of a vent
     // weighs more and takes its colour further up the ramp. With no sphere
@@ -120,7 +141,7 @@ fn vs(@builtin(vertex_index) vertex: u32) -> Out {
         }
     }
 
-    var w = q.energy * fade_at(q.position) * params.particle.x * (1.0 - 0.6 * tail) * (1.0 + ROOT_GLOW * heat) * start;
+    var w = q.energy * fade_at(q.position) * params.particle.x * (1.0 - 0.6 * tail) * (1.0 + ROOT_GLOW * heat) * start * head.w;
     // A kick's wave lights the gas it's passing on its way down the trail.
     if (params.pulse.z > 0.0 && (params.waves[0].y + params.waves[0].w + params.waves[1].y + params.waves[1].w) > 0.0) {
         w *= 1.0 + params.pulse.z * wave_at(vertex / 2u);
@@ -144,26 +165,51 @@ fn vs_sparks(@builtin(vertex_index) vertex: u32) -> Out {
     let q = particles[vertex / 2u];
     let tail = f32(vertex % 2u);
 
-    if (q.energy <= 0.0 || hidden(q.position)) {
-        out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    let head = place(q, 0.0, params.particle.y * params.sparks.y, 0u);
+    if (head.w <= 0.0) {
+        out.clip = NOWHERE;
         out.colour = vec4<f32>(0.0);
         return out;
     }
-
-    let speed = length(q.velocity);
-    let dir = select(normalize(q.position), q.velocity / speed, speed > 1e-5);
-    let streak = max(speed * params.particle.y * params.sparks.y, params.particle.z);
-    let p = q.position - dir * streak * tail;
-    out.clip = params.view_projection * vec4<f32>(p, 1.0);
+    let at = place(q, tail, params.particle.y * params.sparks.y, 0u);
+    out.clip = params.view_projection * vec4<f32>(at.xyz, 1.0);
 
     // The tail fades to nothing, so the streak tapers instead of ending.
-    let w = q.energy * fade_at(q.position) * params.sparks.x * (1.0 - tail);
+    let w = q.energy * fade_at(q.position) * params.sparks.x * (1.0 - tail) * head.w;
     let ab = unpack2x16float(q.colour);
     var hue = ramp(params.sparks.z, ab);
     if (params.scene.y > 0.5) {
         let l = textureSampleLevel(light, filtered, q.position + 0.5, 0.0).xy;
         hue = lit_ink(ab, l, normalize(q.position - params.eye.xyz));
     }
+    out.colour = vec4<f32>(hue * w, w);
+    return out;
+}
+
+// A mote, from the motes' buffer bound in the particles' place: a short
+// speck in the colour of the light where it drifts, twinkling on its own
+// clock as the highs lift it.
+@vertex
+fn vs_motes(@builtin(vertex_index) vertex: u32) -> Out {
+    var out: Out;
+    let i = vertex / 2u;
+    let q = particles[i];
+    let tail = f32(vertex % 2u);
+
+    let head = place(q, 0.0, params.motes.z, 0u);
+    if (head.w <= 0.0) {
+        out.clip = NOWHERE;
+        out.colour = vec4<f32>(0.0);
+        return out;
+    }
+    let at = place(q, tail, params.motes.z, 0u);
+    out.clip = params.view_projection * vec4<f32>(at.xyz, 1.0);
+
+    let r = f32(pcg3(vec3<u32>(i, 3u, 9u)).x >> 8u) / 16777216.0;
+    let twinkle = 0.5 + 0.5 * sin(params.eye.w * (2.0 + 5.0 * r) + r * 40.0);
+    let w = q.energy * fade_at(q.position) * params.motes.x * (0.3 + params.motes.y * twinkle * twinkle) * (1.0 - 0.7 * tail) * head.w;
+    let l = textureSampleLevel(light, filtered, q.position + 0.5, 0.0).rgb;
+    let hue = mix(vec3<f32>(0.9, 0.86, 0.8), l / max(max(l.r, max(l.g, l.b)), 1e-3), 0.65);
     out.colour = vec4<f32>(hue * w, w);
     return out;
 }

@@ -31,6 +31,10 @@ const SKIN_DECAY: f32 = 8.0;
 const RING_WIDTH: f32 = 0.12;
 const RING_REACH: f32 = 2.0;
 
+// How fast gas dies in the drain's heart, a rate a second. Up, what the hole
+// swallows goes dark the moment it arrives; down, it piles up glowing there.
+const DRAIN_DECAY: f32 = 6.0;
+
 fn strength(id: vec3<i32>) -> f32 {
     return textureLoad(vorticity, clamped(id), 0).r;
 }
@@ -131,6 +135,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (params.radius > 0.0) {
         cold = params.skin * SKIN_DECAY * (1.0 - smoothstep(0.0, SKIN, r - params.radius)) * (1.0 - near_root);
     }
+    // What the drain draws in goes: the gas there thins as it arrives.
+    cold += DRAIN_DECAY * drained(p) * params.drain.w * (1.0 - near_root);
     heat *= exp(-(params.cooling + fade + cold) * dt);
     density *= exp(-(params.density_decay + fade + cold) * dt);
 

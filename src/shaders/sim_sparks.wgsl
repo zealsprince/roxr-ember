@@ -21,22 +21,29 @@ struct Particle {
 
 // How fast a spark leaves its jet at full flare, sides a second. Up, they
 // fly to the frame's edge; down, they spit short of the jet's own reach.
-const SPARK_SPEED: f32 = 1.3;
+const SPARK_SPEED: f32 = 0.85;
 // How wide the cone they leave in is, as the sideways share of their speed.
-// Up, a kick throws a spray; down, a tight bolt down the jet.
-const SPARK_CONE: f32 = 0.55;
+// Up, a kick throws a scatter; down, a tight bolt down the jet. Narrow, a
+// burst read as one fan of parallel lines.
+const SPARK_CONE: f32 = 0.85;
 // How fast a spark takes up the gas's speed, and how fast the air slows it,
-// rates a second. Up on the first, sparks curl with the gas like the rest;
-// up on the second, they stop short and hang.
-const SPARK_GRIP: f32 = 0.6;
-const SPARK_DRAG: f32 = 1.4;
+// rates a second. Up on the first, sparks curl with the gas; down, they fly
+// dead straight, which read as scratches across the picture.
+const SPARK_GRIP: f32 = 2.5;
+const SPARK_DRAG: f32 = 1.0;
 // How fast a spark burns out, a rate a second, at its slowest and its
-// fastest. Up, short spits; down, long streaks that outlast the flare.
-const SPARK_FADE: vec2<f32> = vec2<f32>(2.0, 5.0);
+// fastest. Up, short glints; down, streaks that outlast their speed and
+// hang as lines. Each burns out while it's still moving.
+const SPARK_FADE: vec2<f32> = vec2<f32>(3.5, 8.0);
+// How dim a spark gets before it's gone. Up, they wink out sooner.
+const SPARK_GONE: f32 = 0.05;
 
-// How far along its flight a spark may start, in sides. Up, a burst leaves
-// as a long spray already strung out; down, it bursts from one point.
-const SPARK_START: f32 = 0.07;
+// How far along its flight a spark may start, in sides, and how far off
+// the jet's axis, in its widths. Up on the first, a burst leaves strung out
+// along a line, which showed as a hard edge where it began; up on the
+// second, it leaves from all over the root.
+const SPARK_START: f32 = 0.015;
+const SPARK_SPREAD: f32 = 2.0;
 
 // The jet a spark leaves from, picked by how hard each flares.
 fn flaring(u: f32) -> u32 {
@@ -87,7 +94,7 @@ fn spawn(i: u32) -> Particle {
     // knot.
     let width = params.jet_width / n;
     let ahead = heading * (SPARK_START * random3(vec3<u32>(i, params.frame, 0x3c6eu)).x);
-    var position = params.origins[e].xyz / n + (t1 * (s.y - 0.5) + t2 * (s.z - 0.5)) * width + ahead;
+    var position = params.origins[e].xyz / n + (t1 * (s.y - 0.5) + t2 * (s.z - 0.5)) * width * SPARK_SPREAD + ahead;
     let radius = params.radius / n;
     if (radius > 0.0) {
         position = normalize(position) * max(length(position), radius * 1.02);
@@ -141,7 +148,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var energy = q.energy * exp(-rate * dt);
 
     let sane = all(abs(position) <= vec3<f32>(0.5)) && all(abs(v) <= vec3<f32>(8.0)) && energy <= 8.0;
-    if (!sane || energy < 0.02) {
+    if (!sane || energy < SPARK_GONE) {
         energy = 0.0;
         position = vec3<f32>(0.0);
         v = vec3<f32>(0.0);

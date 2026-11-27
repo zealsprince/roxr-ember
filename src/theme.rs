@@ -239,6 +239,7 @@ impl Look {
                 look.ground = palette.around();
                 look.paper = 1.0;
             }
+            (_, Some(palette), Ground::Theme) => look.back = dark_ground(palette.around()),
             (_, Some(palette), Ground::Dark) if !palette.dark => {
                 look.back = light_backdrop(palette)
             }
@@ -250,7 +251,7 @@ impl Look {
     /// Ember's own look in `mode`.
     pub fn own(mode: Mode) -> Look {
         let hues = match mode {
-            Mode::Jets | Mode::Row => return Look::DEFAULT,
+            Mode::Jets | Mode::Row | Mode::Vortex => return Look::DEFAULT,
             Mode::Ribbons => RIBBON_HUES,
             Mode::Rings => RING_HUES,
             Mode::Head => HEAD_HUES,
@@ -432,6 +433,27 @@ fn light_backdrop(palette: &Palette) -> [Vec3; 2] {
     let into = Vec3::from_array(out.to_array().map(|c| inverse_film(c, EXPOSURE * 0.95)));
     [into * 0.8, into]
 }
+
+/// The glowing scenes' ground under a dark theme: the colour round the
+/// target, so the panel sits flush with the panels beside it instead of a
+/// black hole in the window, held dark enough that the gas keeps its blacks.
+/// A ground past [`DARK_GROUND`] in lightness or [`DARK_CHROMA`] in chroma is
+/// brought down to them in its own hue. A touch darker at the top, for
+/// depth; the post pass's vignette darkens its edges further.
+fn dark_ground(around: Vec3) -> [Vec3; 2] {
+    let lch = Lch::of(around);
+    let out = lch_to_rgb(lch.l.min(DARK_GROUND), lch.c.min(DARK_CHROMA), lch.h);
+    let into = Vec3::from_array(out.to_array().map(|c| inverse_film(c, EXPOSURE)));
+    [into * 0.82, into]
+}
+
+/// The lightest and most colourful a dark theme's ground may come out, in
+/// Oklab lightness and chroma: about #222 grey, or a navy like #1c2440. Up,
+/// a mid-dark theme's ground comes through as it is and the faint gas sinks
+/// into it; down, every dark theme lies on near-black. rox's dark panels
+/// sit round 0.2 to 0.23; a cover's song theming reaches 0.4 in a wine.
+const DARK_GROUND: f32 = 0.25;
+const DARK_CHROMA: f32 = 0.06;
 
 /// The ink's ground for what the target sits on: the colour that comes out
 /// of the post pass as that colour, so the panel sits in the window as part
@@ -1130,7 +1152,7 @@ mod tests {
 
         assert!(themes[0].now().jets.iter().all(|&c| blue_jet(c)));
         assert!(themes[1].now().jets.iter().all(|&c| green(c)));
-        assert_eq!(themes[2].now(), Look::DEFAULT);
+        assert_eq!(themes[2].now().jets, Look::DEFAULT.jets);
 
         // With no cover, the cover setting falls back to the palette.
         themes[0].cover(None);
@@ -1163,10 +1185,52 @@ mod tests {
         assert!((out - LIGHT_BACKDROP).abs() < 0.01, "{out}");
 
         palette.dark = true;
-        for ground in [Ground::Theme, Ground::Dark] {
-            let look = Look::on(Mode::Jets, None, Some(&palette), ground);
-            assert_eq!((look.back, look.paper), (BACK, 0.0), "{ground:?}");
-        }
+        let look = Look::on(Mode::Jets, None, Some(&palette), Ground::Dark);
+        assert_eq!((look.back, look.paper), (BACK, 0.0));
+    }
+
+    #[test]
+    fn a_dark_theme_lends_its_colour_to_the_ground_held_dark() {
+        let out = |back: Vec3| {
+            let aces = |x: f32| (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
+            Lch::of(Vec3::from_array(
+                back.to_array().map(|c| aces(c * EXPOSURE)),
+            ))
+        };
+
+        // A deep navy comes out as itself, so the panel sits flush.
+        let navy = hex("#141a33").unwrap();
+        let mut palette = Palette {
+            background: navy,
+            text: hex("#c0c8e0").unwrap(),
+            accent: hex("#4060c0").unwrap(),
+            highlight: hex("#8090e0").unwrap(),
+            dark: true,
+            art_primary: None,
+            art_secondary: None,
+            stage: None,
+        };
+        let look = Look::on(Mode::Jets, None, Some(&palette), Ground::Theme);
+        let (want, got) = (Lch::of(navy), out(look.back[1]));
+        assert!((got.l - want.l).abs() < 0.01, "{got:?} against {want:?}");
+        assert!(
+            hue_distance(got.h, want.h) < 0.05,
+            "{got:?} against {want:?}"
+        );
+        assert_eq!(look.paper, 0.0);
+
+        // A bright wine from a cover is held down to the cap, in its hue.
+        palette.background = hex("#7a2040").unwrap();
+        let look = Look::on(Mode::Jets, None, Some(&palette), Ground::Theme);
+        let got = out(look.back[1]);
+        assert!(
+            got.l <= DARK_GROUND + 0.01 && got.c <= DARK_CHROMA + 0.01,
+            "{got:?}"
+        );
+        assert!(
+            hue_distance(got.h, Lch::of(palette.background).h) < 0.1,
+            "{got:?}"
+        );
     }
 
     #[test]

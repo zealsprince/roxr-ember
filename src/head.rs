@@ -76,6 +76,16 @@ pub struct Head {
     pub position: Vec3,
     /// The unit direction it's heading.
     pub heading: Vec3,
+    /// Seconds its wander runs ahead of the clock, so heads that start
+    /// together turn on paths of their own.
+    offset: f64,
+    /// How far it roams, its speed at rest and what the music adds, as
+    /// [`REACH`], [`SPEED`] and [`MUSIC_SPEED`] for the head scene's.
+    reach: f32,
+    rest_speed: f32,
+    music_speed: f32,
+    /// How fast it turns as it wanders, as a share of [`WANDER`].
+    turning: f32,
 }
 
 impl Default for Head {
@@ -86,21 +96,75 @@ impl Default for Head {
             strength: 0.0,
             position: Vec3::new(-0.1, 0.02, 0.0),
             heading: Vec3::new(0.8, 0.3, 0.5).normalize(),
+            offset: 0.0,
+            reach: REACH,
+            rest_speed: SPEED,
+            music_speed: MUSIC_SPEED,
+            turning: 1.0,
         }
     }
 }
 
+/// How far a ribbon's head roams, and its speed at rest and what its band
+/// adds, sides and sides a second. Up on the reach, the cords cross the
+/// whole frame; up on the speeds, they're drawn out longer and thinner.
+const STRAND_REACH: f32 = 0.4;
+const STRAND_SPEED: f32 = 0.09;
+const STRAND_MUSIC_SPEED: f32 = 0.16;
+/// How fast a ribbon's head turns as it wanders, against the head scene's.
+/// Down, the cords sweep in long arcs across the frame; up, they loop and
+/// crumple into knots, which at the head scene's rate is what they did.
+const STRAND_TURNING: f32 = 0.35;
+
 impl Head {
+    /// The `k`th of the ribbons' heads: its own place, heading and wander,
+    /// roaming wider than the head scene's.
+    pub fn strand(k: usize) -> Head {
+        let f = k as f32;
+        let angle = f * 2.39996;
+        Head {
+            position: Vec3::new(
+                0.12 * angle.cos(),
+                0.08 * (f * 1.3).sin(),
+                0.12 * angle.sin(),
+            ),
+            heading: Vec3::new(
+                (angle + 1.9).cos(),
+                0.3 * (f * 0.7).cos(),
+                (angle + 1.9).sin(),
+            )
+            .normalize(),
+            offset: 97.0 * (k as f64 + 1.0),
+            reach: STRAND_REACH,
+            rest_speed: STRAND_SPEED,
+            music_speed: STRAND_MUSIC_SPEED,
+            turning: STRAND_TURNING,
+            ..Head::default()
+        }
+    }
+
+    /// Moves the head on as [`Head::advance`] does, its heading also turned
+    /// up or down at `climb` radians a second, up for more than zero.
+    pub fn advance_climbing(&mut self, music: f32, climb: f32, dt: f32) {
+        let climb = if climb.is_finite() { climb } else { 0.0 };
+        let side = self.heading.cross(Vec3::Y).try_normalize();
+        self.step(music, side.map_or(Vec3::ZERO, |side| side * climb), dt);
+    }
+
     /// Moves the head on by `dt` seconds with the music at `music`, 0..1,
     /// which the speed and the strength follow at their own pace.
     pub fn advance(&mut self, music: f32, dt: f32) {
+        self.step(music, Vec3::ZERO, dt);
+    }
+
+    fn step(&mut self, music: f32, extra: Vec3, dt: f32) {
         let music = if music.is_finite() {
             music.clamp(0.0, 1.0)
         } else {
             0.0
         };
 
-        let target = SPEED + MUSIC_SPEED * music;
+        let target = self.rest_speed + self.music_speed * music;
         self.speed += (target - self.speed) * (1.0 - (-dt / SPEED_EASE).exp());
 
         let ease = if music > self.strength {
@@ -114,7 +178,7 @@ impl Head {
         self.time += f64::from(dt);
         let out = self.position.length();
         let inward = -self.position.normalize_or(Vec3::X);
-        let pull = PULL * smoothstep(0.5 * REACH, REACH, out);
+        let pull = PULL * smoothstep(0.5 * self.reach, self.reach, out);
 
         // Round whatever axis turns the heading inward, at the full pull
         // while it still points outward, easing off as it comes round. One
@@ -129,7 +193,7 @@ impl Head {
         } else {
             (4.0 * across.length()).min(1.0)
         };
-        let turn = wander(self.time) + axis * pull * share;
+        let turn = wander(self.time + self.offset) * self.turning + axis * pull * share + extra;
 
         let rotation = Quat::from_scaled_axis(turn * dt);
         self.heading = (rotation * self.heading).normalize_or(Vec3::X);

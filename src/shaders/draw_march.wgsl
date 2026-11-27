@@ -127,6 +127,119 @@ fn surface(n: vec3<f32>, dir: vec3<f32>, beside: vec3<f32>) -> vec3<f32> {
     return body + vent + lit + rim;
 }
 
+// Glowing gas along a ray over `span`, front to back, adding to `light_sum`
+// what reaches the eye and taking from `through` what it absorbs.
+fn glow_march(origin: vec3<f32>, dir: vec3<f32>, span: vec2<f32>, jitter: f32, light_sum: ptr<function, vec3<f32>>, through: ptr<function, f32>) {
+    let step = params.sphere.w;
+    let sigma = params.shape.x;
+    let albedo = params.shape.w;
+    let count = min(u32(ceil((span.y - span.x) / step)), MAX_STEPS);
+
+    for (var i = 0u; i < count; i++) {
+        let t = span.x + (f32(i) + jitter) * step;
+        if (t >= span.y || *through < 0.004) {
+            break;
+        }
+        let p = origin + dir * t;
+        // Gas close to the eye fades out: there the grid's cells are wider
+        // than a hand and a jet aimed at the camera would fill the frame
+        // with a flat smear. The particles stay sharp there.
+        let s = smoke_at(smoke, filtered, p) * vec4<f32>(vec2<f32>(smoothstep(NEAR.x, NEAR.y, distance(p, params.eye.xyz))), 1.0, 1.0);
+        if (s.x + s.y < 1e-4) {
+            continue;
+        }
+
+        let l = textureSampleLevel(light, filtered, p + 0.5, 0.0);
+
+        // The vents light the smoke round them in their colours, and glowing
+        // gas lights its neighbours in its own.
+        let scatter = (l.rgb * params.shape.z + ramp(0.6, s.zw) * l.a * params.flame.z) * albedo;
+
+        let flame = max(s.y - FLAME_FLOOR, 0.0) / (1.0 - FLAME_FLOOR);
+        let emit = ramp(params.flame.y * s.y, s.zw) * pow(flame, params.flame.x) * params.shape.y;
+
+        let extinction = s.x * sigma;
+        let source = extinction * scatter + emit;
+        let passed = exp(-extinction * step);
+        // The source integrated over the step against its own absorption.
+        let gathered = select(source * step, source * (1.0 - passed) / extinction, extinction > 1e-4);
+        *light_sum += *through * gathered;
+        *through *= passed;
+    }
+}
+
+// How wide the photon ring is, in sides, before it's widened to a pixel.
+// Up, a soft halo round the hole; down, a hairline.
+const PHOTON_WIDTH: f32 = 0.0025;
+
+// The photon ring round the hole: light that has wound round it, a thin
+// circle just outside its rim in the colours of the jets nearest that side.
+fn photon(origin: vec3<f32>, dir: vec3<f32>, ndc: vec2<f32>) -> vec3<f32> {
+    let nearest = -dot(origin, dir);
+    if (nearest <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let m = origin + dir * nearest;
+    let b = length(m);
+
+    let up = params.inverse_view_projection * vec4<f32>(ndc + vec2<f32>(0.0, 2.0 / f32(params.size.y)), 0.0, 1.0);
+    let pixel = length(normalize(up.xyz / up.w - origin) - dir) * nearest;
+    let width = max(PHOTON_WIDTH, 1.2 * pixel);
+    let a = (b - params.radius * 1.04) / width;
+    let ring = exp(-a * a) * PHOTON_WIDTH / width;
+
+    let tint = vents(m / max(b, 1e-5), 3.0);
+    let colour = tint.rgb / max(max(tint.r, max(tint.g, tint.b)), 1e-4);
+    return colour * ring * params.lens.w;
+}
+
+// The meter's bars along a ray: the distance to the nearest one it hits, or
+// -1, in w, and the light it shows in rgb. Each stands from the floor to
+// its jet's root, lit in segments in its band's colour with dark gaps
+// between, the top segment brightest, and a dim glass shows the rest of its
+// height up to full.
+fn meter(origin: vec3<f32>, dir: vec3<f32>) -> vec4<f32> {
+    var best = vec4<f32>(0.0, 0.0, 0.0, -1.0);
+    let floor_y = params.bars.x;
+    let half = params.bars.y;
+    let segment = params.bars.z;
+    let full = floor_y + segment * BAR_STEPS + 0.02;
+
+    for (var i = 0u; i < params.emitter_count; i++) {
+        let e = params.emitters[i];
+        let low = vec3<f32>(e.x - half, floor_y, e.z - half * 0.6);
+        let high = vec3<f32>(e.x + half, full, e.z + half * 0.6);
+        let a = (low - origin) / dir;
+        let b = (high - origin) / dir;
+        let near = max(max(min(a.x, b.x), min(a.y, b.y)), min(a.z, b.z));
+        let far = min(min(max(a.x, b.x), max(a.y, b.y)), max(a.z, b.z));
+        if (far < max(near, 0.0) || (best.w > 0.0 && near > best.w)) {
+            continue;
+        }
+
+        let y = origin.y + dir.y * max(near, 0.0) - floor_y;
+        let top = e.y - floor_y;
+        let cell = fract(y / segment);
+        let lit = smoothstep(0.08, 0.16, cell) * (1.0 - smoothstep(0.78, 0.86, cell));
+        let below = 1.0 - smoothstep(top - 0.25 * segment, top, y);
+        let peak = smoothstep(top - 1.2 * segment, top - 0.2 * segment, y) * below;
+        let colour = params.colours[i].rgb;
+        let glow = colour * lit * (below * params.bars.w * (0.6 + 0.6 * peak)) + colour * BAR_GLASS;
+        best = vec4<f32>(glow, max(near, 0.0));
+    }
+    return best;
+}
+
+// How many segments a bar stands at most, its glass's full height. And how
+// bright the unlit glass is against the lit segments. Up, the whole meter
+// shows dimly at rest; zero, only what's lit.
+const BAR_STEPS: f32 = 9.0;
+const BAR_GLASS: f32 = 0.025;
+
+// How deep the sphere's limb prints against its middle, 0..1. Down, it
+// prints as a bowl, pale at the rim and deep in the middle; at 1, flat.
+const BODY_RIM: f32 = 0.5;
+
 // How bright the orb's face is, against the colour it burns. Up, it's a
 // solid ball of light; down, a dark glass the rim and seams draw.
 const ORB_FACE: f32 = 0.22;
@@ -233,8 +346,22 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 
     // What the ray ends on: the sphere, or the dark behind everything.
     var behind = mix(params.back[0].rgb, params.back[1].rgb, uv.y);
-    let hit = sphere(origin, dir);
+    var hit = sphere(origin, dir);
     var span = cube(origin, dir);
+    if (params.bars.w > 0.0) {
+        let bar = meter(origin, dir);
+        if (bar.w > 0.0 && bar.w < span.y) {
+            span.y = bar.w;
+            behind = bar.rgb;
+        }
+    }
+    // Through a lens the sphere is a hole, ending every ray that passes
+    // inside its rim, and a void: nothing on it but the photon ring round
+    // its edge, which `photon` adds.
+    if (params.lens.x > 0.0) {
+        let miss = length(origin + dir * max(-dot(origin, dir), 0.0));
+        hit = select(-1.0, -dot(origin, dir), miss < params.radius && -dot(origin, dir) > 0.0);
+    }
     if (hit > 0.0) {
         span.y = min(span.y, hit);
         // The next pixel up's ray, for how fast the threads change.
@@ -244,6 +371,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let next_hit = sphere(origin, next);
         let beside = select(n, normalize(origin + next * next_hit), next_hit > 0.0);
         behind = surface(n, dir, beside);
+        if (params.lens.x > 0.0) {
+            behind = vec3<f32>(0.0);
+        }
     }
 
     let step = params.sphere.w;
@@ -257,45 +387,25 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let ink = lit_march(origin, dir, span, white(id.xy, params.frame));
         light_sum = ink.rgb;
         through = ink.a;
-    } else if (span.y > span.x) {
-        let count = min(u32(ceil((span.y - span.x) / step)), MAX_STEPS);
+    } else if (params.lens.x > 0.0 && span.y > span.x) {
+        // Through the lens the ray runs straight to where it passes nearest
+        // the hole, bends towards it there, and runs on from that point. One
+        // passing inside the rim falls in and ends at the void.
         let jitter = white(id.xy, params.frame);
-
-        for (var i = 0u; i < count; i++) {
-            let t = span.x + (f32(i) + jitter) * step;
-            if (t >= span.y) {
-                break;
-            }
-            let p = origin + dir * t;
-            // Gas close to the eye fades out: there the grid's cells are
-            // wider than a hand and a jet aimed at the camera would fill
-            // the frame with a flat smear. The particles stay sharp there.
-            let s = smoke_at(smoke, filtered, p) * vec4<f32>(vec2<f32>(smoothstep(NEAR.x, NEAR.y, t)), 1.0, 1.0);
-            if (s.x + s.y < 1e-4) {
-                continue;
-            }
-
-            let l = textureSampleLevel(light, filtered, p + 0.5, 0.0);
-
-            // The vents light the smoke round them in their colours, and
-            // glowing gas lights its neighbours in its own.
-            let scatter = (l.rgb * params.shape.z + ramp(0.6, s.zw) * l.a * params.flame.z) * albedo;
-
-            let flame = max(s.y - FLAME_FLOOR, 0.0) / (1.0 - FLAME_FLOOR);
-            let emit = ramp(params.flame.y * s.y, s.zw) * pow(flame, params.flame.x) * params.shape.y;
-
-            let extinction = s.x * sigma;
-            let source = extinction * scatter + emit;
-            let passed = exp(-extinction * step);
-            // The source integrated over the step against its own absorption.
-            let gathered = select(source * step, source * (1.0 - passed) / extinction, extinction > 1e-4);
-            light_sum += through * gathered;
-            through *= passed;
-
-            if (through < 0.004) {
-                break;
-            }
+        let nearest = -dot(origin, dir);
+        let m = origin + dir * nearest;
+        let b = length(m);
+        if (nearest <= span.x || nearest >= span.y || b < params.radius) {
+            glow_march(origin, dir, span, jitter, &light_sum, &through);
+        } else {
+            glow_march(origin, dir, vec2<f32>(span.x, nearest), jitter, &light_sum, &through);
+            let bend = params.lens.x / b;
+            let bent = normalize(dir * cos(bend) - (m / b) * sin(bend));
+            let rest = cube(m, bent);
+            glow_march(m, bent, vec2<f32>(0.0, rest.y), jitter, &light_sum, &through);
         }
+    } else if (span.y > span.x) {
+        glow_march(origin, dir, span, white(id.xy, params.frame), &light_sum, &through);
     }
 
     // The particles' light, from how densely they lie on this pixel: their
@@ -320,6 +430,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let over = max(count - params.resolve.y, 0.0);
     let white = over / (1.0 + over) * params.resolve.z;
     let haze = textureSampleLevel(veil, filtered, uv, 0.0).rgb;
+
+    if (params.lens.x > 0.0) {
+        light_sum += photon(origin, dir, ndc);
+    }
 
     var colour = vec3<f32>(0.0);
     if (lit) {
@@ -350,7 +464,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let b = dot(origin, dir);
         let miss = sqrt(max(dot(origin, origin) - b * b, 0.0));
         if (b < 0.0) {
-            body = clamp(0.5 + (params.radius - miss) / max(pixel * -b, 1e-6), 0.0, 1.0);
+            // Covered at the limb by how far inside it the ray passes, and
+            // deeper towards the middle, so the print can shade it as a
+            // bowl sunk in the page and not a flat disc.
+            let cover = clamp(0.5 + (params.radius - miss) / max(pixel * -b, 1e-6), 0.0, 1.0);
+            let r = min(miss / params.radius, 1.0);
+            body = cover * (BODY_RIM + (1.0 - BODY_RIM) * (1.0 - r * r));
         }
     }
     let safe = clamp(finite(colour), vec3<f32>(0.0), vec3<f32>(params.bloom.w));

@@ -108,7 +108,7 @@ fn hash(gpu: &Gpu, new: bool) {
             if new {
                 sim.set_trail_colour(roxr_ember::theme::TrailColour::Note);
                 sim.set_beat(1.0);
-                sim.set_sparks(true);
+                sim.set_sparks(1.0);
             }
             for step in 0..600 {
                 let mut drive = script(step);
@@ -464,8 +464,15 @@ fn time(gpu: &Gpu, mode: Mode) {
     );
 }
 
-/// Every signal at random, for the switching runs.
+/// Every signal at random, the spectrum's slices and their notes too, for
+/// the switching runs.
 fn random_drive(i: u32, r: &mut dyn FnMut() -> f32) -> Drive {
+    let mut energy = [0.0; roxr_ember::mode::MAX_JETS];
+    let mut pitch = [0.0; roxr_ember::mode::MAX_JETS];
+    for (e, p) in energy.iter_mut().zip(&mut pitch) {
+        *e = r();
+        *p = 2.0 * r() - 1.0;
+    }
     Drive {
         low: r(),
         mid: r(),
@@ -473,6 +480,11 @@ fn random_drive(i: u32, r: &mut dyn FnMut() -> f32) -> Drive {
         level: r(),
         pulse: r(),
         high_pulse: r(),
+        jets: Some(roxr_ember::drive::Jets {
+            count: roxr_ember::mode::MAX_JETS,
+            energy,
+            pitch,
+        }),
         phase: i as f32 * 0.02 * r(),
         ..Default::default()
     }
@@ -574,6 +586,48 @@ fn stress(gpu: &Gpu, seconds: f32) {
             }),
         ),
         (
+            "jets wormhole, features on, full, pulse 1 every other step",
+            Mode::Jets,
+            Box::new(move |i, _| Drive {
+                pulse: if i.is_multiple_of(2) { 1.0 } else { 0.0 },
+                high_pulse: if i.is_multiple_of(3) { 1.0 } else { 0.0 },
+                ..full
+            }),
+        ),
+        (
+            "vortex, features on, full, pulse 1 every other step",
+            Mode::Vortex,
+            Box::new(move |i, _| Drive {
+                pulse: if i.is_multiple_of(2) { 1.0 } else { 0.0 },
+                high_pulse: if i.is_multiple_of(3) { 1.0 } else { 0.0 },
+                ..full
+            }),
+        ),
+        (
+            "ribbons, features on, full, pulse 1 every other step",
+            Mode::Ribbons,
+            Box::new(move |i, _| Drive {
+                pulse: if i.is_multiple_of(2) { 1.0 } else { 0.0 },
+                high_pulse: if i.is_multiple_of(3) { 1.0 } else { 0.0 },
+                ..full
+            }),
+        ),
+        (
+            "row, features on, random every step",
+            Mode::Row,
+            Box::new(random_drive),
+        ),
+        (
+            "vortex, features on, rest",
+            Mode::Vortex,
+            Box::new(|_, _| Drive::default()),
+        ),
+        (
+            "every mode in turn, features on, switched every 5 s, random",
+            Mode::Jets,
+            Box::new(random_drive),
+        ),
+        (
             "every mode in turn, switched every 5 s, random",
             Mode::Jets,
             Box::new(random_drive),
@@ -596,6 +650,14 @@ fn stress(gpu: &Gpu, seconds: f32) {
     for (name, mode, mut script) in scenarios {
         let mut fields = Fields::new(gpu);
         let mut sim = Sim::with(gpu, Tuning::from_env(), mode);
+        // The settings a sim doesn't start with, at their strongest: trails
+        // by note, the beat pulse at its top and sparks at their most.
+        if name.contains("features on") {
+            sim.set_trail_colour(roxr_ember::theme::TrailColour::Note);
+            sim.set_beat(2.0);
+            sim.set_sparks(2.0);
+            sim.set_persistence(4.0);
+        }
         let start = Instant::now();
         let (mut clock, mut next, mut step) = (0.0f32, 10.0f32, 0u32);
         let mut worst_fill = 0.0f64;

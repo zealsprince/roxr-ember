@@ -24,6 +24,11 @@ pub const WILD: f32 = 50.0;
 /// designed.
 pub const TRAILS: f32 = 50.0;
 pub const PULSE: f32 = 50.0;
+/// Sparks' middle, where a full kick throws as many as Ember is tuned for,
+/// and where it starts: under the middle, since a shower on every kick wears
+/// on a busy track.
+pub const SPARKS: f32 = 50.0;
+pub const SPARKS_DEFAULT: f32 = 30.0;
 
 /// What the target picked, with the defaults the manifest declares.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -40,8 +45,8 @@ pub struct Settings {
     pub trails: f32,
     /// Beat Pulse, 0 to 100.
     pub pulse: f32,
-    /// Whether hits throw sparks.
-    pub sparks: bool,
+    /// Sparks, 0 to 100: how many a hit throws, none at 0.
+    pub sparks: f32,
     /// Whether the camera moves on its own between drags.
     pub drift: bool,
 }
@@ -56,7 +61,7 @@ impl Default for Settings {
             trail: TrailColour::Note,
             trails: TRAILS,
             pulse: PULSE,
-            sparks: true,
+            sparks: SPARKS_DEFAULT,
             drift: true,
         }
     }
@@ -92,13 +97,13 @@ impl Settings {
         sim.set_trail_colour(self.trail);
         sim.set_persistence(self.persistence());
         sim.set_beat(self.beat());
-        sim.set_sparks(self.sparks);
+        sim.set_sparks(self.sparks.clamp(0.0, 100.0) / SPARKS);
     }
 
     /// One line for the log saying every setting.
     pub fn describe(&self) -> String {
         format!(
-            "mode {}, colours from {}, ground {}, calm to wild {:.0}, trail colour by {}, trail length {:.0}, beat pulse {:.0}, sparks {}, camera drift {}",
+            "mode {}, colours from {}, ground {}, calm to wild {:.0}, trail colour by {}, trail length {:.0}, beat pulse {:.0}, sparks {:.0}, camera drift {}",
             self.mode.name(),
             self.colours.name(),
             self.ground.name(),
@@ -106,7 +111,7 @@ impl Settings {
             self.trail.name(),
             self.trails,
             self.pulse,
-            if self.sparks { "on" } else { "off" },
+            self.sparks,
             if self.drift { "on" } else { "off" }
         )
     }
@@ -176,7 +181,14 @@ impl Chosen {
                     .map(|trail| self.picked.trail = trail),
                 "trail_length" => number(value).map(|trails| self.picked.trails = trails),
                 "pulse" => number(value).map(|pulse| self.picked.pulse = pulse),
-                "sparks" => value.as_bool().map(|on| self.picked.sparks = on),
+                // A switch before it was a slider: on is the default amount.
+                "sparks" => number(value)
+                    .or_else(|| {
+                        value
+                            .as_bool()
+                            .map(|on| if on { SPARKS_DEFAULT } else { 0.0 })
+                    })
+                    .map(|sparks| self.picked.sparks = sparks),
                 "camera_drift" => value.as_bool().map(|on| self.picked.drift = on),
                 _ => {
                     if self.said.insert(format!("key {key}")) {
@@ -268,7 +280,7 @@ mod tests {
     fn a_whole_set_reaches_every_setting() {
         let mut chosen = Chosen::default();
         chosen.take(&values(
-            r#"{"mode":"ink","colours":"own","ground":"dark","wild":80.0,"trail_colour":"band","trail_length":20,"pulse":0,"sparks":false,"camera_drift":false}"#,
+            r#"{"mode":"ink","colours":"own","ground":"dark","wild":80.0,"trail_colour":"band","trail_length":20,"pulse":0,"sparks":70,"camera_drift":false}"#,
         ));
 
         assert_eq!(
@@ -281,7 +293,7 @@ mod tests {
                 trail: TrailColour::Band,
                 trails: 20.0,
                 pulse: 0.0,
-                sparks: false,
+                sparks: 70.0,
                 drift: false,
             }
         );

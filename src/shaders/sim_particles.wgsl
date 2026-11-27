@@ -184,6 +184,17 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let fine = textureSampleLevel(curl_noise, repeat, q.position / (8.0 * params.particle_scale) + vec3<f32>(0.13, 0.29, 0.07) * drift, 0.0).xyz;
     var position = q.position + (v + fine * params.particle_turbulence) * dt;
 
+    // Into the drain, where it has one: a particle the inflow brings to the
+    // hole vanishes there instead of sliding round it.
+    let heart = select(-params.swirl_axis.xyz * params.drain.z / n, vec3<f32>(0.0), params.radius > 0.0);
+    if (params.drain.w > 0.0 && drained(position * n) > 0.3 && dot(v, heart - position) > 0.0) {
+        q.energy = 0.0;
+        q.position = vec3<f32>(0.0);
+        q.velocity = vec3<f32>(0.0);
+        particles[i] = q;
+        return;
+    }
+
     // Off the sphere's surface, never into it.
     let radius = params.radius / n;
     let r = length(position);

@@ -90,6 +90,58 @@ struct Params {
     // x a spark's weight, y its streak against a particle's, z the place on
     // the ramp its colour is taken at.
     sparks: vec4<f32>,
+    // The hole's lens: x how far it bends a ray grazing a point a side from
+    // its centre, in radians, 0 for no lens; y the hole's radius in sides;
+    // z how bright the far side seen through it is; w how bright the photon
+    // ring round it burns.
+    lens: vec4<f32>,
+    // x a mote's weight, y how much the highs lift it, z its streak in
+    // seconds of its motion.
+    motes: vec4<f32>,
+    // The meter's bars, which each jet stands on: x the floor they stand on,
+    // in sides, y a bar's half width, z a segment's height, w how bright a
+    // lit one glows, 0 for no bars.
+    bars: vec4<f32>,
+}
+
+// Where the eye sees p through the hole's lens, in xyz, and how much of it in
+// w, 0 for hidden. `image` 0 is the image seen round the hole, 1 the second
+// image on its far side. A thin lens in the plane through the hole across
+// the line of sight: a ray passing the centre at b in that plane bends
+// towards it by lens.x / b, so gas behind the hole is seen pushed out from
+// it, wrapped round the rim in a ring, and its second image lies across the
+// hole, inside the rim when it's far off to the side. Gas in front of that
+// plane is seen where it is.
+fn seen(p: vec3<f32>, image: u32) -> vec4<f32> {
+    let e = params.eye.xyz;
+    let near = length(e);
+    let u = -e / near;
+    let rel = p - e;
+    let z = dot(rel, u);
+    if (params.lens.x <= 0.0 || z <= near) {
+        return vec4<f32>(p, select(1.0, 0.0, image == 1u));
+    }
+
+    // The ray's offset b in the lens plane, from the offset q it has to
+    // reach at p's depth: b z / near - (z - near) lens / b = |q|.
+    let q = rel - u * z;
+    let across = length(q);
+    let side = select(normalize(cross(u, vec3<f32>(0.31, 0.95, 0.1))), q / across, across > 1e-6);
+    let a = z / near;
+    let root = sqrt(across * across + 4.0 * a * (z - near) * params.lens.x);
+    var b = (across + root) / (2.0 * a);
+    var w = 1.0;
+    if (image == 1u) {
+        b = (across - root) / (2.0 * a);
+        w = 0.5;
+    }
+
+    // Inside the rim only the far side's image shows, faintly: the view
+    // down the throat.
+    if (abs(b) < params.lens.y) {
+        w = select(0.0, params.lens.z, image == 1u);
+    }
+    return vec4<f32>(e + u * near + side * b, w);
 }
 
 // The smoke at p in the cube around the origin: x density, y heat, and in
