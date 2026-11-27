@@ -2,10 +2,12 @@
 //! did: slices of the fields as binary PPM images, the GPU time of each
 //! pass, and a long stress run's bounds.
 //!
-//! `cargo run --release --example sim_dump -- [dump] [time [MODE]] [stress SECONDS] [hash]`
+//! `cargo run --release --example sim_dump -- [dump] [time [MODE]] [stress SECONDS] [hash [new]]`
 //! with no arguments runs dump and time, the time in the jets. `hash` runs every mode through
 //! the same scripted drive and prints a hash of its gas, its velocity and
-//! its particles, so a change can be shown to leave a mode alone. Images go to the directory in
+//! its particles, so a change can be shown to leave a mode alone. `hash new`
+//! runs it again with the settings a sim doesn't start with on: trails by
+//! note, the beat pulse at its middle and sparks. Images go to the directory in
 //! `EMBER_DUMP`, or `target/dump`.
 //!
 //! In a smoke slice red is heat, green density and blue the colour's
@@ -52,8 +54,8 @@ fn main() {
             .unwrap_or(120.0);
         stress(&gpu, seconds);
     }
-    if args.iter().any(|a| a == "hash") {
-        hash(&gpu);
+    if let Some(i) = args.iter().position(|a| a == "hash") {
+        hash(&gpu, args.get(i + 1).is_some_and(|a| a == "new"));
     }
 }
 
@@ -61,14 +63,18 @@ fn main() {
 /// spectrum's own slices included, with kicks and hits on the kit, then a
 /// hash of the whole state. Each mode runs twice, to show the run itself
 /// repeats.
-fn hash(gpu: &Gpu) {
+fn hash(gpu: &Gpu, new: bool) {
     use std::hash::{Hash, Hasher};
 
     let script = |step: u32| {
         let t = step as f32 / 60.0;
         let mut energy = [0.0; roxr_ember::mode::MAX_JETS];
-        for (k, e) in energy.iter_mut().enumerate() {
+        let mut pitch = [0.0; roxr_ember::mode::MAX_JETS];
+        for (k, (e, p)) in energy.iter_mut().zip(&mut pitch).enumerate() {
             *e = 0.5 + 0.5 * (t * (0.7 + 0.13 * k as f32) + k as f32).sin();
+            if new {
+                *p = (t * (1.1 + 0.3 * k as f32)).sin();
+            }
         }
         Drive {
             low: 0.5 + 0.5 * (t * 1.3).sin(),
@@ -77,7 +83,11 @@ fn hash(gpu: &Gpu) {
             level: 0.7,
             pulse: if step.is_multiple_of(29) { 1.0 } else { 0.0 },
             high_pulse: if step.is_multiple_of(17) { 0.8 } else { 0.0 },
-            jets: Some(roxr_ember::drive::Jets { count: 12, energy }),
+            jets: Some(roxr_ember::drive::Jets {
+                count: 12,
+                energy,
+                pitch,
+            }),
             playing: Some(true),
             phase: t,
             ..Default::default()
@@ -87,11 +97,19 @@ fn hash(gpu: &Gpu) {
     if Tuning::from_env().jets_cut {
         println!("the jets on their cut tuning");
     }
+    if new {
+        println!("trails by note, the beat pulse at its middle, sparks on");
+    }
     for mode in Mode::ALL {
         let mut sums = Vec::new();
         for _ in 0..2 {
             let mut fields = Fields::new(gpu);
             let mut sim = Sim::with(gpu, Tuning::from_env(), mode);
+            if new {
+                sim.set_trail_colour(roxr_ember::theme::TrailColour::Note);
+                sim.set_beat(1.0);
+                sim.set_sparks(true);
+            }
             for step in 0..600 {
                 let mut drive = script(step);
                 if let Some(jets) = &mut drive.jets {

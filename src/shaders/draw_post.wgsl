@@ -4,6 +4,15 @@
 // clamps away anything not finite, tonemaps with an ACES fit, applies the
 // sRGB curve itself (storage images can't be sRGB) and dithers with grain
 // that is new every frame.
+//
+// Under a light theme the same light prints instead: what the dark would
+// show becomes pigment on the theme's ground, its hue soaking the rest of
+// the spectrum out of the paper and its brightness setting how much, so a
+// faint wisp is a pale wash and a bright jet a deep saturated stroke. What
+// burns white on the dark burns dark here, and the sphere's body is inked
+// in the ground's deepest shade. Where there's no light at all the ground
+// comes out exactly, so the panel sits flush in the window round it. A
+// change of theme fades from one to the other.
 
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var hdr: texture_2d<f32>;
@@ -43,7 +52,42 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     // Grain in the encoded values, a little over one step of eight bits, so
     // the dark gradients dither instead of banding.
     let grain = (white(id.xy, params.frame ^ 0x9e3779b9u) - 0.5) * params.post.y;
-    let encoded = srgb(aces(colour)) + vec3<f32>(grain);
+    var encoded = srgb(aces(colour)) + vec3<f32>(grain);
+
+    let paper = params.ground.w;
+    if (paper > 0.0) {
+        let body = textureLoad(hdr, vec2<i32>(id.xy), 0).a;
+        let light = (scene + glow * params.bloom.z * params.print.w) * params.post.x * max(vignette, 0.0);
+        let printed = print(aces(clamp(finite(light), vec3<f32>(0.0), vec3<f32>(64.0))), glow, body);
+        encoded = mix(encoded, srgb(printed) + vec3<f32>(grain), paper);
+    }
 
     textureStore(output, vec2<i32>(id.xy), vec4<f32>(clamp(encoded, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0));
+}
+
+// How faint light lifts into a wash: the brightness the dark would show is
+// raised to this before it soaks the paper. Down, the faintest wisps print
+// as visible stains; at 1, a thin veil that glows on the dark is all but
+// lost on paper.
+const PRINT_LIFT: f32 = 0.6;
+// The brightness past which light that burns towards white on the dark
+// burns dark on paper instead. Down, more of each jet's body darkens; up,
+// only the hottest roots.
+const PRINT_CORE: f32 = 0.55;
+
+// What `lit`, the colour the dark would show, prints as on the ground, with
+// `glow` the bloom round it and `body` the share of the sphere's own body
+// under it. What burns white on the dark has lost its hue to the white, so
+// there the pigment takes the hue of the glow round it: a jet's hot root
+// prints as the deepest shade of its own colour, not a grey blot.
+fn print(lit: vec3<f32>, glow: vec3<f32>, body: f32) -> vec3<f32> {
+    let peak = max(lit.r, max(lit.g, lit.b));
+    let strength = pow(peak, PRINT_LIFT);
+    let around = glow / max(max(glow.r, max(glow.g, glow.b)), 1e-4);
+    let hue = mix(lit / max(peak, 1e-4), around, smoothstep(PRINT_CORE, 1.0, peak));
+
+    let soak = (vec3<f32>(1.0) - hue) * strength * params.print.x;
+    let grey = strength * params.print.y + params.print.z * smoothstep(PRINT_CORE, 1.0, peak);
+    let ground = params.ground.rgb * (1.0 - params.pulse.w * body);
+    return ground * exp(-(soak + vec3<f32>(grey)));
 }

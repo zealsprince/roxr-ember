@@ -10,6 +10,9 @@ use crate::mode::MAX_JETS;
 pub struct Jets {
     pub count: usize,
     pub energy: [f32; MAX_JETS],
+    /// Where the loudest note in each jet's slice sits, -1 at the slice's
+    /// bottom to 1 at its top, 0 in the middle or when it can't be told.
+    pub pitch: [f32; MAX_JETS],
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -96,6 +99,27 @@ impl Drive {
         }
         sum / weights.max(1e-6)
     }
+
+    /// The note sounding in the slice of the jet nearest `at`, -1..1 across
+    /// that slice, 0 without the spectrum. A note is one slice's, so it isn't
+    /// blended between two jets the way their loudness is.
+    pub fn note(&self, at: f32) -> f32 {
+        let Some(jets) = &self.jets else {
+            return 0.0;
+        };
+        if jets.count == 0 || !at.is_finite() {
+            return 0.0;
+        }
+
+        let count = jets.count.min(MAX_JETS);
+        let slice = ((at.clamp(0.0, 1.0) * count as f32) as usize).min(count - 1);
+        let pitch = jets.pitch[slice];
+        if pitch.is_finite() {
+            pitch.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        }
+    }
 }
 
 #[cfg(test)]
@@ -126,7 +150,11 @@ mod tests {
         energy[..9].copy_from_slice(&[0.1, 0.9, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 1.0]);
         let drive = Drive {
             low: 1.0,
-            jets: Some(Jets { count: 9, energy }),
+            jets: Some(Jets {
+                count: 9,
+                energy,
+                ..Jets::default()
+            }),
             ..Drive::default()
         };
 
@@ -138,5 +166,27 @@ mod tests {
         assert!((drive.energy(1.0 / 9.0) - 0.5).abs() < 1e-5);
         assert_eq!(drive.energy(0.0), 0.1);
         assert_eq!(drive.energy(1.0), 1.0);
+    }
+
+    #[test]
+    fn a_note_is_its_own_slices_and_none_without_the_spectrum() {
+        assert_eq!(Drive::default().note(0.3), 0.0);
+
+        let mut pitch = [0.0; MAX_JETS];
+        pitch[..3].copy_from_slice(&[-0.8, 0.2, 0.9]);
+        let drive = Drive {
+            jets: Some(Jets {
+                count: 3,
+                pitch,
+                ..Jets::default()
+            }),
+            ..Drive::default()
+        };
+
+        // Each jet's place reads its own slice's note, never a blend.
+        assert_eq!(drive.note(0.5 / 3.0), -0.8);
+        assert_eq!(drive.note(0.32), -0.8);
+        assert_eq!(drive.note(0.34), 0.2);
+        assert_eq!(drive.note(1.0), 0.9);
     }
 }

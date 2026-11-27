@@ -15,7 +15,7 @@ use glam::Vec3;
 
 use crate::camera::Camera;
 use crate::drive::Drive;
-use crate::fields::{Fields, N, PARTICLES, SPHERE_RADIUS};
+use crate::fields::{Fields, N, PARTICLES, SPARKS, SPHERE_RADIUS};
 use crate::gpu::Gpu;
 use crate::mode::{MAX_JETS, Mode, Moment};
 use crate::readback::Output;
@@ -135,6 +135,30 @@ const INK_FORWARD: f32 = 0.35;
 /// its own shadow.
 const INK_LIGHT: [f32; 3] = [-0.8, 0.55, 0.3];
 
+// The print, how a glowing scene lies on a light theme's ground. The light
+// the scene would give on the dark is turned to pigment: its hue absorbs the
+// rest of the spectrum from the ground, its brightness sets how much, and the
+// hottest of it, which burns white on the dark, burns dark on paper. Each
+// says what an eye sees change.
+
+/// How much a spark weighs in the density image. A particle of gas is far
+/// too faint to see alone and the resolve sinks a thin scatter of them into
+/// the dark; a spark is drawn to show alone, a line a pixel wide at any
+/// size, so its weight is past that knee and doesn't follow the image's
+/// height. Up, each spark is a bright stroke and a shower blazes white;
+/// down, they sink into the gas.
+const SPARK_WEIGHT: f32 = 2.2;
+/// How long a spark's streak is against a particle's at the same speed. Up,
+/// sparks draw long thin rays; down, dashes.
+const SPARK_STREAK: f32 = 8.0;
+/// The place on the ramp a spark's colour is taken at: up its jet's colour
+/// towards white, so a spark reads hotter than the gas round it.
+const SPARK_RAMP: f32 = 1.25;
+/// How much brighter a kick's wave makes the gas it passes, at full strength
+/// and the middle of Beat Pulse. Up, a ring of light runs down every trail
+/// on a kick; zero, the wave only shoves.
+const WAVE_GLOW: f32 = 0.9;
+
 /// How a particle's hot root is found: by the sphere's skin, by the
 /// nearest jet, fading in from the nearest jet, or not at all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,6 +199,35 @@ struct Style {
     ramp: f32,
     /// A multiple of the orb's hot heart, which goes half towards white.
     heart: f32,
+    /// On paper: how hard the light's hue soaks out the rest of the ground's
+    /// colour; how much every bit of light darkens it whatever its hue; how
+    /// dark what burns white on the dark goes; how dark the sphere's body
+    /// prints, 0 for not at all; and a multiple of the bloom, which on
+    /// paper is the pigment bleeding into it.
+    print: Print,
+}
+
+/// How a glowing scene prints on a light ground. See [`Style::print`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Print {
+    ink: f32,
+    grey: f32,
+    core: f32,
+    body: f32,
+    bleed: f32,
+}
+
+impl Print {
+    /// The jets', which the others start from. A dense saturated print with
+    /// dark cores where the roots burn white, and the dark sphere a ball of
+    /// ink in the ground's own deepest shade, so it keeps its darkness.
+    const SHARED: Print = Print {
+        ink: 2.6,
+        grey: 0.12,
+        core: 1.6,
+        body: 0.92,
+        bleed: 0.6,
+    };
 }
 
 impl Style {
@@ -194,6 +247,7 @@ impl Style {
             knee: 0.0,
             ramp: 1.0,
             heart: 1.0,
+            print: Print::SHARED,
         };
 
         match mode {
@@ -209,6 +263,14 @@ impl Style {
                 roots: Roots::Jets,
                 particles: 1.1,
                 bloom: 2.5,
+                // The orb prints as a drop of dye with a dark rim, its
+                // halo a wash bled into the paper. Up on the bleed, the wash
+                // spreads into a stain round it.
+                print: Print {
+                    body: 0.0,
+                    bleed: 0.35,
+                    ..Print::SHARED
+                },
                 ..shared
             },
             // Coils of every band lie edge on at the orb's limb, and summed
@@ -237,6 +299,16 @@ impl Style {
                 // coils go pastel and run together.
                 ramp: 0.75,
                 // The shared bloom: more turned the limb into a halo.
+                // On paper, softer pigment, so the coils edge on at the
+                // limb print as deep bands rather than one black ring.
+                print: Print {
+                    ink: 2.2,
+                    core: 1.0,
+                    // The dim glass prints smoky, half inked, so the rings
+                    // read wound round a body and not a hole in the paper.
+                    body: 0.55,
+                    ..Print::SHARED
+                },
                 ..shared
             },
             // The head is a point of light dragging its strands: the core
@@ -248,6 +320,12 @@ impl Style {
                 particles: 1.4,
                 emission: 1.2,
                 bloom: 1.4,
+                // On paper the core is a drop of ink with its colour round
+                // it, and the trail a brush stroke dragged behind.
+                print: Print {
+                    bleed: 0.45,
+                    ..Print::SHARED
+                },
                 ..shared
             },
             // No glow at all: the ground may be pale, and bloom on a pale
@@ -295,6 +373,11 @@ struct Params {
     key: [f32; 4],
     ink: [f32; 4],
     strands: [f32; 4],
+    ground: [f32; 4],
+    print: [f32; 4],
+    pulse: [f32; 4],
+    waves: [[f32; 4]; 2],
+    sparks: [f32; 4],
 }
 
 /// A 2D image a pass writes and later passes sample.
@@ -396,6 +479,7 @@ struct Pipelines {
     up: wgpu::ComputePipeline,
     post: wgpu::ComputePipeline,
     particles: wgpu::RenderPipeline,
+    sparks: wgpu::RenderPipeline,
     veil_across: wgpu::ComputePipeline,
     veil_down: wgpu::ComputePipeline,
 }
@@ -599,6 +683,13 @@ pub struct Render {
     clock: f32,
     flash: f32,
     level: f32,
+    /// The kicks travelling down the trails, as the sim gives them, where
+    /// its ring of particles stands, and how many steps it runs.
+    waves: [[f32; 4]; 2],
+    ring: u32,
+    lifetime: u32,
+    /// Whether any spark may be in flight to draw.
+    sparks: bool,
 }
 
 impl Render {
@@ -624,7 +715,16 @@ impl Render {
             down: gpu.compute("draw bloom down", &bloom_source, "down"),
             up: gpu.compute("draw bloom up", &bloom_source, "up"),
             post: gpu.compute("draw post", &post_source, "main"),
-            particles: particle_pipeline(gpu, &shader(include_str!("shaders/draw_particles.wgsl"))),
+            particles: particle_pipeline(
+                gpu,
+                &shader(include_str!("shaders/draw_particles.wgsl")),
+                "vs",
+            ),
+            sparks: particle_pipeline(
+                gpu,
+                &shader(include_str!("shaders/draw_particles.wgsl")),
+                "vs_sparks",
+            ),
             veil_across: gpu.compute("draw veil across", veil_source, "across"),
             veil_down: gpu.compute("draw veil down", veil_source, "down"),
         };
@@ -683,6 +783,10 @@ impl Render {
             clock: 0.0,
             flash: 0.0,
             level: 0.0,
+            waves: [[0.0; 4]; 2],
+            ring: 0,
+            lifetime: 1,
+            sparks: false,
         }
     }
 
@@ -746,6 +850,32 @@ impl Render {
     /// one. Holds until the next call.
     pub fn set_focus(&mut self, focus: Option<Focus>) {
         self.focus = focus;
+    }
+
+    /// Everything the draw takes from the sim's last step: its jets, what
+    /// it centres on, the kicks travelling down its trails and whether it
+    /// has sparks in flight.
+    pub fn follow(&mut self, sim: &crate::sim::Sim) {
+        self.set_emitters(sim.emitters());
+        self.set_focus(sim.focus());
+        self.set_waves(sim.waves(), sim.ring_step(), sim.lifetime());
+        self.set_sparks(sim.sparks_flying());
+    }
+
+    /// The kicks travelling down the trails as [`crate::sim::Sim::waves`]
+    /// gives them, where the sim's ring of particles stands this step, and
+    /// how many steps a particle lives, so the draw can tell each particle's
+    /// age and light the ones a wave is passing.
+    pub fn set_waves(&mut self, waves: [[f32; 4]; 2], ring: u32, lifetime: u32) {
+        self.waves = waves;
+        self.ring = ring;
+        self.lifetime = lifetime.max(1);
+    }
+
+    /// Whether any spark may be in flight, so the draw adds them or skips
+    /// their pass.
+    pub fn set_sparks(&mut self, flying: bool) {
+        self.sparks = flying;
     }
 
     /// Holds the draw on its last frame, grain and all, so every draw from
@@ -893,12 +1023,39 @@ impl Render {
                 ],
             });
 
+        let spark_group = self.sparks.then(|| {
+            self.gpu
+                .device
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("draw sparks"),
+                    layout: &self.pipes.sparks.get_bind_group_layout(0),
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: self.params.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: fields.sparks.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(&self.light),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::Sampler(&self.filtered),
+                        },
+                    ],
+                })
+        });
+
         let post = match &self.targets.lent_group {
             Some(group) if lent => group,
             _ => &self.targets.post_group,
         };
         // The particles go first: the veil and the march read their density.
-        self.draw_particles(encoder, &particle_group);
+        self.draw_particles(encoder, &particle_group, spark_group.as_ref());
 
         let steps = self.steps(&light_group, &march_group, post);
         let last = steps.len() - 1;
@@ -938,7 +1095,12 @@ impl Render {
 
     /// The particles as lines, two vertices each, added into the density
     /// image from clear. The draw's first pass, so its start is the draw's.
-    fn draw_particles(&self, encoder: &mut wgpu::CommandEncoder, group: &wgpu::BindGroup) {
+    fn draw_particles(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        group: &wgpu::BindGroup,
+        sparks: Option<&wgpu::BindGroup>,
+    ) {
         let timestamp_writes = self
             .timer
             .as_ref()
@@ -964,6 +1126,12 @@ impl Render {
         pass.set_pipeline(&self.pipes.particles);
         pass.set_bind_group(0, group, &[]);
         pass.draw(0..2 * PARTICLES, 0..1);
+
+        if let Some(sparks) = sparks {
+            pass.set_pipeline(&self.pipes.sparks);
+            pass.set_bind_group(0, sparks, &[]);
+            pass.draw(0..2 * SPARKS, 0..1);
+        }
     }
 
     /// The last frame's draw on the GPU in milliseconds, from the first
@@ -1180,13 +1348,38 @@ impl Render {
             key: key.extend(INK_KEY).to_array(),
             ink: [INK_AMBIENT, INK_LIGHTNESS, INK_COVER, INK_FORWARD],
             strands: [style.shoulder, style.knee, style.heart, 0.0],
+            // The ink is lit smoke on its own ground and never prints.
+            ground: self
+                .look
+                .ground
+                .extend(if style.lit { 0.0 } else { self.look.paper })
+                .to_array(),
+            print: [
+                style.print.ink,
+                style.print.grey,
+                style.print.core,
+                style.print.bleed,
+            ],
+            pulse: [
+                self.ring as f32,
+                self.lifetime as f32,
+                WAVE_GLOW,
+                style.print.body,
+            ],
+            waves: self.waves,
+            sparks: [
+                SPARK_WEIGHT * style.particles,
+                SPARK_STREAK,
+                SPARK_RAMP,
+                0.0,
+            ],
         }
     }
 }
 
 /// The particles' pipeline: lines from a storage buffer, no vertex buffers,
 /// added into the HDR image.
-fn particle_pipeline(gpu: &Gpu, source: &str) -> wgpu::RenderPipeline {
+fn particle_pipeline(gpu: &Gpu, source: &str, entry: &str) -> wgpu::RenderPipeline {
     let module = gpu
         .device
         .create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1205,7 +1398,7 @@ fn particle_pipeline(gpu: &Gpu, source: &str) -> wgpu::RenderPipeline {
             layout: None,
             vertex: wgpu::VertexState {
                 module: &module,
-                entry_point: Some("vs"),
+                entry_point: Some(entry),
                 compilation_options: Default::default(),
                 buffers: &[],
             },

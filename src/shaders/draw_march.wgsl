@@ -339,6 +339,20 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             colour += core(origin, dir);
         }
     }
+    // Alpha says how much of the pixel the sphere's body covers, for the
+    // print, which inks the body in. Thin gas in front of it doesn't thin the
+    // ink: its own light prints over it. The limb is covered by how far
+    // inside it the ray passes, in pixels, so it prints smooth.
+    var body = 0.0;
+    if (params.radius > 0.0) {
+        let up = params.inverse_view_projection * vec4<f32>(ndc + vec2<f32>(0.0, 2.0 / f32(params.size.y)), 0.0, 1.0);
+        let pixel = length(normalize(up.xyz / up.w - origin) - dir);
+        let b = dot(origin, dir);
+        let miss = sqrt(max(dot(origin, origin) - b * b, 0.0));
+        if (b < 0.0) {
+            body = clamp(0.5 + (params.radius - miss) / max(pixel * -b, 1e-6), 0.0, 1.0);
+        }
+    }
     let safe = clamp(finite(colour), vec3<f32>(0.0), vec3<f32>(params.bloom.w));
-    textureStore(hdr, vec2<i32>(id.xy), vec4<f32>(safe, 1.0));
+    textureStore(hdr, vec2<i32>(id.xy), vec4<f32>(safe, body));
 }

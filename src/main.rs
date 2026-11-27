@@ -203,13 +203,7 @@ impl Ember {
             chosen.take(values);
         }
         let settings = chosen.now();
-        log::info!(
-            "mode {}, colours from {}, calm to wild {:.0}, camera drift {}",
-            settings.mode.name(),
-            settings.colours.name(),
-            settings.wild,
-            if settings.drift { "on" } else { "off" }
-        );
+        log::info!("{}", settings.describe());
 
         let mut ember = Ember {
             gpu: gpu.clone(),
@@ -236,6 +230,7 @@ impl Ember {
         };
         ember.set_mode(settings.mode);
         ember.camera.set_drift(settings.drift);
+        settings.steer(&mut ember.sim, &mut ember.theme);
         ember
     }
 
@@ -279,13 +274,8 @@ impl Ember {
             self.theme.set_colours(now.colours);
         }
         self.camera.set_drift(now.drift);
-        log::info!(
-            "now mode {}, colours from {}, calm to wild {:.0}, camera drift {}",
-            now.mode.name(),
-            now.colours.name(),
-            now.wild,
-            if now.drift { "on" } else { "off" }
-        );
+        now.steer(&mut self.sim, &mut self.theme);
+        log::info!("now {}", now.describe());
     }
 
     /// Draws at `size` from the next frame on, held to the mapping. The
@@ -370,8 +360,7 @@ impl Ember {
         if !frozen {
             self.camera.update(&drive, dt);
             self.sim.step(&mut self.fields, &drive, dt);
-            self.render.set_emitters(self.sim.emitters());
-            self.render.set_focus(self.sim.focus());
+            self.render.follow(&self.sim);
             if let Some(focus) = self.sim.focus() {
                 self.camera.follow(focus.centre);
             }

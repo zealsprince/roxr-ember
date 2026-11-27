@@ -11,20 +11,37 @@ use std::collections::HashSet;
 
 use crate::drive::Drive;
 use crate::mode::Mode;
-use crate::theme::Colours;
+use crate::sim::Sim;
+use crate::theme::{Colours, Ground, Theme, TrailColour};
 use crate::wire::Values;
 
 /// Where Calm to Wild sits unless the target says otherwise: the scene as
 /// Ember draws it with no setting at all.
 pub const WILD: f32 = 50.0;
 
+/// Where Trail Length and Beat Pulse sit unless the target says otherwise:
+/// the trails as Ember drew them before either setting, and the pulse as
+/// designed.
+pub const TRAILS: f32 = 50.0;
+pub const PULSE: f32 = 50.0;
+
 /// What the target picked, with the defaults the manifest declares.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     pub mode: Mode,
     pub colours: Colours,
+    /// What the scene lies on: the theme's ground, or the dark.
+    pub ground: Ground,
     /// Calm to Wild, 0 to 100.
     pub wild: f32,
+    /// What colours a jet's trail along its length.
+    pub trail: TrailColour,
+    /// Trail Length, 0 to 100.
+    pub trails: f32,
+    /// Beat Pulse, 0 to 100.
+    pub pulse: f32,
+    /// Whether hits throw sparks.
+    pub sparks: bool,
     /// Whether the camera moves on its own between drags.
     pub drift: bool,
 }
@@ -34,7 +51,12 @@ impl Default for Settings {
         Settings {
             mode: Mode::Jets,
             colours: Colours::Cover,
+            ground: Ground::Theme,
             wild: WILD,
+            trail: TrailColour::Note,
+            trails: TRAILS,
+            pulse: PULSE,
+            sparks: true,
             drift: true,
         }
     }
@@ -45,6 +67,48 @@ impl Settings {
     /// Wild, halving towards Calm and doubling towards Wild.
     pub fn response(&self) -> f32 {
         2f32.powf((self.wild.clamp(0.0, 100.0) - WILD) / WILD)
+    }
+
+    /// How long the trails last against how Ember drew them before the
+    /// setting: 1 at the middle of Trail Length, halving towards Short and
+    /// doubling towards Long. The gas and the particles fade at its inverse.
+    pub fn persistence(&self) -> f32 {
+        2f32.powf((self.trails.clamp(0.0, 100.0) - TRAILS) / TRAILS)
+    }
+
+    /// How hard a hit pulses through the gas already in flight and the
+    /// volume breathes with the music, 0 for neither, 1 at the middle of
+    /// Beat Pulse and 2 at its top.
+    pub fn beat(&self) -> f32 {
+        self.pulse.clamp(0.0, 100.0) / PULSE
+    }
+
+    /// Puts the settings that need no rebuilding onto the scene's parts,
+    /// from the next step on: the ground eases over the theme's fade, and
+    /// the rest change what the gas does from here while what's already in
+    /// flight carries on as it left.
+    pub fn steer(&self, sim: &mut Sim, theme: &mut Theme) {
+        theme.set_ground(self.ground);
+        sim.set_trail_colour(self.trail);
+        sim.set_persistence(self.persistence());
+        sim.set_beat(self.beat());
+        sim.set_sparks(self.sparks);
+    }
+
+    /// One line for the log saying every setting.
+    pub fn describe(&self) -> String {
+        format!(
+            "mode {}, colours from {}, ground {}, calm to wild {:.0}, trail colour by {}, trail length {:.0}, beat pulse {:.0}, sparks {}, camera drift {}",
+            self.mode.name(),
+            self.colours.name(),
+            self.ground.name(),
+            self.wild,
+            self.trail.name(),
+            self.trails,
+            self.pulse,
+            if self.sparks { "on" } else { "off" },
+            if self.drift { "on" } else { "off" }
+        )
     }
 }
 
@@ -101,10 +165,18 @@ impl Chosen {
                     .as_str()
                     .and_then(Colours::from_name)
                     .map(|colours| self.picked.colours = colours),
-                "wild" => value
-                    .as_f64()
-                    .filter(|wild| wild.is_finite())
-                    .map(|wild| self.picked.wild = (wild as f32).clamp(0.0, 100.0)),
+                "wild" => number(value).map(|wild| self.picked.wild = wild),
+                "ground" => value
+                    .as_str()
+                    .and_then(Ground::from_name)
+                    .map(|ground| self.picked.ground = ground),
+                "trail_colour" => value
+                    .as_str()
+                    .and_then(TrailColour::from_name)
+                    .map(|trail| self.picked.trail = trail),
+                "trail_length" => number(value).map(|trails| self.picked.trails = trails),
+                "pulse" => number(value).map(|pulse| self.picked.pulse = pulse),
+                "sparks" => value.as_bool().map(|on| self.picked.sparks = on),
                 "camera_drift" => value.as_bool().map(|on| self.picked.drift = on),
                 _ => {
                     if self.said.insert(format!("key {key}")) {
@@ -139,6 +211,15 @@ impl Chosen {
             }
         }
     }
+}
+
+/// A slider's value as rox sends it, held to 0..100. JSON doesn't tell an
+/// integer from a float, so either reads.
+fn number(value: &serde_json::Value) -> Option<f32> {
+    value
+        .as_f64()
+        .filter(|v| v.is_finite())
+        .map(|v| (v as f32).clamp(0.0, 100.0))
 }
 
 impl Drive {
@@ -187,7 +268,7 @@ mod tests {
     fn a_whole_set_reaches_every_setting() {
         let mut chosen = Chosen::default();
         chosen.take(&values(
-            r#"{"mode":"ink","colours":"own","wild":80.0,"camera_drift":false}"#,
+            r#"{"mode":"ink","colours":"own","ground":"dark","wild":80.0,"trail_colour":"band","trail_length":20,"pulse":0,"sparks":false,"camera_drift":false}"#,
         ));
 
         assert_eq!(
@@ -195,7 +276,12 @@ mod tests {
             Settings {
                 mode: Mode::Ink,
                 colours: Colours::Own,
+                ground: Ground::Dark,
                 wild: 80.0,
+                trail: TrailColour::Band,
+                trails: 20.0,
+                pulse: 0.0,
+                sparks: false,
                 drift: false,
             }
         );
@@ -240,6 +326,47 @@ mod tests {
     }
 
     #[test]
+    fn the_manifests_defaults_are_the_settings_defaults() {
+        // Every setting the manifest declares is one Ember reads, and its
+        // default is the one Ember starts with before hello says otherwise.
+        let manifest: serde_json::Value =
+            serde_json::from_str(include_str!("../plugin.json")).expect("plugin.json");
+        let declared = manifest["capabilities"]["renderer"]["settings"]
+            .as_array()
+            .expect("settings");
+        let defaults: Values = declared
+            .iter()
+            .map(|s| {
+                let key = s["key"].as_str().expect("a key").to_string();
+                (key, s["default"].clone())
+            })
+            .collect();
+
+        let mut chosen = Chosen::default();
+        chosen.take(&defaults);
+        assert_eq!(chosen.now(), Settings::default());
+        assert!(chosen.said.is_empty(), "{:?}", chosen.said);
+        assert!(declared.len() <= 9, "a list past nine stops being read");
+    }
+
+    #[test]
+    fn the_middle_of_each_slider_is_ember_as_it_was() {
+        let middle = Settings::default();
+        assert_eq!(middle.persistence(), 1.0);
+        assert_eq!(middle.beat(), 1.0);
+
+        let ends = |trails, pulse| Settings {
+            trails,
+            pulse,
+            ..Settings::default()
+        };
+        assert!((ends(0.0, 0.0).persistence() - 0.5).abs() < 1e-6);
+        assert!((ends(100.0, 100.0).persistence() - 2.0).abs() < 1e-6);
+        assert_eq!(ends(0.0, 0.0).beat(), 0.0);
+        assert_eq!(ends(100.0, 100.0).beat(), 2.0);
+    }
+
+    #[test]
     fn an_override_wins_over_the_target() {
         let mut chosen = Chosen::with_overrides(Some(Mode::Head), None);
         chosen.take(&values(r#"{"mode":"ribbons","colours":"palette"}"#));
@@ -271,6 +398,7 @@ mod tests {
             jets: Some(Jets {
                 count: 2,
                 energy: [0.25, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                ..Jets::default()
             }),
             ..Drive::default()
         };

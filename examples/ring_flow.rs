@@ -403,6 +403,7 @@ fn drive(step: u32, kicks: bool) -> Drive {
         jets: Some(Jets {
             count: BANDS.len(),
             energy,
+            ..Jets::default()
         }),
         playing: Some(true),
         phase: step as f32 * DT,

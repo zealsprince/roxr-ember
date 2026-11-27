@@ -82,6 +82,7 @@ fn drive(step: u32, jets: usize) -> Drive {
         jets: Some(Jets {
             count: jets,
             energy,
+            ..Jets::default()
         }),
         playing: Some(true),
         phase: t,

@@ -73,6 +73,23 @@ struct Params {
     // they fade faster than their count, 0 for the march's own; z a
     // multiple of the orb's hot heart.
     strands: vec4<f32>,
+    // rgb the paper a glowing scene prints on under a light theme, linear,
+    // w how far it has gone over to print, 0 glowing on the dark.
+    ground: vec4<f32>,
+    // On paper: x how hard light's hue soaks the rest of the ground's colour
+    // out, y how much any light darkens it, z how dark what burns white goes,
+    // w a multiple of the bloom.
+    print: vec4<f32>,
+    // x where the sim's ring of particles stands, y the steps a particle
+    // lives, z how much brighter a kick's wave makes the gas it passes, w
+    // how dark the sphere's body prints on paper.
+    pulse: vec4<f32>,
+    // The kicks travelling down the trails, two to a vector: x and z how far
+    // along the gas's age each has reached in seconds, y and w how strong.
+    waves: array<vec4<f32>, 2>,
+    // x a spark's weight, y its streak against a particle's, z the place on
+    // the ramp its colour is taken at.
+    sparks: vec4<f32>,
 }
 
 // The smoke at p in the cube around the origin: x density, y heat, and in

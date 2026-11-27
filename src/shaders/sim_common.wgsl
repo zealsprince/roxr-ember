@@ -79,9 +79,17 @@ struct Params {
     // How fast a kick throws the gas round the orb's equator straight out,
     // in cells a second, 0 with no kick and but for the orb.
     ring: f32,
-    pad_a: f32,
-    pad_b: f32,
-    pad_c: f32,
+    // How hard the kicks' waves shove the particles they pass, in sides a
+    // second squared at full strength.
+    shove: f32,
+    // The sparks that start again this step: from spark_start round the
+    // buffer, spark_count of them.
+    spark_start: u32,
+    spark_count: u32,
+
+    // The kicks travelling down the trails, two to a vector: x and z how far
+    // along the gas's age each has reached in seconds, y and w how strong.
+    waves: array<vec4<f32>, 2>,
 
     // xyz the origin in cells from the centre, w the energy, a flare over 1.
     origins: array<vec4<f32>, 12>,
@@ -177,6 +185,30 @@ fn pcg3(seed: vec3<u32>) -> vec3<u32> {
     v.y += v.z * v.x;
     v.z += v.x * v.y;
     return v;
+}
+
+// How strongly the kicks' waves stand at a particle `age` seconds old: each
+// is a band of gas ages the wave has reached, so it travels down a trail
+// from the root to the old gas at the end.
+fn wave(age: f32) -> f32 {
+    var sum = 0.0;
+    for (var i = 0u; i < 2u; i++) {
+        let w = params.waves[i];
+        let a = (age - w.x) / WAVE_WIDTH;
+        let b = (age - w.z) / WAVE_WIDTH;
+        sum += w.y * exp(-a * a) + w.w * exp(-b * b);
+    }
+    return sum;
+}
+
+// How wide a wave's band of gas is, in seconds of its age. Up, a kick lights
+// a long stretch of each trail at once; down, a thin ring runs down it.
+const WAVE_WIDTH: f32 = 0.12;
+
+// A particle's age in seconds, from its place in the ring.
+fn age_of(i: u32) -> f32 {
+    let steps = (params.frame % params.lifetime + params.lifetime - i % params.lifetime) % params.lifetime;
+    return f32(steps) * params.dt;
 }
 
 // Three random numbers in 0..1 from a seed.

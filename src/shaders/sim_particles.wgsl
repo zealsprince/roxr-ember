@@ -168,6 +168,16 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
 
+    // A kick's wave shoves the gas it passes along its way, so the trail
+    // surges as the wave runs down it. A tracer takes the gas's velocity
+    // whole each step, so it only lights.
+    if (params.shove > 0.0) {
+        let speed = length(v);
+        if (speed > 1e-5) {
+            v += v / speed * (params.shove * wave(age_of(i)) * dt);
+        }
+    }
+
     // The fine curls, drifting, finer than the grid can hold. Sampled where
     // the particle is, so neighbours get the same push and stay together.
     let drift = params.time * 0.4;

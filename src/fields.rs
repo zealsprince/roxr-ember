@@ -28,6 +28,14 @@ pub const PARTICLES: u32 = 1 << 22;
 /// One particle's bytes: `Particle` in `sim_particles.wgsl`.
 pub const PARTICLE_BYTES: u64 = 32;
 
+/// Sparks, the few bright fast particles a hit throws, laid out as the gas's
+/// particles are but in a buffer of their own, so the gas's four million stay
+/// as they are whether sparks fly or not. Each full kick throws a few
+/// thousand and each lives under a second, so this many is never full. Up
+/// costs memory and nothing an eye finds; down and a run of kicks reuses
+/// sparks still in flight, which vanish mid-streak.
+pub const SPARKS: u32 = 1 << 16;
+
 /// xyz in cells per second.
 pub const VELOCITY: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// r density, g heat, and in b and a the colour as Oklab's a and b, each
@@ -112,6 +120,8 @@ pub struct Fields {
     pub advected_velocity: Volume,
     /// The particles, [`PARTICLES`] of [`PARTICLE_BYTES`] each.
     pub particles: wgpu::Buffer,
+    /// The sparks, [`SPARKS`] of the same.
+    pub sparks: wgpu::Buffer,
 }
 
 impl Fields {
@@ -126,6 +136,12 @@ impl Fields {
             particles: gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("particles"),
                 size: u64::from(PARTICLES) * PARTICLE_BYTES,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            }),
+            sparks: gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("sparks"),
+                size: u64::from(SPARKS) * PARTICLE_BYTES,
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             }),

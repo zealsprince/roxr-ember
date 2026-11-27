@@ -48,7 +48,12 @@ Each render target has its own settings, in the canvas inspector or a Renderer p
 |---|---|
 | Scene | Which scene Ember draws, as under Modes. The gas carries over to the new scene, the camera glides to its view and the colours ease over a second |
 | Colours | Where the colours come from: the cover, the theme, or Ember's own, as under Colours |
+| Ground | Follow Theme, the default, or Always Dark. Following a light theme, the glowing scenes print on the theme's colour, as under On a light theme. Always Dark keeps them glowing in a dark box whatever the theme |
 | Calm to Wild | How hard the music moves the scene, 0 to 100. At 50 it's Ember as designed. Towards Calm a quiet passage sinks and soft hits don't flare; towards Wild a quiet passage lifts and soft hits flare too |
+| Trail Colour | By Note, the default, or By Band. By note, the gas a jet throws takes the colour of the note sounding in its part of the spectrum as it leaves, and keeps it, so a melody draws a trail whose colour changes along its length and a held note a solid stretch. By band, a jet is its own colour all along |
+| Trail Length | How long the trails last, 0 to 100. At 50 they last as Ember always drew them; at 0 half as long, at 100 twice |
+| Beat Pulse | How hard the music pulses through the gas already in flight, 0 to 100. A kick sends a wave of light down every trail, from the roots to the oldest gas, shoving the gas it passes, and the whole volume churns harder in a loud phrase and goes glassy in a lull. At 0 neither |
+| Sparks | Whether hits throw sparks: a burst of bright, fast streaks from the jets a kick or a hat flares, flying straight across the gas and burning out in under a second |
 | Camera Drift | Whether the camera moves on its own. Off, it holds where it is and moves only when you drag it, or in Head to follow the head |
 
 Ember draws at the size of its pane or item, and follows it when it's resized, without starting again. The simulation carries on through a resize.
@@ -107,7 +112,13 @@ Ember's own colours, from the bass to the highs:
 | `head` | Fire trailing verdigris: orange and gold through green and teal to cyan |
 | `ink` | Dyes: vermilion and crimson, violet and ultramarine, teal and viridian |
 
+With Trail Colour by note, each jet hears where the loudest note in its slice of the spectrum sits, from the bottom of the slice to the top, and the gas leaving it walks the look from the jet's own colour towards its neighbours', two jets' worth either way, turned a little round the colour wheel on top. A note in the middle of a slice is the jet's own colour. The walk stays in whatever the colours come from: Ember's own spectrum, the cover's colours or the theme's.
+
 From a cover, Ember takes its dominant colours, orders them round the colour wheel and lays them along the spectrum, so the jets wear the cover's palette. A grey or near-black cover has too little colour to take and leaves the jets in Ember's own. A cover of one colour fans out a little either side of it, so the jets still differ. A new cover eases in over a second.
+
+## On a light theme
+
+rox says whether its theme is dark, and the colour round the target. On a dark theme Ember glows on its own near-black. On a light one, with Ground following the theme, every glowing scene prints on the colour round the target instead, so the panel sits flush in the window: the light the scene would give on the dark becomes pigment, its hue soaking the rest of the spectrum out of the paper and its brightness setting how deeply, so a faint wisp is a pale wash and a bright jet a deep saturated stroke. What burns white on the dark burns to the darkest shade of its own colour, the bloom bleeds into the paper round it, and sparks print as dark streaks. The jets' sphere is a ball of ink in the ground's deepest shade, the ribbons' orb a drop of dye, the rings' a smoky glass, the head a drop of ink with its colour round it. The ink scene already lies on the theme's colour, pale or dark. rox sends the colours once a theme change has eased in, and Ember fades from glowing to print and back over a third of a second beside rox's own fade, without starting again.
 
 ## Modes
 
@@ -146,10 +157,10 @@ It reads MP3, FLAC, WAV, Ogg Vorbis and AAC in MP4, and themes itself from the f
 | `--no-audio-device` | Runs on a clock of its own, for a machine with no sound output |
 | `--cover IMAGE` | Themes from a JPEG or PNG instead of the file's cover |
 | `--no-cover` | Draws as if the track had no cover |
-| `--palette ACCENT,HIGHLIGHT[,BACKGROUND]` | Stands in for rox's theme with these colours, as `#rrggbb`: dark, or light when the background is |
+| `--palette ACCENT,HIGHLIGHT[,BACKGROUND][@SECONDS]` | Stands in for rox's theme with these colours, as `#rrggbb`: dark, or light when the background is, which is also the colour round the target. In a render, with `@SECONDS`, the theme changes to it that many seconds after `--start`. Repeat it for more than one change |
 | `--colours cover\|palette\|own` | Where colours come from, as the Colours setting |
 | `--mode jets\|row\|ribbons\|rings\|head\|ink` | The scene, as the Scene setting |
-| `--set KEY=VALUE` | A setting as rox sends it, by its key: `mode`, `colours`, `wild` from 0 to 100, `camera_drift` as `true` or `false`. Repeat it for more than one |
+| `--set KEY=VALUE` | A setting as rox sends it, by its key: `mode`, `colours`, `ground` as `theme` or `dark`, `wild`, `trail_length` and `pulse` from 0 to 100, `trail_colour` as `note` or `band`, `sparks` and `camera_drift` as `true` or `false`. Repeat it for more than one |
 | `--no-beat` | Leaves Ember's own beat out, so flares come from the onset alone |
 | `--no-spectrum` | Leaves the spectrum out, so the jets follow the three bands as with a rox that doesn't lend it |
 | `--reduce peak\|mean` | Has every jet follow its slice's loudest note, or how much of it sounds, instead of the two mixed |
@@ -161,7 +172,7 @@ cargo run --release --features preview --bin roxr-ember-preview -- track.flac --
 ffmpeg -framerate 30 -i frames/frame-%05d.ppm -c:v libx264 -pix_fmt yuv420p track.mp4
 ```
 
-`--frames` counts 60 Hz steps from `--start` seconds, and `--every 2` keeps every second one, so this is 30 seconds of video at 30 frames a second. The images are PPM, numbered from `frame-00001.ppm`. `--size` runs from 16x16 to 3840x2160 and defaults to 1280x720. A file's render stops three seconds after the track ends.
+`--log-every N` sets how many frames apart its log lines come, each with every jet's energy and note. `--frames` counts 60 Hz steps from `--start` seconds, and `--every 2` keeps every second one, so this is 30 seconds of video at 30 frames a second. The images are PPM, numbered from `frame-00001.ppm`. `--size` runs from 16x16 to 3840x2160 and defaults to 1280x720. A file's render stops three seconds after the track ends.
 
 In a render, `--resize WxH@SECONDS` draws at another size from that many seconds after `--start`, as a resized pane would, and `--set KEY=VALUE@SECONDS` changes a setting then. Both repeat, and the images after a resize are the new size.
 
@@ -186,7 +197,7 @@ Every ten seconds Ember writes a line to rox's log with its frame rate, its GPU 
 
 ## How it works
 
-The gas is a fluid simulation on a 3D grid around the sphere, stepped on the GPU on Ember's own 60 Hz clock: the jets push it out, curl noise and vorticity confinement fold it, and nothing pulls it any one way. Four million particles ride the gas, laid in order along a few lines across each jet's root, so the flow draws them out into thin sheets that fold and roll. Each frame adds up how densely they lie on every pixel, and that density is what glows: bright where a sheet folds or is seen edge on, faint where it's seen face on. The grid is ray-marched beneath them as a thin haze, and a blurred copy of the density fills the gaps with a soft veil. Each step reads rox's spectrum once, from a block of shared memory rox writes on its own clock, and holds the last write when rox hasn't made a new one. rox lends Ember a block of shared memory for frames and, on Linux, a GPU texture, both at the largest size the target can reach. When the texture can be used, the draw's last pass writes straight into its top-left corner at the target's size and rox shows that corner with no copy through the CPU. Otherwise Ember reads each frame back from the GPU into the shared memory, at the frame's own size. When the target is resized the draw makes its images again at the new size; the simulation's grid and particles don't depend on the size and carry on as they were. The protocol is rox's renderer guide, `docs/03-implementation/11-renderers.md` in the rox repository. Ember implements it on its own and uses none of rox's code. Its own code opens no files and no network connections.
+The gas is a fluid simulation on a 3D grid around the sphere, stepped on the GPU on Ember's own 60 Hz clock: the jets push it out, curl noise and vorticity confinement fold it, and nothing pulls it any one way. Four million particles ride the gas, each keeping the colour its jet gave it as it left, which with Trail Colour by note is the note of that moment, laid in order along a few lines across each jet's root, so the flow draws them out into thin sheets that fold and roll. Each frame adds up how densely they lie on every pixel, and that density is what glows: bright where a sheet folds or is seen edge on, faint where it's seen face on. Sparks are a few thousand more in a buffer of their own, thrown on hits and flown ballistic. The grid is ray-marched beneath them as a thin haze, and a blurred copy of the density fills the gaps with a soft veil. Each step reads rox's spectrum once, from a block of shared memory rox writes on its own clock, and holds the last write when rox hasn't made a new one. rox lends Ember a block of shared memory for frames and, on Linux, a GPU texture, both at the largest size the target can reach. When the texture can be used, the draw's last pass writes straight into its top-left corner at the target's size and rox shows that corner with no copy through the CPU. Otherwise Ember reads each frame back from the GPU into the shared memory, at the frame's own size. When the target is resized the draw makes its images again at the new size; the simulation's grid and particles don't depend on the size and carry on as they were. The protocol is rox's renderer guide, `docs/03-implementation/11-renderers.md` in the rox repository. Ember implements it on its own and uses none of rox's code. Its own code opens no files and no network connections.
 
 ## Licence
 

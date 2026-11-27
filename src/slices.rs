@@ -142,6 +142,51 @@ impl Slice {
         }
         (value + self.tilt).clamp(0.0, 1.0)
     }
+
+    /// Where the loudest note in the slice sits, -1 at its bottom edge to 1
+    /// at its top, or None for a silent slice. The bins are weighted as the
+    /// peak weighs them, so a note the slice only shares at its edge doesn't
+    /// win over one in its middle, and the loudest is placed between bins by
+    /// a parabola through it and its two neighbours, so a held note's
+    /// reading doesn't flick between two bins.
+    pub fn pitch(&self, row: &[f32; LOG_BINS]) -> Option<f32> {
+        let clean = |v: f32| {
+            if v.is_finite() {
+                v.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        };
+
+        let (first, end) = self.bins;
+        let (best, loudest) = row[first..end]
+            .iter()
+            .zip(&self.weights)
+            .map(|(&v, &w)| clean(v) * w)
+            .enumerate()
+            .fold(
+                (0, 0.0),
+                |most, (i, v)| if v > most.1 { (i, v) } else { most },
+            );
+        if loudest <= 0.0 {
+            return None;
+        }
+
+        // The neighbours may lie past the slice's edge: the row goes on.
+        let at = |k: usize| row.get(k).copied().map_or(0.0, clean);
+        let k = first + best;
+        let (below, here, above) = (at(k.wrapping_sub(1)), at(k), at(k + 1));
+        let bend = below - 2.0 * here + above;
+        let offset = if bend < -1e-6 {
+            (0.5 * (below - above) / bend).clamp(-0.5, 0.5)
+        } else {
+            0.0
+        };
+
+        let span = (end - first) as f32;
+        let centre = best as f32 + 0.5 + offset;
+        Some((centre / span * 2.0 - 1.0).clamp(-1.0, 1.0))
+    }
 }
 
 /// The slices for `count` jets, from the bass up.
@@ -243,6 +288,41 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_note_reads_where_it_sits_in_its_slice() {
+        let slice = &slices(9)[4];
+        let (first, end) = slice.bins;
+        let mut row = [0.0; LOG_BINS];
+        assert_eq!(slice.pitch(&row), None);
+
+        // A tone in each of three bins, low, middle and high in the slice.
+        let mut last = -2.0;
+        for bin in [first + 2, (first + end) / 2, end - 3] {
+            row = [0.0; LOG_BINS];
+            row[bin] = 0.8;
+            row[bin - 1] = 0.4;
+            row[bin + 1] = 0.4;
+            let pitch = slice.pitch(&row).expect("a note");
+            assert!(pitch > last + 0.3, "{bin}: {pitch} after {last}");
+            last = pitch;
+        }
+
+        // Lopsided neighbours put it between bins, towards the louder one.
+        let middle = (first + end) / 2;
+        row = [0.0; LOG_BINS];
+        row[middle] = 0.8;
+        row[middle - 1] = 0.2;
+        row[middle + 1] = 0.6;
+        let even = {
+            let mut even = [0.0; LOG_BINS];
+            even[middle] = 0.8;
+            even[middle - 1] = 0.4;
+            even[middle + 1] = 0.4;
+            slice.pitch(&even).unwrap()
+        };
+        assert!(slice.pitch(&row).unwrap() > even);
     }
 
     #[test]

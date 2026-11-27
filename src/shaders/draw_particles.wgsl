@@ -39,6 +39,25 @@ const OPEN_ROOT: f32 = 0.05;
 // orb or the head; down, the jets go to their colour at once.
 const JET_ROOT_REACH: f32 = 0.02;
 
+// How wide a wave's band of gas is, in seconds of its age: the sim's own.
+const WAVE_WIDTH: f32 = 0.12;
+
+// How strongly the kicks' waves stand at particle `i`, by its age.
+fn wave_at(i: u32) -> f32 {
+    let ring = u32(params.pulse.x);
+    let lifetime = max(u32(params.pulse.y), 1u);
+    let age = f32((ring + lifetime - i % lifetime) % lifetime) / 60.0;
+
+    var sum = 0.0;
+    for (var k = 0u; k < 2u; k++) {
+        let w = params.waves[k];
+        let a = (age - w.x) / WAVE_WIDTH;
+        let b = (age - w.z) / WAVE_WIDTH;
+        sum += w.y * exp(-a * a) + w.w * exp(-b * b);
+    }
+    return sum;
+}
+
 struct Out {
     @builtin(position) clip: vec4<f32>,
     @location(0) colour: vec4<f32>,
@@ -101,9 +120,46 @@ fn vs(@builtin(vertex_index) vertex: u32) -> Out {
         }
     }
 
-    let w = q.energy * fade_at(q.position) * params.particle.x * (1.0 - 0.6 * tail) * (1.0 + ROOT_GLOW * heat) * start;
+    var w = q.energy * fade_at(q.position) * params.particle.x * (1.0 - 0.6 * tail) * (1.0 + ROOT_GLOW * heat) * start;
+    // A kick's wave lights the gas it's passing on its way down the trail.
+    if (params.pulse.z > 0.0 && (params.waves[0].y + params.waves[0].w + params.waves[1].y + params.waves[1].w) > 0.0) {
+        w *= 1.0 + params.pulse.z * wave_at(vertex / 2u);
+    }
     let ab = unpack2x16float(q.colour);
     var hue = ramp(params.particle.w + ROOT_RAMP * heat, ab);
+    if (params.scene.y > 0.5) {
+        let l = textureSampleLevel(light, filtered, q.position + 0.5, 0.0).xy;
+        hue = lit_ink(ab, l, normalize(q.position - params.eye.xyz));
+    }
+    out.colour = vec4<f32>(hue * w, w);
+    return out;
+}
+
+// A spark, from the sparks' buffer bound in the particles' place: a long
+// thin streak back along its flight, weighing enough to show alone, hotter
+// up the ramp than the gas it crosses.
+@vertex
+fn vs_sparks(@builtin(vertex_index) vertex: u32) -> Out {
+    var out: Out;
+    let q = particles[vertex / 2u];
+    let tail = f32(vertex % 2u);
+
+    if (q.energy <= 0.0 || hidden(q.position)) {
+        out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+        out.colour = vec4<f32>(0.0);
+        return out;
+    }
+
+    let speed = length(q.velocity);
+    let dir = select(normalize(q.position), q.velocity / speed, speed > 1e-5);
+    let streak = max(speed * params.particle.y * params.sparks.y, params.particle.z);
+    let p = q.position - dir * streak * tail;
+    out.clip = params.view_projection * vec4<f32>(p, 1.0);
+
+    // The tail fades to nothing, so the streak tapers instead of ending.
+    let w = q.energy * fade_at(q.position) * params.sparks.x * (1.0 - tail);
+    let ab = unpack2x16float(q.colour);
+    var hue = ramp(params.sparks.z, ab);
     if (params.scene.y > 0.5) {
         let l = textureSampleLevel(light, filtered, q.position + 0.5, 0.0).xy;
         hue = lit_ink(ab, l, normalize(q.position - params.eye.xyz));

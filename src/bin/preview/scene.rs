@@ -67,6 +67,9 @@ pub struct Setup {
     pub mode: Mode,
     pub wild: f32,
     pub drift: bool,
+    /// The rest of the settings rox would send, as the command line left
+    /// them.
+    pub rest: Settings,
 }
 
 impl Setup {
@@ -77,6 +80,7 @@ impl Setup {
             colours: self.colours,
             wild: self.wild,
             drift: self.drift,
+            ..self.rest
         }
     }
 }
@@ -128,7 +132,12 @@ pub fn values(settings: &Settings) -> Values {
     let mut values = Values::new();
     values.insert("mode".into(), settings.mode.name().into());
     values.insert("colours".into(), settings.colours.name().into());
+    values.insert("ground".into(), settings.ground.name().into());
     values.insert("wild".into(), f64::from(settings.wild).into());
+    values.insert("trail_colour".into(), settings.trail.name().into());
+    values.insert("trail_length".into(), f64::from(settings.trails).into());
+    values.insert("pulse".into(), f64::from(settings.pulse).into());
+    values.insert("sparks".into(), settings.sparks.into());
     values.insert("camera_drift".into(), settings.drift.into());
     values
 }
@@ -175,6 +184,9 @@ impl Scene {
         // through the renderer's own reading of a settings line.
         let mut chosen = Chosen::default();
         chosen.take(&values(&setup.settings()));
+        let mut sim = sim;
+        chosen.now().steer(&mut sim, &mut theme);
+        theme.step(roxr_ember::theme::EASE);
 
         Scene {
             gpu: gpu.clone(),
@@ -214,6 +226,13 @@ impl Scene {
             self.theme.set_colours(now.colours);
         }
         self.camera.set_drift(now.drift);
+        now.steer(&mut self.sim, &mut self.theme);
+    }
+
+    /// rox's theme changed, as a `palette` line says: the ground and the
+    /// colours ease to it while the scene runs.
+    pub fn palette(&mut self, palette: Option<Palette>) {
+        self.theme.palette(palette);
     }
 
     pub fn settings(&self) -> Settings {
@@ -239,6 +258,7 @@ impl Scene {
     pub fn reset(&mut self) {
         self.fields = Fields::new(&self.gpu);
         self.sim = Sim::with(&self.gpu, Tuning::from_env(), self.sim.mode());
+        self.settings.steer(&mut self.sim, &mut self.theme);
     }
 
     /// The analysis and the mapping at `at` seconds into the track, with no
@@ -301,8 +321,7 @@ impl Scene {
         self.sim.set_look(&look);
         self.camera.update(&drive, DT);
         self.sim.step(&mut self.fields, &drive, DT);
-        self.render.set_emitters(self.sim.emitters());
-        self.render.set_focus(self.sim.focus());
+        self.render.follow(&self.sim);
         if let Some(focus) = self.sim.focus() {
             self.camera.follow(focus.centre);
         }

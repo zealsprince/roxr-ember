@@ -150,6 +150,7 @@ struct PaletteLine {
     dark: Option<bool>,
     art_primary: Option<String>,
     art_secondary: Option<String>,
+    stage: Option<String>,
 }
 
 impl PaletteLine {
@@ -165,6 +166,7 @@ impl PaletteLine {
             dark: self.dark.unwrap_or(true),
             art_primary: optional(&self.art_primary),
             art_secondary: optional(&self.art_secondary),
+            stage: optional(&self.stage),
         })
     }
 }
@@ -337,6 +339,19 @@ const JET_SPAN: f32 = 0.2;
 /// kick. Down, faint slices swing harder; up, only the loudest few adapt.
 const PRESENCE: (f32, f32) = (-0.6, -0.3);
 
+/// How fast a jet's note follows the loudest note in its slice, to 1/e in
+/// seconds. Down, a note's colour lands on the first frame it sounds and an
+/// FFT's ripple between two bins flickers it; up, a fast run of notes blurs
+/// into one colour along the trail.
+const NOTE_EASE: f32 = 0.03;
+
+/// How high in its own recent range a jet's slice has to sound before its
+/// note counts, 0..1. Under it the jet keeps the last note it heard, so a
+/// note dying away keeps its colour instead of wandering off with the noise
+/// floor. Up, only the loud notes recolour a jet; down, its colour follows
+/// whatever is left in the slice.
+const NOTE_GATE: f32 = 0.35;
+
 /// How old the newest write may be while its playing bit is set before it
 /// counts as nothing playing: rox writes about every 16 ms while it plays,
 /// so this is a rox that stopped writing without saying so.
@@ -452,6 +467,8 @@ pub struct Mapper {
     /// easing.
     slices: Vec<Slice>,
     jets: Vec<(Range, Eased)>,
+    /// Each jet's note, -1..1 across its slice, eased and held.
+    notes: Vec<f32>,
     /// The beats on the spectrum, with the slices they hear and their
     /// ranges.
     sub: Slice,
@@ -493,6 +510,7 @@ impl Default for Mapper {
             reduce: Reduce::default(),
             slices: slices::slices(count),
             jets: vec![(Range::default(), Eased::default()); count],
+            notes: vec![0.0; count],
             sub: slices::sub(),
             kit: slices::kit(),
             sub_beat: Beat::with(beat::Tuning::SUB),
@@ -530,6 +548,7 @@ impl Mapper {
         if count != self.slices.len() {
             self.slices = slices::slices(count);
             self.jets = vec![(Range::default(), Eased::default()); count];
+            self.notes = vec![0.0; count];
         }
     }
 
@@ -783,7 +802,7 @@ impl Mapper {
     ) -> (Option<Jets>, f32, f32) {
         let mut jets = Jets {
             count: self.slices.len(),
-            energy: [0.0; MAX_JETS],
+            ..Jets::default()
         };
         let mut raw = [0.0; MAX_JETS];
         let mut places = [0.0; MAX_JETS];
@@ -808,6 +827,16 @@ impl Mapper {
             let present = smoothstep(PRESENCE, range.ceiling - loudest);
             let adapted = raw[i] + (places[i] - raw[i]) * ADAPT * present;
             jets.energy[i] = eased.toward(adapted, JET_EASE, dt);
+        }
+
+        // Each jet's note, while its slice sounds loud enough to have one.
+        for (i, (slice, note)) in self.slices.iter().zip(&mut self.notes).enumerate() {
+            if places[i] >= NOTE_GATE
+                && let Some(pitch) = slice.pitch(row)
+            {
+                *note += (pitch - *note) * (1.0 - (-dt / NOTE_EASE).exp());
+            }
+            jets.pitch[i] = *note;
         }
 
         let sub = self.sub.read(row, Reduce::Mean);
@@ -1500,6 +1529,35 @@ mod tests {
             last = jet;
         }
         assert_eq!(last, mapper.slices().len() - 1);
+    }
+
+    #[test]
+    fn a_melody_inside_one_jet_moves_its_note_and_a_dying_note_keeps_it() {
+        let mut mapper = Mapper::default();
+        mapper.pool(&[]);
+        let slice = mapper.slices()[5].bins;
+        let mut seq = 0;
+        let mut play = |mapper: &mut Mapper, bin: usize, level: f32, steps: usize| {
+            let mut drive = Drive::default();
+            for _ in 0..steps {
+                seq += 2;
+                let lit = [(bin - 1, level * 0.5), (bin, level), (bin + 1, level * 0.5)];
+                mapper.spectrum(write_over(0.0, seq, &lit), Some(0.005));
+                drive = mapper.take(DT);
+            }
+            drive.jets.expect("the spectrum's jets").pitch[5]
+        };
+
+        // Three notes climbing inside jet 6's slice, each held a beat.
+        let low = play(&mut mapper, slice.0 + 2, 0.9, 30);
+        let middle = play(&mut mapper, (slice.0 + slice.1) / 2, 0.9, 30);
+        let high = play(&mut mapper, slice.1 - 3, 0.9, 30);
+        assert!(low < middle && middle < high, "{low} {middle} {high}");
+        assert!(low < -0.3 && high > 0.3, "{low} {high}");
+
+        // The top note dying away to nothing keeps its place.
+        let dying = play(&mut mapper, slice.1 - 3, 0.05, 60);
+        assert!((dying - high).abs() < 0.05, "{dying} against {high}");
     }
 
     #[test]

@@ -43,10 +43,12 @@ const USAGE: &str = "usage: roxr-ember-preview [FILE] [--mute] [--no-audio-devic
        roxr-ember-preview FILE --bursts
        roxr-ember-preview FILE --bursts [--start SECONDS] [--frames N] [--mode MODE]
        roxr-ember-preview FILE --row SECONDS
-LOOK:  [--cover IMAGE | --no-cover] [--palette #ACCENT,#HIGHLIGHT[,#BACKGROUND]] [--colours cover|palette|own]
+LOOK:  [--cover IMAGE | --no-cover] [--palette #ACCENT,#HIGHLIGHT[,#BACKGROUND][@SECONDS]]... [--colours cover|palette|own]
        [--mode MODE] [--no-beat] [--no-spectrum] [--reduce peak|mean] [--set KEY=VALUE[@SECONDS]]...
 MODE:  jets|row|ribbons|rings|head|ink
-KEY:   mode, colours, wild (0 to 100), camera_drift (true or false)";
+KEY:   mode, colours (cover, palette, own), ground (theme, dark), wild (0 to 100),
+       trail_colour (note, band), trail_length (0 to 100), pulse (0 to 100), sparks and
+       camera_drift (true or false)";
 
 /// What the command line asked for.
 struct Options {
@@ -73,6 +75,10 @@ struct Options {
     sets: Vec<(Option<f64>, Values)>,
     /// Sizes from `--resize` and the second each comes at.
     resizes: Vec<(f64, (u32, u32))>,
+    /// Themes from `--palette ...@SECONDS` and the second each comes at.
+    palettes: Vec<(f64, roxr_ember::theme::Palette)>,
+    /// How many frames apart the render's log lines come.
+    log_every: u32,
 }
 
 fn options() -> Result<Options, String> {
@@ -97,6 +103,8 @@ fn options() -> Result<Options, String> {
         every: 1,
         sets: Vec::new(),
         resizes: Vec::new(),
+        palettes: Vec::new(),
+        log_every: 60,
     };
 
     let mut args = std::env::args().skip(1);
@@ -119,7 +127,13 @@ fn options() -> Result<Options, String> {
                 options.colours = roxr_ember::theme::Colours::from_name(&name)
                     .ok_or(format!("--colours is cover, palette or own, not {name}"))?;
             }
-            "--palette" => options.palette = Some(palette(&value("--palette")?)?),
+            "--palette" => {
+                let text = value("--palette")?;
+                match text.split_once('@') {
+                    Some((colours, at)) => options.palettes.push((number(at)?, palette(colours)?)),
+                    None => options.palette = Some(palette(&text)?),
+                }
+            }
             "--mode" => {
                 let name = value("--mode")?;
                 options.mode = roxr_ember::mode::Mode::from_name(&name).ok_or(format!(
@@ -135,6 +149,7 @@ fn options() -> Result<Options, String> {
             "--out" => options.out = Some(PathBuf::from(value("--out")?)),
             "--start" => options.start = number(&value("--start")?)?,
             "--every" => options.every = number::<u32>(&value("--every")?)?.max(1),
+            "--log-every" => options.log_every = number::<u32>(&value("--log-every")?)?.max(1),
             "--size" => options.size = size(&value("--size")?)?,
             "--resize" => {
                 let text = value("--resize")?;
@@ -154,10 +169,13 @@ fn options() -> Result<Options, String> {
             "--size and --resize run from 16x16 to 3840x2160, as a render target's does".into(),
         );
     }
-    if !options.resizes.is_empty() && options.frames.is_none() {
-        return Err(format!("--resize goes with --frames\n{USAGE}"));
+    if !(options.resizes.is_empty() && options.palettes.is_empty()) && options.frames.is_none() {
+        return Err(format!(
+            "--resize and a timed --palette go with --frames\n{USAGE}"
+        ));
     }
     options.resizes.sort_by(|a, b| a.0.total_cmp(&b.0));
+    options.palettes.sort_by(|a, b| a.0.total_cmp(&b.0));
     options
         .sets
         .sort_by(|a, b| a.0.unwrap_or(0.0).total_cmp(&b.0.unwrap_or(0.0)));
@@ -175,17 +193,18 @@ fn options() -> Result<Options, String> {
 
 /// A theme with this accent and highlight, standing in for the `palette`
 /// line rox sends: dark, or on the background a third colour gives, which
-/// is light when its lightness is over half.
+/// is light when its lightness is over half. A background given is the
+/// stage too, as a Renderer panel at full Surface Opacity sends it.
 fn palette(text: &str) -> Result<roxr_ember::theme::Palette, String> {
     let colours: Vec<_> = text.split(',').map(roxr_ember::theme::hex).collect();
     let bad = || format!("--palette is #accent,#highlight[,#background] as #rrggbb, not {text}");
     let (Some(Some(accent)), Some(Some(highlight))) = (colours.first(), colours.get(1)) else {
         return Err(bad());
     };
-    let background = match colours.get(2) {
-        Some(Some(background)) => *background,
+    let (background, stage) = match colours.get(2) {
+        Some(Some(background)) => (*background, Some(*background)),
         Some(None) => return Err(bad()),
-        None => glam::Vec3::splat(0.006),
+        None => (glam::Vec3::splat(0.006), None),
     };
     let dark = roxr_ember::theme::oklab(background).x < 0.5;
 
@@ -197,6 +216,7 @@ fn palette(text: &str) -> Result<roxr_ember::theme::Palette, String> {
         dark,
         art_primary: None,
         art_secondary: None,
+        stage,
     })
 }
 
@@ -272,6 +292,7 @@ fn run() -> Result<(), String> {
         mode: options.mode,
         wild: roxr_ember::settings::WILD,
         drift: true,
+        rest: roxr_ember::settings::Settings::default(),
     };
 
     // The settings at the start go through the renderer's reading of
@@ -287,6 +308,7 @@ fn run() -> Result<(), String> {
         colours: start.colours,
         wild: start.wild,
         drift: start.drift,
+        rest: start,
         ..setup
     };
 
@@ -402,6 +424,7 @@ fn headless(
     // What --resize and --set change partway through, in the render's
     // seconds from --start, each taken at the first step at or past it.
     let mut resizes = options.resizes.iter().peekable();
+    let mut palettes = options.palettes.iter().peekable();
     let mut sets = options
         .sets
         .iter()
@@ -418,13 +441,13 @@ fn headless(
         }
         while let Some((_, values)) = sets.next_if(|(when, _)| **when <= into) {
             scene.take_settings(values);
-            let now = scene.settings();
+            eprintln!("{into:6.1} s: {}", scene.settings().describe());
+        }
+        while let Some((_, palette)) = palettes.next_if(|(when, _)| *when <= into) {
+            scene.palette(Some(*palette));
             eprintln!(
-                "{into:6.1} s: mode {}, colours from {}, calm to wild {:.0}, camera drift {}",
-                now.mode.name(),
-                now.colours.name(),
-                now.wild,
-                now.drift
+                "{into:6.1} s: a {} theme",
+                if palette.dark { "dark" } else { "light" }
             );
         }
 
@@ -461,13 +484,17 @@ fn headless(
         {
             *range = (range.0.min(value), range.1.max(value));
         }
-        if index.is_multiple_of(60) {
+        if index.is_multiple_of(options.log_every) {
             let jets = drive.jets.map_or(String::new(), |jets| {
                 let energy: Vec<String> = jets.energy[..jets.count]
                     .iter()
                     .map(|e| format!("{e:.2}"))
                     .collect();
-                format!(", jets {}", energy.join(" "))
+                let notes: Vec<String> = jets.pitch[..jets.count]
+                    .iter()
+                    .map(|p| format!("{p:+.2}"))
+                    .collect();
+                format!(", jets {}, notes {}", energy.join(" "), notes.join(" "))
             });
             eprintln!(
                 "{at:6.1} s: low {:.2} mid {:.2} high {:.2} level {:.2} pulse {:.2}{jets}",

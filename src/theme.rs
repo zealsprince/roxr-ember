@@ -133,18 +133,79 @@ impl Colours {
     }
 }
 
+/// What the scene lies on: the Ground setting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Ground {
+    /// The theme's own: on a light theme the glowing scenes print on its
+    /// colour as pigment, on a dark one they glow in the dark.
+    #[default]
+    Theme,
+    /// The dark whatever the theme, as Ember drew before it followed one.
+    Dark,
+}
+
+impl Ground {
+    pub fn name(self) -> &'static str {
+        match self {
+            Ground::Theme => "theme",
+            Ground::Dark => "dark",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Ground> {
+        [Ground::Theme, Ground::Dark]
+            .into_iter()
+            .find(|g| g.name() == name)
+    }
+}
+
+/// What colours a jet's trail: the Trail Colour setting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TrailColour {
+    /// The note sounding in the jet's slice when the gas left, so a melody
+    /// draws a trail whose colour changes note by note.
+    #[default]
+    Note,
+    /// The jet's own colour, all along it.
+    Band,
+}
+
+impl TrailColour {
+    pub fn name(self) -> &'static str {
+        match self {
+            TrailColour::Note => "note",
+            TrailColour::Band => "band",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<TrailColour> {
+        [TrailColour::Note, TrailColour::Band]
+            .into_iter()
+            .find(|t| t.name() == name)
+    }
+}
+
 /// Everything the draw colours with. Ember's own look is [`Look::DEFAULT`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
     /// The jets' colours along the spectrum, bottom first.
     pub jets: [Vec3; STOPS],
     pub back: [Vec3; 2],
+    /// The paper a glowing scene prints on under a light theme, linear: the
+    /// colour around the target, which the post pass lays down as it is.
+    pub ground: Vec3,
+    /// How far the glowing scene has gone over to print, 0 light on the
+    /// dark and 1 pigment on `ground`. The ink is lit smoke on its own
+    /// ground either way and never prints.
+    pub paper: f32,
 }
 
 impl Look {
     pub const DEFAULT: Look = Look {
         jets: SPECTRUM,
         back: BACK,
+        ground: Vec3::ONE,
+        paper: 0.0,
     };
 
     /// The look for these hues and this theme in the jets. No hues is the
@@ -153,20 +214,34 @@ impl Look {
         Look::for_mode(Mode::Jets, hues, palette)
     }
 
-    /// The look for these hues and this theme in `mode`: its own spectrum
-    /// with the hues mixed in. The glowing modes keep a dark box on a light
-    /// theme; the ink lies on the theme's own background, pale or dark.
+    /// The look for these hues and this theme in `mode`, on the theme's
+    /// ground.
     pub fn for_mode(mode: Mode, hues: Option<&Hues>, palette: Option<&Palette>) -> Look {
+        Look::on(mode, hues, palette, Ground::Theme)
+    }
+
+    /// The look for these hues and this theme in `mode`: its own spectrum
+    /// with the hues mixed in, on `ground`. Following a light theme, the
+    /// glowing modes print on its colour; kept dark, they keep a charcoal
+    /// box. The ink lies on the theme's own colour, pale or dark, unless the
+    /// ground is kept dark.
+    pub fn on(mode: Mode, hues: Option<&Hues>, palette: Option<&Palette>, ground: Ground) -> Look {
         let own = Look::own(mode);
         let mut look = match hues {
             Some(hues) => own.mix(&Look::from_hues(hues), hues.strength),
             None => own,
         };
 
-        match (mode, palette) {
-            (Mode::Ink, Some(palette)) => look.back = ground(palette.background),
-            (Mode::Ink, None) => {}
-            (_, Some(palette)) if !palette.dark => look.back = light_backdrop(palette),
+        match (mode, palette, ground) {
+            (Mode::Ink, Some(palette), Ground::Theme) => look.back = ink_ground(palette.around()),
+            (Mode::Ink, _, _) => {}
+            (_, Some(palette), Ground::Theme) if !palette.dark => {
+                look.ground = palette.around();
+                look.paper = 1.0;
+            }
+            (_, Some(palette), Ground::Dark) if !palette.dark => {
+                look.back = light_backdrop(palette)
+            }
             _ => {}
         }
         look
@@ -190,7 +265,11 @@ impl Look {
             _ => BACK,
         };
 
-        Look { jets, back }
+        Look {
+            jets,
+            back,
+            ..Look::DEFAULT
+        }
     }
 
     /// The colour of a jet at `at` along the spectrum, 0..1.
@@ -203,6 +282,33 @@ impl Look {
         self.jets[((at * STOPS as f32) as usize).min(STOPS - 1)]
     }
 
+    /// The colour of gas a jet at `at` threw on a note `note` across its
+    /// slice, -1 its bottom, 0 its middle and 1 its top: the look walked
+    /// `walk` along the spectrum each way, smoothly between its stops, then
+    /// turned round the hue wheel by [`NOTE_TURN`] each way. So a melody
+    /// inside one jet's slice moves through the look's own neighbouring
+    /// colours and a little past them, and a note in the middle of the slice
+    /// is the jet's colour exactly.
+    pub fn note(&self, at: f32, note: f32, walk: f32) -> Vec3 {
+        if note == 0.0 || !note.is_finite() {
+            return self.jet(at);
+        }
+
+        let note = note.clamp(-1.0, 1.0);
+        let walked = Lch::of(self.smooth(at + note * walk));
+        let h = walked.h + note * NOTE_TURN;
+        fit(lch_lab(walked.l, walked.c, h))
+    }
+
+    /// The look at `at` along the spectrum, eased between the stops instead
+    /// of stepping from one to the next.
+    fn smooth(&self, at: f32) -> Vec3 {
+        let x = (at.clamp(0.0, 1.0) * STOPS as f32 - 0.5).clamp(0.0, (STOPS - 1) as f32);
+        let below = x.floor() as usize;
+        let above = (below + 1).min(STOPS - 1);
+        mix_colour(self.jets[below], self.jets[above], x - below as f32)
+    }
+
     /// The hues laid along the spectrum in sectors, each a vivid colour of
     /// its hue.
     fn from_hues(hues: &Hues) -> Look {
@@ -212,7 +318,10 @@ impl Look {
             vivid(c)
         });
 
-        Look { jets, back: BACK }
+        Look {
+            jets,
+            ..Look::DEFAULT
+        }
     }
 
     /// `self` at `t` 0 and `other` at 1. Each colour moves in Oklab with
@@ -224,13 +333,33 @@ impl Look {
 
         Look {
             jets: std::array::from_fn(|i| m(self.jets[i], other.jets[i])),
+            ..self.mix_ground(other, t)
+        }
+    }
+
+    /// `self`'s jets with the ground, the backdrop and the paper of `self`
+    /// at `t` 0 and `other` at 1.
+    fn mix_ground(&self, other: &Look, t: f32) -> Look {
+        let t = t.clamp(0.0, 1.0);
+        let m = |a: Vec3, b: Vec3| mix_colour(a, b, t);
+
+        Look {
+            jets: self.jets,
             back: [
                 m(self.back[0], other.back[0]),
                 m(self.back[1], other.back[1]),
             ],
+            ground: m(self.ground, other.ground),
+            paper: self.paper + (other.paper - self.paper) * t,
         }
     }
 }
+
+/// How far round the hue wheel the notes at the ends of a jet's slice turn
+/// its gas's colour, in radians, on top of the walk along the look. Up, a
+/// melody inside one jet runs through more of the wheel and strays from the
+/// look's own colours; down, only the walk along the look shows.
+const NOTE_TURN: f32 = 0.6;
 
 /// A jet's colour at hue `c`: held at one lightness, with its chroma pushed
 /// up to read as light but kept inside sRGB.
@@ -252,6 +381,16 @@ pub struct Palette {
     pub dark: bool,
     pub art_primary: Option<Vec3>,
     pub art_secondary: Option<Vec3>,
+    /// The solid colour round the target, when rox says there is one.
+    pub stage: Option<Vec3>,
+}
+
+impl Palette {
+    /// What the target sits on: the stage rox names, or the window's
+    /// background when it names none.
+    pub fn around(&self) -> Vec3 {
+        self.stage.unwrap_or(self.background)
+    }
 }
 
 /// `#rrggbb` as linear sRGB.
@@ -294,10 +433,10 @@ fn light_backdrop(palette: &Palette) -> [Vec3; 2] {
     [into * 0.8, into]
 }
 
-/// The ink's ground for a theme's background: the colour that comes out of
-/// the post pass as that background, so the panel sits in the window as part
+/// The ink's ground for what the target sits on: the colour that comes out
+/// of the post pass as that colour, so the panel sits in the window as part
 /// of it. A touch darker at the top, for depth.
-fn ground(background: Vec3) -> [Vec3; 2] {
+fn ink_ground(background: Vec3) -> [Vec3; 2] {
     let into = Vec3::from_array(
         background
             .to_array()
@@ -572,6 +711,15 @@ fn kmeans(samples: &[(Vec3, f32)], k: usize) -> Vec<(Vec3, f32)> {
 // ── Colour space ──
 
 fn mix_colour(a: Vec3, b: Vec3, t: f32) -> Vec3 {
+    // At either end, or between one colour and itself, the colour as it is:
+    // the trip through Oklab would move it by a rounding.
+    if t <= 0.0 || a == b {
+        return a;
+    }
+    if t >= 1.0 {
+        return b;
+    }
+
     let (la, lb) = (oklab(a), oklab(b));
     let mut lab = la.lerp(lb, t);
 
@@ -684,15 +832,26 @@ fn smoothstep((from, to): (f32, f32), x: f32) -> f32 {
 /// How long a change of look takes, in seconds.
 pub const EASE: f32 = 1.0;
 
-/// The look the scene shows, easing towards the newest one it was given.
+/// How long a change of ground takes, in seconds: about rox's own fade
+/// between themes, which sends its palette once, as it will be when the fade
+/// lands, so Ember runs its own fade beside rox's. Up, the panel lags the
+/// window round it; down, it snaps between dark and light.
+pub const GROUND_EASE: f32 = 0.35;
+
+/// The look the scene shows, easing towards the newest one it was given:
+/// its colours over [`EASE`], its ground over [`GROUND_EASE`].
 #[derive(Clone, Debug)]
 pub struct Theme {
     colours: Colours,
+    ground: Ground,
     mode: Mode,
     from: Look,
     to: Look,
-    /// Seconds into the ease, [`EASE`] once it's done.
+    /// Seconds into the colours' ease, [`EASE`] once it's done.
     at: f32,
+    /// Where the ground's ease started, and seconds into it.
+    ground_from: Look,
+    ground_at: f32,
     palette: Option<Palette>,
     cover: Option<Hues>,
 }
@@ -707,13 +866,23 @@ impl Theme {
     pub fn new(colours: Colours) -> Theme {
         Theme {
             colours,
+            ground: Ground::default(),
             mode: Mode::default(),
             from: Look::DEFAULT,
             to: Look::DEFAULT,
             at: EASE,
+            ground_from: Look::DEFAULT,
+            ground_at: GROUND_EASE,
             palette: None,
             cover: None,
         }
+    }
+
+    /// What the scene lies on changed: the new ground eases in as a new
+    /// theme's does.
+    pub fn set_ground(&mut self, ground: Ground) {
+        self.ground = ground;
+        self.retarget();
     }
 
     /// Where the colours come from changed: the new ones ease in over the
@@ -753,39 +922,74 @@ impl Theme {
     }
 
     fn retarget(&mut self) {
-        let palette = match self.colours {
-            Colours::Own => None,
-            _ => self.palette.as_ref(),
-        };
-        let mut target = Look::for_mode(self.mode, self.hues().as_ref(), palette);
-        // The ink's ground is the theme's whatever the hues come from: Ember's
-        // own colours are its dyes, not the window they sit in.
-        if let (Mode::Ink, Colours::Own, Some(palette)) = (self.mode, self.colours, &self.palette) {
-            target.back = ground(palette.background);
+        let hues = self.hues();
+        let mut target = Look::on(self.mode, hues.as_ref(), None, self.ground);
+        // The ground is the theme's whatever the hues come from: Ember's own
+        // colours are its jets', not the window they sit in.
+        if let Some(palette) = &self.palette {
+            let grounded = Look::on(self.mode, None, Some(palette), self.ground);
+            target.back = grounded.back;
+            target.ground = grounded.ground;
+            target.paper = grounded.paper;
         }
         if target == self.to {
             return;
         }
 
-        // A change mid-ease starts from wherever the scene is now.
-        self.from = self.now();
-        self.to = target;
-        self.at = 0.0;
-    }
-
-    /// The look now, with the ease's curve applied.
-    pub fn now(&self) -> Look {
-        if self.at >= EASE {
-            return self.to;
+        // A change mid-ease starts from wherever the scene is now, each half
+        // on its own clock.
+        let now = self.now();
+        if target.jets != self.to.jets {
+            self.from = now;
+            self.at = 0.0;
         }
+        if (target.back, target.ground, target.paper)
+            != (self.to.back, self.to.ground, self.to.paper)
+        {
+            self.ground_from = now;
+            self.ground_at = 0.0;
 
-        let t = (self.at / EASE).clamp(0.0, 1.0);
-        self.from.mix(&self.to, t * t * (3.0 - 2.0 * t))
+            // Paper that isn't showing has no colour to ease from, and paper
+            // going away keeps its colour while it fades.
+            if now.paper <= 0.0 {
+                self.ground_from.ground = target.ground;
+            }
+            if target.paper <= 0.0 {
+                target.ground = now.ground;
+            }
+        }
+        self.to = target;
     }
 
-    /// Moves the ease on by `dt` seconds and returns the look.
+    /// The look now, with each ease's curve applied.
+    pub fn now(&self) -> Look {
+        let curve = |t: f32| {
+            let t = t.clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+
+        let colours = if self.at >= EASE {
+            self.to
+        } else {
+            self.from.mix(&self.to, curve(self.at / EASE))
+        };
+        let ground = if self.ground_at >= GROUND_EASE {
+            self.to
+        } else {
+            self.ground_from
+                .mix_ground(&self.to, curve(self.ground_at / GROUND_EASE))
+        };
+
+        Look {
+            jets: colours.jets,
+            ..ground
+        }
+    }
+
+    /// Moves the eases on by `dt` seconds and returns the look.
     pub fn step(&mut self, dt: f32) -> Look {
         self.at = (self.at + dt).min(EASE);
+        self.ground_at = (self.ground_at + dt).min(GROUND_EASE);
         self.now()
     }
 }
@@ -911,6 +1115,7 @@ mod tests {
             dark: true,
             art_primary: None,
             art_secondary: None,
+            stage: None,
         };
         let blue = cover_hues(&solid([30, 70, 220, 255]));
         let green = |c: Vec3| c.y > c.x && c.y > c.z;
@@ -939,7 +1144,7 @@ mod tests {
     }
 
     #[test]
-    fn a_light_theme_keeps_a_dark_box_and_a_dark_one_the_built_in_dark() {
+    fn kept_dark_a_light_theme_keeps_a_dark_box_and_a_dark_one_the_built_in_dark() {
         let mut palette = Palette {
             background: hex("#f4f4f4").unwrap(),
             text: hex("#202020").unwrap(),
@@ -948,15 +1153,102 @@ mod tests {
             dark: false,
             art_primary: None,
             art_secondary: None,
+            stage: None,
         };
-        let back = Look::new(None, Some(&palette)).back[1].x;
+        let kept = Look::on(Mode::Jets, None, Some(&palette), Ground::Dark);
+        assert_eq!(kept.paper, 0.0);
 
         let aces = |x: f32| (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
-        let out = oklab(Vec3::splat(aces(back * EXPOSURE * 0.95))).x;
+        let out = oklab(Vec3::splat(aces(kept.back[1].x * EXPOSURE * 0.95))).x;
         assert!((out - LIGHT_BACKDROP).abs() < 0.01, "{out}");
 
         palette.dark = true;
-        assert_eq!(Look::new(None, Some(&palette)).back, BACK);
+        for ground in [Ground::Theme, Ground::Dark] {
+            let look = Look::on(Mode::Jets, None, Some(&palette), ground);
+            assert_eq!((look.back, look.paper), (BACK, 0.0), "{ground:?}");
+        }
+    }
+
+    #[test]
+    fn a_light_theme_prints_every_glowing_scene_on_its_stage() {
+        let mut palette = Palette {
+            background: hex("#f6dfe3").unwrap(),
+            text: hex("#301018").unwrap(),
+            accent: hex("#d8344a").unwrap(),
+            highlight: hex("#f08a9a").unwrap(),
+            dark: false,
+            art_primary: None,
+            art_secondary: None,
+            stage: Some(hex("#fae8ea").unwrap()),
+        };
+
+        // The stage when rox names one, the window's background when not,
+        // and the dark backdrop kept for the crossfade's dark half.
+        for mode in Mode::ALL.into_iter().filter(|&m| m != Mode::Ink) {
+            let look = Look::for_mode(mode, None, Some(&palette));
+            assert_eq!(look.paper, 1.0, "{mode:?}");
+            assert_eq!(look.ground, palette.stage.unwrap(), "{mode:?}");
+            assert_eq!(look.back, Look::own(mode).back, "{mode:?}");
+        }
+        palette.stage = None;
+        assert_eq!(Look::new(None, Some(&palette)).ground, palette.background);
+
+        // The ink never prints: it's lit smoke on the theme's own colour.
+        assert_eq!(Look::for_mode(Mode::Ink, None, Some(&palette)).paper, 0.0);
+    }
+
+    #[test]
+    fn a_change_of_ground_eases_over_rox_s_fade_and_keeps_its_colours() {
+        let light = Palette {
+            background: hex("#f4ecdc").unwrap(),
+            text: hex("#202020").unwrap(),
+            accent: hex("#b5652b").unwrap(),
+            highlight: hex("#d9a35c").unwrap(),
+            dark: false,
+            art_primary: None,
+            art_secondary: None,
+            stage: None,
+        };
+        let dark = Palette {
+            background: hex("#121212").unwrap(),
+            dark: true,
+            ..light
+        };
+
+        let mut theme = Theme::new(Colours::Own);
+        theme.palette(Some(dark));
+        theme.step(EASE);
+        assert_eq!(theme.now().paper, 0.0);
+
+        // Going light, the paper comes up in its own colour from the start,
+        // never through a colour it had before.
+        theme.palette(Some(light));
+        let start = theme.step(1.0 / 60.0);
+        assert!(start.paper > 0.0 && start.paper < 0.1, "{}", start.paper);
+        assert_eq!(start.ground, light.background);
+        let half = theme.step(GROUND_EASE / 2.0 - 1.0 / 60.0);
+        assert!((half.paper - 0.5).abs() < 0.05, "{}", half.paper);
+        assert_eq!(theme.step(GROUND_EASE).paper, 1.0);
+        assert_eq!(theme.now().jets, Look::DEFAULT.jets);
+
+        // Kept dark, the same light theme fades back off the paper.
+        theme.set_ground(Ground::Dark);
+        assert_eq!(theme.step(GROUND_EASE).paper, 0.0);
+    }
+
+    #[test]
+    fn a_note_walks_its_jets_colour_and_the_middle_is_the_jet() {
+        let look = Look::DEFAULT;
+        for at in [0.05, 0.5, 0.95] {
+            assert_eq!(look.note(at, 0.0, 0.2), look.jet(at));
+
+            let below = look.note(at, -1.0, 0.2);
+            let above = look.note(at, 1.0, 0.2);
+            assert!(hue_distance(hue(below), hue(above)) > 0.5, "{at}");
+            for c in [below, above] {
+                assert!(c.min_element() >= 0.0 && c.max_element() <= 1.0, "{c}");
+            }
+        }
     }
 
     #[test]
@@ -996,6 +1288,7 @@ mod tests {
             dark: false,
             art_primary: None,
             art_secondary: None,
+            stage: None,
         };
 
         // What the post pass makes of the ground is the theme's background,
@@ -1021,11 +1314,11 @@ mod tests {
         assert!(look.back[1].max_element() < 0.02, "{look:?}");
         assert_eq!(Look::for_mode(Mode::Ink, None, None).back[1], INK_GROUND);
 
-        // The glowing modes keep their dark box on the same light theme.
+        // Kept dark, the ink lies on its own slate whatever the theme.
         palette.background = hex("#ece8e0").unwrap();
         palette.dark = false;
-        let look = Look::for_mode(Mode::Head, None, Some(&palette));
-        assert!(look.back[1].max_element() < 0.1, "{look:?}");
+        let look = Look::on(Mode::Ink, None, Some(&palette), Ground::Dark);
+        assert_eq!(look.back[1], INK_GROUND);
     }
 
     #[test]

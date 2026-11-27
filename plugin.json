@@ -53,6 +53,17 @@
           "apply": "line"
         },
         {
+          "key": "ground",
+          "type": "enum",
+          "title": "Ground",
+          "choices": [
+            { "value": "theme", "label": "Follow Theme" },
+            { "value": "dark", "label": "Always Dark" }
+          ],
+          "default": "theme",
+          "apply": "line"
+        },
+        {
           "key": "wild",
           "type": "number",
           "title": "Calm to Wild",
@@ -60,6 +71,44 @@
           "max": 100,
           "step": 10,
           "default": 50,
+          "apply": "line"
+        },
+        {
+          "key": "trail_colour",
+          "type": "enum",
+          "title": "Trail Colour",
+          "choices": [
+            { "value": "note", "label": "By Note" },
+            { "value": "band", "label": "By Band" }
+          ],
+          "default": "note",
+          "apply": "line"
+        },
+        {
+          "key": "trail_length",
+          "type": "number",
+          "title": "Trail Length",
+          "min": 0,
+          "max": 100,
+          "step": 10,
+          "default": 50,
+          "apply": "line"
+        },
+        {
+          "key": "pulse",
+          "type": "number",
+          "title": "Beat Pulse",
+          "min": 0,
+          "max": 100,
+          "step": 10,
+          "default": 50,
+          "apply": "line"
+        },
+        {
+          "key": "sparks",
+          "type": "bool",
+          "title": "Sparks",
+          "default": true,
           "apply": "line"
         },
         {

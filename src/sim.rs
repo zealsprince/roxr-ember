@@ -19,11 +19,11 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, Vec3};
 
 use crate::drive::Drive;
-use crate::fields::{Fields, N, PARTICLES, SPHERE_RADIUS, Volume};
+use crate::fields::{Fields, N, PARTICLES, SPARKS, SPHERE_RADIUS, Volume};
 use crate::gpu::Gpu;
 use crate::head::Head;
 use crate::mode::{MAX_JETS, Mode, Moment};
-use crate::theme::{Look, oklab};
+use crate::theme::{Look, TrailColour, oklab};
 
 /// The curl noise texture's cells a side. It tiles, so this only sets how
 /// long before the pattern repeats.
@@ -49,6 +49,59 @@ const REST_EASE: f32 = 1.2;
 /// sheets are drawn out further along a jet and roll up before they go;
 /// down, jets end short and every particle is young and straight.
 const LIFETIME: u32 = 360;
+
+/// How far along the look a note at the edge of a jet's slice walks its
+/// gas's colour, in slices. At 2 a note at the slice's top takes about the
+/// colour of the jet two up, so three notes of a chord inside one slice come
+/// out as three of the look's colours. Up, a melody inside one jet runs
+/// through more of the look; down, the trail keeps closer to its jet's own
+/// colour and neighbouring notes blur into one.
+const NOTE_WALK: f32 = 2.0;
+
+/// How fast the phrase's swell follows the level, rising then falling, to
+/// 1/e in seconds, and how long the mean it's held against looks back. The
+/// difference is how far a passage sits above or below the music round it.
+/// Shorter, the volume surges with each bar; longer, only with whole
+/// sections.
+const SURGE_EASE: (f32, f32) = (0.8, 2.5);
+const SURGE_MEAN: f32 = 8.0;
+/// How much a swell's level over the mean counts, before it's held to 1.
+/// Up, a small rise in the music surges the volume to its full swing.
+const SURGE_GAIN: f32 = 4.0;
+/// How far a full swell lifts the stirring and the swirl above what the
+/// music already gives them, as shares of it, at the middle of Beat Pulse.
+/// A quiet passage after a loud one sinks them by as much. Up, the gas
+/// churns harder in a loud phrase and goes glassy in a lull.
+const BREATH_TURBULENCE: f32 = 0.6;
+const BREATH_SWIRL: f32 = 0.35;
+
+/// The kicks still travelling down the trails, at most. A fifth kick takes
+/// the place of the faintest.
+const WAVES: usize = 4;
+/// How fast a kick's wave runs down the trails, in seconds of the gas's
+/// age a second: at 2.5 it reaches gas a second old 0.4 s after the kick.
+/// Up, it races to the trails' far ends; down, it crawls along behind the
+/// gas the kick itself threw.
+const WAVE_SPEED: f32 = 2.5;
+/// How long a wave keeps its strength, to 1/e in seconds. Up, it carries on
+/// to the oldest gas; down, it fades out near the roots.
+const WAVE_LIFE: f32 = 0.9;
+/// How far a hit on the kit's wave counts against a kick's.
+const HIGH_WAVE: f32 = 0.5;
+/// How hard a wave shoves the particles it passes along their way, in sides
+/// a second squared at full strength and the middle of Beat Pulse. Up, the
+/// trails surge forward as the wave passes and fold; zero, it only lights.
+const WAVE_SHOVE: f32 = 1.2;
+
+/// How many sparks a full flare throws. Up, a kick bursts into a shower;
+/// down, a few streaks.
+const SPARK_BURST: f32 = 900.0;
+/// What a hit on the kit throws against a kick, as a share.
+const HIGH_SPARKS: f32 = 0.35;
+/// The longest a spark can last, in seconds, past which the pass that flies
+/// them stops running once sparks are off: the slowest fades to nothing
+/// well inside it.
+const SPARK_LIFE: f32 = 3.0;
 
 /// Every constant the simulation runs on. Lengths are in sides of the cube
 /// and times in seconds, so they read the same at any `N`.
@@ -647,8 +700,18 @@ struct Params {
     latitude_reach: f32,
     /// The kick's throw round the orb's equator, in cells a second.
     ring: f32,
-    /// Holds the arrays below to WGSL's 16-byte alignment.
-    pad: [f32; 3],
+    /// How hard the kicks' waves shove the particles, in sides a second
+    /// squared at full strength.
+    shove: f32,
+    /// Which sparks start again this step: from `spark_start`, round the
+    /// buffer, `spark_count` of them.
+    spark_start: u32,
+    spark_count: u32,
+
+    /// The kicks still travelling down the trails, two to a vector: x and z
+    /// how far along the gas's age each has reached, in seconds, y and w how
+    /// strong it is now.
+    waves: [[f32; 4]; 2],
 
     /// xyz the origin in cells from the centre, w the energy.
     origins: [[f32; 4]; MAX_JETS],
@@ -682,6 +745,7 @@ struct Pipelines {
     jacobi: wgpu::ComputePipeline,
     project: wgpu::ComputePipeline,
     particles: wgpu::ComputePipeline,
+    sparks: wgpu::ComputePipeline,
 }
 
 /// GPU timestamps around every pass, when the device has them.
@@ -735,6 +799,26 @@ pub struct Sim {
     /// Where along the spectrum the music sits, 0..1, eased: the jets'
     /// places weighted by their energy squared.
     sits: f32,
+
+    /// What colours the trails, how long they last against the tuning's, how
+    /// hard the music pulses through the gas, and whether hits throw sparks.
+    /// A sim starts as Ember drew before these were settings: by band, as
+    /// long as tuned, no pulse and no sparks.
+    trail: TrailColour,
+    persistence: f32,
+    beat: f32,
+    sparks: bool,
+    /// The level eased to the phrase, and its longer mean.
+    swell: f32,
+    swell_mean: f32,
+    /// The kicks travelling down the trails: seconds since each, and how
+    /// strong it started.
+    waves: [(f32, f32); WAVES],
+    /// The next spark to start again, and how many start this step.
+    spark_start: u32,
+    spark_count: u32,
+    /// Seconds until the last sparks thrown have surely burnt out.
+    spark_life: f32,
 }
 
 impl Sim {
@@ -779,6 +863,7 @@ impl Sim {
             jacobi: pipeline("sim jacobi", include_str!("shaders/sim_jacobi.wgsl")),
             project: pipeline("sim project", include_str!("shaders/sim_project.wgsl")),
             particles: pipeline("sim particles", include_str!("shaders/sim_particles.wgsl")),
+            sparks: pipeline("sim sparks", include_str!("shaders/sim_sparks.wgsl")),
         };
 
         let trilinear = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
@@ -838,6 +923,16 @@ impl Sim {
             head: Head::default(),
             focus: None,
             sits: 0.5,
+            trail: TrailColour::Band,
+            persistence: 1.0,
+            beat: 0.0,
+            sparks: false,
+            swell: 0.0,
+            swell_mean: 0.0,
+            waves: [(0.0, 0.0); WAVES],
+            spark_start: 0,
+            spark_count: 0,
+            spark_life: 0.0,
         }
     }
 
@@ -883,6 +978,68 @@ impl Sim {
         self.look = *look;
     }
 
+    /// What colours the gas the jets throw from the next step on: the note
+    /// each jet hears as the gas leaves it, or the jet's own colour. Gas
+    /// already in flight keeps the colour it left with.
+    pub fn set_trail_colour(&mut self, trail: TrailColour) {
+        self.trail = trail;
+    }
+
+    /// How long the trails last, as a multiple of the tuning's: the gas's
+    /// heat, its smoke and the particles all fade at its inverse.
+    pub fn set_persistence(&mut self, persistence: f32) {
+        self.persistence = if persistence.is_finite() {
+            persistence.clamp(0.25, 4.0)
+        } else {
+            1.0
+        };
+    }
+
+    /// How hard a hit pulses down the trails and the volume breathes with
+    /// the music's phrases: 0 for neither, 1 as designed.
+    pub fn set_beat(&mut self, beat: f32) {
+        self.beat = if beat.is_finite() {
+            beat.clamp(0.0, 2.0)
+        } else {
+            0.0
+        };
+    }
+
+    /// Whether hits throw sparks from the next one on. Sparks in flight
+    /// fly on either way.
+    pub fn set_sparks(&mut self, on: bool) {
+        self.sparks = on;
+    }
+
+    /// The kicks travelling down the trails as the draw lights them: two to
+    /// a vector, how far along the gas's age each has reached in seconds
+    /// and how strong it is now, at the Beat Pulse set.
+    pub fn waves(&self) -> [[f32; 4]; 2] {
+        let mut out = [[0.0; 4]; 2];
+        for (i, &(since, strength)) in self.waves.iter().enumerate() {
+            let at = &mut out[i / 2][2 * (i % 2)..2 * (i % 2) + 2];
+            at[0] = since * WAVE_SPEED;
+            at[1] = self.beat * strength * (-since / WAVE_LIFE).exp();
+        }
+        out
+    }
+
+    /// Where the particles' ring stands this step, 0 to [`LIFETIME`]: a
+    /// particle's age in steps is this less its index, round the ring.
+    pub fn ring_step(&self) -> u32 {
+        self.frame % LIFETIME
+    }
+
+    /// The steps a particle lives at most.
+    pub fn lifetime(&self) -> u32 {
+        LIFETIME
+    }
+
+    /// How far the phrase sits above or below the music round it, -1..1.
+    fn surge(&self) -> f32 {
+        ((self.swell - self.swell_mean) * SURGE_GAIN).clamp(-1.0, 1.0)
+    }
+
     /// The jets as they stood for the last step, at most [`MAX_JETS`].
     pub fn emitters(&self) -> &[Emitter] {
         &self.emitters
@@ -914,6 +1071,11 @@ impl Sim {
         let drive = clean(drive);
         self.time += f64::from(dt);
         self.frame = self.frame.wrapping_add(1);
+        // The ring of particles counts round by LIFETIME, so the count
+        // wrapping past u32 would jump it.
+        if self.frame == u32::MAX - u32::MAX % LIFETIME {
+            self.frame = 0;
+        }
 
         self.move_emitters(&drive, dt);
         let params = self.params(&drive, dt);
@@ -1068,7 +1230,21 @@ impl Sim {
                 fields.particles.as_entire_binding(),
             ],
         );
-        self.dispatch_particles(&mut encoder, &group, &mut slot);
+        // The sparks fly in the same pass: they write a buffer of their own
+        // and read only the velocity. Off, they cost nothing.
+        let sparks = self.sparks_flying().then(|| {
+            self.gpu.bind(
+                &self.pipelines.sparks,
+                &[
+                    uniform(),
+                    view(fields.velocity.read()),
+                    wgpu::BindingResource::Sampler(&self.trilinear),
+                    fields.sparks.as_entire_binding(),
+                ],
+            )
+        });
+        self.dispatch_particles(&mut encoder, &group, sparks.as_ref(), &mut slot);
+        self.spark_start = (self.spark_start + self.spark_count) % SPARKS;
 
         if let Some(timer) = &self.timer {
             timer.record(&mut encoder);
@@ -1139,12 +1315,25 @@ impl Sim {
         &self,
         encoder: &mut wgpu::CommandEncoder,
         group: &wgpu::BindGroup,
+        sparks: Option<&wgpu::BindGroup>,
         slot: &mut u32,
     ) {
         let mut pass = self.begin(encoder, slot);
         pass.set_pipeline(&self.pipelines.particles);
         pass.set_bind_group(0, group, &[]);
         pass.dispatch_workgroups(PARTICLES.div_ceil(256), 1, 1);
+
+        if let Some(sparks) = sparks {
+            pass.set_pipeline(&self.pipelines.sparks);
+            pass.set_bind_group(0, sparks, &[]);
+            pass.dispatch_workgroups(SPARKS.div_ceil(256), 1, 1);
+        }
+    }
+
+    /// Whether any spark may be in flight: they're on, or one thrown before
+    /// they went off hasn't burnt out yet.
+    pub fn sparks_flying(&self) -> bool {
+        self.sparks || self.spark_life > 0.0
     }
 
     /// Places the jets for this step, lights them from their bands and
@@ -1156,17 +1345,35 @@ impl Sim {
         self.flare *= decay;
         self.high_flare *= decay;
         self.kick *= (-dt / tuning.kick_time.max(1e-3)).exp();
+        for wave in &mut self.waves {
+            wave.0 += dt;
+        }
+        self.spark_life = (self.spark_life - dt).max(0.0);
+        self.spark_count = 0;
+
         if self.trigger.fires(drive.pulse, &tuning, dt) {
             self.fired += 1;
             self.flare = self.flare.max(drive.pulse);
             self.kick = self.kick.max(drive.pulse);
+            self.throw(drive.pulse, 1.0);
         }
         if self.high_trigger.fires(drive.high_pulse, &tuning, dt) {
             self.high_fired += 1;
             self.high_flare = self
                 .high_flare
                 .max(drive.high_pulse * tuning.high_flare_share);
+            self.throw(drive.high_pulse, HIGH_WAVE);
         }
+
+        // The phrase's swell, which the stirring and the swirl breathe with.
+        let toward = |from: f32, to: f32, tau: f32| from + (to - from) * (1.0 - (-dt / tau).exp());
+        let rise = if drive.level > self.swell {
+            SURGE_EASE.0
+        } else {
+            SURGE_EASE.1
+        };
+        self.swell = toward(self.swell, drive.level, rise);
+        self.swell_mean = toward(self.swell_mean, self.swell, SURGE_MEAN);
 
         // Rest is music stopped, when rox says. An older rox doesn't, and
         // there it's every signal at nothing, not a quiet passage.
@@ -1237,11 +1444,19 @@ impl Sim {
             placed += place.at * weight;
             weights += weight;
 
+            let colour = match self.trail {
+                TrailColour::Band => self.look.jet(place.at),
+                TrailColour::Note => self.look.note(
+                    place.at,
+                    drive.note(place.at),
+                    NOTE_WALK / self.mode.jets() as f32,
+                ),
+            };
             self.emitters.push(Emitter {
                 origin: place.origin,
                 direction: place.direction,
                 energy: energy + flare,
-                colour: self.look.jet(place.at),
+                colour,
             });
         }
 
@@ -1278,6 +1493,28 @@ impl Sim {
         }
     }
 
+    /// A hit of `strength`, a kick's wave counting `share`: it sends a wave
+    /// down the trails and, with sparks on, a burst of them.
+    fn throw(&mut self, strength: f32, share: f32) {
+        let faintest = self
+            .waves
+            .iter()
+            .enumerate()
+            .min_by(|a, b| {
+                let now = |(since, s): (f32, f32)| s * (-since / WAVE_LIFE).exp();
+                now(*a.1).total_cmp(&now(*b.1))
+            })
+            .map_or(0, |(i, _)| i);
+        self.waves[faintest] = (0.0, strength * share);
+
+        if self.sparks {
+            let spare = SPARKS - self.spark_count;
+            let burst = SPARK_BURST * strength * if share < 1.0 { HIGH_SPARKS } else { 1.0 };
+            self.spark_count += (burst as u32).min(spare);
+            self.spark_life = SPARK_LIFE;
+        }
+    }
+
     fn params(&self, drive: &Drive, dt: f32) -> Params {
         let t = &self.tuning;
         let cells = N as f32;
@@ -1301,6 +1538,9 @@ impl Sim {
         // The swirl's axis, which wanders on two slow clocks.
         let axis = self.axis;
 
+        // How far the phrase lifts or sinks the stirring and the swirl.
+        let breath = self.beat * self.surge();
+
         Params {
             n: N,
             radius: self.radius() * cells,
@@ -1315,9 +1555,9 @@ impl Sim {
             jet_heat: t.jet_heat,
             jet_smoke: t.jet_smoke,
             expansion: t.expansion,
-            cooling: t.cooling,
+            cooling: t.cooling / self.persistence,
 
-            density_decay: t.density_decay,
+            density_decay: t.density_decay / self.persistence,
             fade_from: t.fade.0 * cells,
             fade_to: t.fade.1 * cells,
             fade_decay: t.fade_decay,
@@ -1326,13 +1566,15 @@ impl Sim {
             turbulence: (t.turbulence
                 + t.high_turbulence * drive.high
                 + t.kick_turbulence * self.kick)
-                * cells,
+                * cells
+                * (1.0 + BREATH_TURBULENCE * breath),
             turbulence_scale: t.turbulence_scale * cells,
             turbulence_rate: t.turbulence_rate,
 
             swirl_speed: swirl
                 * (t.swirl_speed + t.mid_swirl * drive.mid + t.kick_swirl * self.kick)
-                * cells,
+                * cells
+                * (1.0 + BREATH_SWIRL * breath),
             swirl_radius: t.swirl_radius * cells,
             swirl_grip: t.swirl_grip,
             velocity_decay: t.velocity_decay,
@@ -1347,7 +1589,7 @@ impl Sim {
             particle_drag: t.particle_drag,
             particle_turbulence: t.particle_turbulence * (1.0 + drive.high + self.kick),
             particle_scale: t.particle_scale,
-            particle_decay: t.particle_decay,
+            particle_decay: t.particle_decay / self.persistence,
 
             lifetime: LIFETIME,
             particles: PARTICLES,
@@ -1363,7 +1605,10 @@ impl Sim {
             latitude_hold: t.latitude_hold,
             latitude_reach: t.latitude_reach * cells,
             ring: t.ring_speed * self.kick * cells,
-            pad: [0.0; 3],
+            shove: WAVE_SHOVE * self.beat,
+            spark_start: self.spark_start,
+            spark_count: self.spark_count,
+            waves: self.waves(),
 
             origins,
             directions,
