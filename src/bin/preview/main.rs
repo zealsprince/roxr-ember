@@ -23,6 +23,7 @@ mod audio;
 mod bursts;
 mod gesture;
 mod scene;
+mod sections;
 mod signals;
 mod window;
 
@@ -43,13 +44,15 @@ const USAGE: &str = "usage: roxr-ember-preview [FILE] [--mute] [--no-audio-devic
        roxr-ember-preview [FILE] --frames N --out DIR [--size WxH] [--resize WxH@SECONDS]... [--pointer GESTURE]... [--start SECONDS] [--every K] [LOOK]
        roxr-ember-preview FILE --bursts
        roxr-ember-preview FILE --bursts [--start SECONDS] [--frames N] [--mode MODE]
+       roxr-ember-preview FILE --sections
        roxr-ember-preview FILE --row SECONDS
 LOOK:  [--cover IMAGE | --no-cover] [--palette #ACCENT,#HIGHLIGHT[,#BACKGROUND][@SECONDS]]... [--colours cover|palette|own]
        [--mode MODE] [--no-beat] [--no-spectrum] [--reduce peak|mean] [--set KEY=VALUE[@SECONDS]]...
 MODE:  jets|row|vortex|rings|head|ribbons|loom|circuit|fibres|ink
-KEY:   mode, colours (cover, palette, own), ground (theme, dark), wild (0 to 100),
-       trail_colour (note, band), trail_length (0 to 100), pulse (0 to 100),
-       sparks (0 to 100), camera_drift (true or false)
+KEY:   mode (auto or a MODE), colours (cover, palette, own), ground (theme, dark),
+       wild (0 to 100), trail_colour (note, band), trail_length (0 to 100),
+       pulse (0 to 100), sparks (0 to 100), camera_drift (true or false),
+       depth_of_field (off, soft, strong)
 GESTURE: hover@S=X,Y  click@S=X,Y  stir@S=X,Y,X2,Y2,SECONDS  orbit@S=X,Y,X2,Y2,SECONDS
        scroll@S=LINES  reset@S  leave@S";
 
@@ -63,8 +66,10 @@ struct Options {
     reduce: roxr_ember::slices::Reduce,
     colours: roxr_ember::theme::Colours,
     palette: Option<roxr_ember::theme::Palette>,
-    mode: roxr_ember::mode::Mode,
+    /// The scene `--mode` pins, or none for the Scene setting's Auto.
+    mode: Option<roxr_ember::mode::Mode>,
     bursts: bool,
+    sections: bool,
     row: Option<f64>,
     mute: bool,
     no_device: bool,
@@ -96,8 +101,9 @@ fn options() -> Result<Options, String> {
         reduce: roxr_ember::slices::Reduce::default(),
         colours: roxr_ember::theme::Colours::Cover,
         palette: None,
-        mode: roxr_ember::mode::Mode::Jets,
+        mode: None,
         bursts: false,
+        sections: false,
         row: None,
         mute: false,
         no_device: false,
@@ -142,12 +148,13 @@ fn options() -> Result<Options, String> {
             }
             "--mode" => {
                 let name = value("--mode")?;
-                options.mode = roxr_ember::mode::Mode::from_name(&name).ok_or(format!(
+                options.mode = Some(roxr_ember::mode::Mode::from_name(&name).ok_or(format!(
                     "--mode is one of {}, not {name}",
                     roxr_ember::mode::Mode::names()
-                ))?;
+                ))?);
             }
             "--bursts" => options.bursts = true,
+            "--sections" => options.sections = true,
             "--row" => options.row = Some(number(&value("--row")?)?),
             "--mute" => options.mute = true,
             "--no-audio-device" => options.no_device = true,
@@ -191,8 +198,8 @@ fn options() -> Result<Options, String> {
     if options.frames.is_some() != options.out.is_some() && !options.bursts {
         return Err(format!("--frames and --out go together\n{USAGE}"));
     }
-    if (options.bursts || options.row.is_some()) && options.file.is_none() {
-        return Err(format!("--bursts needs a file\n{USAGE}"));
+    if (options.bursts || options.sections || options.row.is_some()) && options.file.is_none() {
+        return Err(format!("--bursts and --sections need a file\n{USAGE}"));
     }
     if options.cover.is_some() && options.no_cover {
         return Err(format!("--cover and --no-cover don't go together\n{USAGE}"));
@@ -293,15 +300,19 @@ fn run() -> Result<(), String> {
 
     let setup = Setup {
         cover: None,
+        seed: 0,
         beat: !options.no_beat,
         spectrum: !options.no_spectrum,
         reduce: options.reduce,
         colours: options.colours,
         palette: options.palette,
-        mode: options.mode,
+        mode: options.mode.unwrap_or_default(),
         wild: roxr_ember::settings::WILD,
         drift: true,
-        rest: roxr_ember::settings::Settings::default(),
+        rest: roxr_ember::settings::Settings {
+            auto: options.mode.is_none(),
+            ..roxr_ember::settings::Settings::default()
+        },
     };
 
     // The settings at the start go through the renderer's reading of
@@ -326,10 +337,16 @@ fn run() -> Result<(), String> {
         bursts::report(&track, setup, options.start, seconds);
         return Ok(());
     }
+    let (hues, seed) = cover(&options, embedded)?;
     let setup = Setup {
-        cover: cover(&options, embedded)?,
+        cover: hues,
+        seed,
         ..setup
     };
+    if options.sections {
+        sections::report(&track, setup, seed);
+        return Ok(());
+    }
 
     if let (Some(frames), Some(out)) = (options.frames, &options.out) {
         return headless(&track, &options, setup, frames, out);
@@ -347,13 +364,15 @@ fn run() -> Result<(), String> {
     window::run(track, clock, setup)
 }
 
-/// The cover's hues: `--cover`'s image, or the track's own, or none.
+/// The cover's hues: `--cover`'s image, or the track's own, or none. And
+/// its pixels as Auto's seed, 0 with no cover, as the renderer seeds it from
+/// the cover rox lends.
 fn cover(
     options: &Options,
     embedded: Option<Vec<u8>>,
-) -> Result<Option<roxr_ember::theme::Hues>, String> {
+) -> Result<(Option<roxr_ember::theme::Hues>, u64), String> {
     if options.no_cover {
-        return Ok(None);
+        return Ok((None, 0));
     }
 
     let (bytes, from) = match &options.cover {
@@ -363,11 +382,12 @@ fn cover(
         ),
         None => match embedded {
             Some(bytes) => (bytes, "the track's own cover".to_string()),
-            None => return Ok(None),
+            None => return Ok((None, 0)),
         },
     };
 
     let square = art::square(&art::decode(&bytes)?);
+    let seed = roxr_ember::auto::fingerprint(&square);
     let hues = roxr_ember::theme::cover_hues(&square);
     match &hues {
         Some(hues) => {
@@ -383,7 +403,7 @@ fn cover(
         }
         None => eprintln!("{from} has no colour to take"),
     }
-    Ok(hues)
+    Ok((hues, seed))
 }
 
 /// Renders `frames` frames from `--start` to numbered PPM images in `out`,
@@ -466,7 +486,14 @@ fn headless(
         if into >= -0.5 * f64::from(DT) {
             pointer = script.step(into, f64::from(DT));
         }
+        let changes = scene.changes.len();
         let drive = scene.step(track, Some(at), &pointer);
+        if let Some((when, mode, cause)) = scene.changes.get(changes) {
+            eprintln!(
+                "{into:6.1} s: auto at {when:.2} s into the track ({cause:?}), now {}",
+                mode.name()
+            );
+        }
         let buffer = scene.draw(&drive);
 
         let index = step.checked_sub(warm);

@@ -3,6 +3,7 @@
 //! drives them, and the colours the cover and the theme give it. The renderer rox runs
 //! (`src/main.rs`), the standalone preview and the examples all build on it.
 
+pub mod auto;
 pub mod beat;
 pub mod camera;
 pub mod circuit;

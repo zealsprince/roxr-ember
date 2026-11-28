@@ -25,6 +25,7 @@
 use std::io::Write;
 use std::time::{Duration, Instant};
 
+use roxr_ember::auto::{self, Auto};
 use roxr_ember::camera::Camera;
 use roxr_ember::cover::{Covers, Mapping};
 use roxr_ember::drive::Drive;
@@ -109,7 +110,7 @@ fn run() -> Result<(), String> {
 
     let mut ember = Ember::new(&gpu, wire, &hello, writer, Chosen::from_env());
     ember.covers = covers;
-    ember.spectrum = open_spectrum(&hello, ember.settings.mode);
+    ember.spectrum = open_spectrum(&hello, ember.scene());
     if let Some(lent) = lent {
         ember.lend(lent);
     }
@@ -158,6 +159,13 @@ struct Ember {
     camera: Camera,
     /// The pointer's hand in the gas, while rox sends the pointer.
     hand: Hand,
+    /// The Scene setting's Auto: what it shows and when it moves on. It
+    /// hears the music only while the setting is Auto.
+    auto: Auto,
+    /// The playing position last heard, and whether a cover line has come
+    /// yet: after the first, each one is a new track.
+    position: f32,
+    covered: bool,
 
     /// The settings rox sent and the environment's overrides, and what the
     /// scene was last put in.
@@ -220,6 +228,9 @@ impl Ember {
             render: Render::new(gpu, size.0, size.1),
             camera: Camera::new(size.0 as f32 / size.1 as f32),
             hand: Hand::default(),
+            auto: Auto::new(settings.mode),
+            position: 0.0,
+            covered: false,
             chosen,
             settings,
             size,
@@ -232,8 +243,9 @@ impl Ember {
             fired: (0, 0),
             wire,
         };
-        ember.set_mode(settings.mode);
+        ember.set_mode(ember.scene());
         ember.camera.set_drift(settings.drift);
+        ember.render.set_depth(settings.depth.strength());
         settings.steer(&mut ember.sim, &mut ember.theme);
         ember
     }
@@ -261,23 +273,40 @@ impl Ember {
         self.theme.set_mode(mode);
     }
 
+    /// The scene drawn: Auto's while the setting is Auto, else the one
+    /// picked.
+    fn scene(&self) -> Mode {
+        if self.settings.auto {
+            self.auto.scene()
+        } else {
+            self.settings.mode
+        }
+    }
+
     /// Takes a set of settings from rox and moves the scene to what they
     /// now say, from this step on.
     fn take_settings(&mut self, values: &roxr_ember::wire::Values) {
         self.chosen.take(values);
         let now = self.chosen.now();
+        let showing = self.scene();
         let was = std::mem::replace(&mut self.settings, now);
         if now == was {
             return;
         }
 
-        if now.mode != was.mode {
-            self.set_mode(now.mode);
+        // Auto picked while a scene shows takes up from that scene; a scene
+        // picked holds it.
+        if now.auto && !was.auto {
+            self.auto.show(showing);
+        }
+        if self.scene() != showing {
+            self.set_mode(self.scene());
         }
         if now.colours != was.colours {
             self.theme.set_colours(now.colours);
         }
         self.camera.set_drift(now.drift);
+        self.render.set_depth(now.depth.strength());
         now.steer(&mut self.sim, &mut self.theme);
         log::info!("now {}", now.describe());
     }
@@ -327,8 +356,14 @@ impl Ember {
             self.take_settings(&values);
         }
 
-        // The theme's lines, then whatever the cover thread finished.
+        // The theme's lines, then whatever the cover thread finished. A
+        // cover line after the first is a new track.
         let themes = self.wire.themes();
+        let mut new_track = false;
+        if themes.cover.is_some() {
+            new_track = self.covered;
+            self.covered = true;
+        }
         if let Some(palette) = themes.palette {
             self.theme.palette(palette);
         }
@@ -341,6 +376,7 @@ impl Ember {
             if let Some(hues) = covers.poll() {
                 self.theme.cover(hues);
             }
+            self.auto.seed(covers.fingerprint());
         }
         let look = self.theme.step(dt);
         self.render.set_look(&look);
@@ -359,6 +395,37 @@ impl Ember {
         // them as Calm to Wild shapes them.
         let heard = self.wire.take(dt);
         let drive = heard.shaped(self.settings.response());
+
+        // The position jumping back to a track's first seconds is a new
+        // track too, for a rox that lends no cover.
+        let playing = drive.playing.unwrap_or(drive.level > 0.01);
+        if playing && drive.time + 2.0 < self.position && drive.time < 3.0 {
+            new_track = true;
+        }
+        if playing {
+            self.position = drive.time;
+        }
+        if self.settings.auto && self.freeze.is_none_or(|at| self.n < at) {
+            let music = auto::Heard {
+                playing,
+                hearing: drive.heard,
+                track: new_track,
+            };
+            if let Some(scene) = self.auto.step(&music, dt) {
+                log::info!(
+                    "auto: {} at {:.1} s into the track, now {}",
+                    match self.auto.cause() {
+                        Some(auto::Cause::Drop) => "a drop",
+                        Some(auto::Cause::Shift) => "a new section",
+                        Some(auto::Cause::Track) => "a new track",
+                        _ => "long enough on one scene",
+                    },
+                    drive.time,
+                    scene.name()
+                );
+                self.set_mode(scene);
+            }
+        }
         let frozen = self.freeze.is_some_and(|at| self.n >= at);
         self.render.hold(frozen);
         if !frozen {
@@ -1030,6 +1097,37 @@ mod tests {
         ember.frame().expect("a frame");
         assert_eq!(ember.sim.mode(), Mode::Row);
         assert_eq!(ember.settings.colours, Colours::Own);
+    }
+
+    #[test]
+    fn auto_takes_up_from_the_scene_shown_and_a_scene_picked_holds() {
+        let _turn = GPU.lock().unwrap_or_else(|e| e.into_inner());
+        let (gpu, _) = Gpu::new().expect("this test needs a GPU");
+        let block = Block::new(160, 96);
+
+        // Auto from hello starts on Jets, the scene it was last pinned to.
+        let mut hello = resizing_hello(160, 96, (160, 96));
+        hello.settings = serde_json::from_str(r#"{"mode":"auto"}"#).ok();
+        let mut ember = ember(&gpu, &block, &hello);
+        assert!(ember.settings.auto);
+        assert_eq!(ember.sim.mode(), Mode::Jets);
+        ember.frame().expect("a frame");
+
+        // A scene picked holds it, and Auto picked again takes up from it
+        // rather than jumping.
+        ember.wire.line(br#"{"settings":{"mode":"loom"}}"#);
+        ember.frame().expect("a frame");
+        assert_eq!((ember.settings.auto, ember.sim.mode()), (false, Mode::Loom));
+        ember.wire.line(br#"{"settings":{"mode":"auto"}}"#);
+        ember.frame().expect("a frame");
+        assert_eq!((ember.settings.auto, ember.sim.mode()), (true, Mode::Loom));
+        assert_eq!(ember.camera.view(), Mode::Loom.view());
+
+        // With nothing playing, a minute of frames changes nothing.
+        for _ in 0..60 * 60 {
+            ember.frame().expect("a frame");
+        }
+        assert_eq!(ember.sim.mode(), Mode::Loom);
     }
 
     #[test]

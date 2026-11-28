@@ -30,9 +30,58 @@ pub const PULSE: f32 = 50.0;
 pub const SPARKS: f32 = 50.0;
 pub const SPARKS_DEFAULT: f32 = 30.0;
 
+/// How out of focus the scenes that have depth of field draw what's off
+/// their focus: the Depth of Field setting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DepthOfField {
+    /// Sharp throughout, as Ember drew before it had any.
+    Off,
+    /// Each scene's own blur, as it's tuned.
+    #[default]
+    Soft,
+    /// Deeper: the near and far melt into wide discs and only a slab round
+    /// the focus stays sharp.
+    Strong,
+}
+
+impl DepthOfField {
+    pub const ALL: [DepthOfField; 3] =
+        [DepthOfField::Off, DepthOfField::Soft, DepthOfField::Strong];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            DepthOfField::Off => "off",
+            DepthOfField::Soft => "soft",
+            DepthOfField::Strong => "strong",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<DepthOfField> {
+        DepthOfField::ALL.into_iter().find(|d| d.name() == name)
+    }
+
+    /// The aperture against each scene's own, 0 for none. Strong opens it
+    /// by this much: up, the far particles of a scene go to discs too faint
+    /// to read; down, it's hard to tell from Soft.
+    pub fn strength(self) -> f32 {
+        match self {
+            DepthOfField::Off => 0.0,
+            DepthOfField::Soft => 1.0,
+            DepthOfField::Strong => 1.8,
+        }
+    }
+}
+
+/// The Scene setting's value for letting Ember pick.
+pub const AUTO: &str = "auto";
+
 /// What the target picked, with the defaults the manifest declares.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
+    /// Whether Ember picks the scene itself as the music goes, the Scene
+    /// setting's Auto. Off, it draws `mode`, which is also the scene Auto
+    /// starts on.
+    pub auto: bool,
     pub mode: Mode,
     pub colours: Colours,
     /// What the scene lies on: the theme's ground, or the dark.
@@ -49,11 +98,13 @@ pub struct Settings {
     pub sparks: f32,
     /// Whether the camera moves on its own between drags.
     pub drift: bool,
+    pub depth: DepthOfField,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
         Settings {
+            auto: true,
             mode: Mode::Jets,
             colours: Colours::Cover,
             ground: Ground::Theme,
@@ -63,6 +114,7 @@ impl Default for Settings {
             pulse: PULSE,
             sparks: SPARKS_DEFAULT,
             drift: true,
+            depth: DepthOfField::Soft,
         }
     }
 }
@@ -103,8 +155,8 @@ impl Settings {
     /// One line for the log saying every setting.
     pub fn describe(&self) -> String {
         format!(
-            "mode {}, colours from {}, ground {}, calm to wild {:.0}, trail colour by {}, trail length {:.0}, beat pulse {:.0}, sparks {:.0}, camera drift {}",
-            self.mode.name(),
+            "mode {}, colours from {}, ground {}, calm to wild {:.0}, trail colour by {}, trail length {:.0}, beat pulse {:.0}, sparks {:.0}, camera drift {}, depth of field {}",
+            if self.auto { "auto" } else { self.mode.name() },
             self.colours.name(),
             self.ground.name(),
             self.wild,
@@ -112,7 +164,8 @@ impl Settings {
             self.trails,
             self.pulse,
             self.sparks,
-            if self.drift { "on" } else { "off" }
+            if self.drift { "on" } else { "off" },
+            self.depth.name()
         )
     }
 }
@@ -146,9 +199,11 @@ impl Chosen {
     }
 
     /// What the scene draws with: the target's settings, the mode and the
-    /// colours replaced by an override where one is set.
+    /// colours replaced by an override where one is set. An override pins
+    /// its scene, Auto or not.
     pub fn now(&self) -> Settings {
         Settings {
+            auto: self.picked.auto && self.mode.is_none(),
             mode: self.mode.unwrap_or(self.picked.mode),
             colours: self.colours.unwrap_or(self.picked.colours),
             ..self.picked
@@ -162,10 +217,18 @@ impl Chosen {
     pub fn take(&mut self, values: &Values) {
         for (key, value) in values {
             let taken = match key.as_str() {
-                "mode" => value
-                    .as_str()
-                    .and_then(Mode::from_name)
-                    .map(|mode| self.picked.mode = mode),
+                // Auto leaves the scene it last pinned where it was, as the
+                // one it starts on.
+                "mode" => match value.as_str() {
+                    Some(AUTO) => {
+                        self.picked.auto = true;
+                        Some(())
+                    }
+                    other => other.and_then(Mode::from_name).map(|mode| {
+                        self.picked.mode = mode;
+                        self.picked.auto = false;
+                    }),
+                },
                 "colours" => value
                     .as_str()
                     .and_then(Colours::from_name)
@@ -190,6 +253,10 @@ impl Chosen {
                     })
                     .map(|sparks| self.picked.sparks = sparks),
                 "camera_drift" => value.as_bool().map(|on| self.picked.drift = on),
+                "depth_of_field" => value
+                    .as_str()
+                    .and_then(DepthOfField::from_name)
+                    .map(|depth| self.picked.depth = depth),
                 _ => {
                     if self.said.insert(format!("key {key}")) {
                         log::info!(
@@ -280,12 +347,13 @@ mod tests {
     fn a_whole_set_reaches_every_setting() {
         let mut chosen = Chosen::default();
         chosen.take(&values(
-            r#"{"mode":"ink","colours":"own","ground":"dark","wild":80.0,"trail_colour":"band","trail_length":20,"pulse":0,"sparks":70,"camera_drift":false}"#,
+            r#"{"mode":"ink","colours":"own","ground":"dark","wild":80.0,"trail_colour":"band","trail_length":20,"pulse":0,"sparks":70,"camera_drift":false,"depth_of_field":"strong"}"#,
         ));
 
         assert_eq!(
             chosen.now(),
             Settings {
+                auto: false,
                 mode: Mode::Ink,
                 colours: Colours::Own,
                 ground: Ground::Dark,
@@ -295,8 +363,26 @@ mod tests {
                 pulse: 0.0,
                 sparks: 70.0,
                 drift: false,
+                depth: DepthOfField::Strong,
             }
         );
+    }
+
+    #[test]
+    fn auto_keeps_the_scene_it_was_pinned_to_and_a_scene_pins_it() {
+        let mut chosen = Chosen::default();
+        assert!(chosen.now().auto, "Auto is the default");
+
+        chosen.take(&values(r#"{"mode":"loom"}"#));
+        assert_eq!((chosen.now().auto, chosen.now().mode), (false, Mode::Loom));
+
+        chosen.take(&values(r#"{"mode":"auto"}"#));
+        assert_eq!((chosen.now().auto, chosen.now().mode), (true, Mode::Loom));
+
+        // An override pins its scene whatever the target says.
+        let mut pinned = Chosen::with_overrides(Some(Mode::Ink), None);
+        pinned.take(&values(r#"{"mode":"auto"}"#));
+        assert_eq!((pinned.now().auto, pinned.now().mode), (false, Mode::Ink));
     }
 
     #[test]
@@ -330,7 +416,8 @@ mod tests {
             .iter()
             .filter_map(|c| c["value"].as_str())
             .collect();
-        assert_eq!(offered, Mode::ALL.map(Mode::name));
+        assert_eq!(offered[0], AUTO);
+        assert_eq!(offered[1..], Mode::ALL.map(Mode::name));
 
         let mut chosen = Chosen::default();
         chosen.take(&values(r#"{"mode":"rings"}"#));
@@ -358,7 +445,10 @@ mod tests {
         chosen.take(&defaults);
         assert_eq!(chosen.now(), Settings::default());
         assert!(chosen.said.is_empty(), "{:?}", chosen.said);
-        assert!(declared.len() <= 9, "a list past nine stops being read");
+        // rox takes up to 32. Ember holds itself to ten so the list stays
+        // one that's read through rather than searched: past that, two
+        // settings should become one.
+        assert!(declared.len() <= 10, "a list past ten stops being read");
     }
 
     #[test]

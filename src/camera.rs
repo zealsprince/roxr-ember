@@ -141,10 +141,35 @@ const EASE: f32 = 1.1;
 const ZOOM_STEP: f32 = 0.08;
 const ZOOM_EASE: f32 = 0.12;
 
+/// How long the camera takes to glide from one scene's view to the next's,
+/// in seconds, easing out of the old and into the new. Up, a change of
+/// scene is a slow move across the volume; down, it's a cut.
+const VIEW_GLIDE: f32 = 1.6;
+
 /// The widest a tall picture's vertical field of view opens, in radians.
 /// Past this the perspective bends the scene at the top and bottom more
 /// than the extra height is worth.
 const TALL_FOV: f32 = 1.75;
+
+/// A glide from where the last view had the camera to where the new one
+/// does: the old eye, aim, up and field of view, and how far along it is,
+/// 0..1.
+#[derive(Clone, Copy, Debug)]
+struct Passage {
+    eye: Vec3,
+    target: Vec3,
+    up: Vec3,
+    fov: f32,
+    along: f32,
+}
+
+impl Passage {
+    /// How much of the new view shows, eased in and out.
+    fn share(&self) -> f32 {
+        let t = self.along.clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+}
 
 /// Where a drag started: the pointer, and the offset the orbit had then.
 #[derive(Clone, Copy, Debug)]
@@ -172,6 +197,10 @@ pub struct Camera {
     grab: Option<Grab>,
     /// The point a following camera is told to keep in frame.
     follow: Vec3,
+    /// Where the view aims before any glide, eased after what it follows.
+    aim: Vec3,
+    /// The move from the last view, while one runs.
+    passage: Option<Passage>,
     /// Whether the idle motion runs. Off, the eye holds where the motion
     /// had it and moves only for a drag or the point it follows.
     drift: bool,
@@ -203,6 +232,8 @@ impl Camera {
             offset: Vec2::ZERO,
             grab: None,
             follow: Vec3::ZERO,
+            aim: Vec3::ZERO,
+            passage: None,
             drift: true,
             zoom: 1.0,
             zoom_to: 1.0,
@@ -214,9 +245,23 @@ impl Camera {
     }
 
     /// Moves the way this camera goes from the next update on. The eye
-    /// glides there from where it is: the aim eases to its new point and
-    /// the orbit keeps its clock.
+    /// glides there from where it is over [`VIEW_GLIDE`], or cuts there
+    /// into or out of the inside of the field, and the orbit keeps its
+    /// clock.
     pub fn set_view(&mut self, view: View) {
+        // Into or out of the field the camera cuts: half a glide from
+        // outside is spent with the eye outside the field, where it sees
+        // nothing, and the other half flying through the old scene's gas.
+        let inside = view == View::Inside || self.view == View::Inside;
+        if view != self.view && !inside {
+            self.passage = Some(Passage {
+                eye: self.eye,
+                target: self.target,
+                up: self.up,
+                fov: self.fov(),
+                along: 0.0,
+            });
+        }
         self.view = view;
     }
 
@@ -297,7 +342,16 @@ impl Camera {
             View::Front => Vec3::Y * FRONT_AIM,
             _ => Vec3::ZERO,
         };
-        self.target += (aim - self.target) * (1.0 - (-dt / FOLLOW_EASE).exp());
+        self.aim += (aim - self.aim) * (1.0 - (-dt / FOLLOW_EASE).exp());
+
+        // A glide runs on the real clock, so with drift off a change of
+        // scene still moves the camera to the new scene's view.
+        if let Some(passage) = &mut self.passage {
+            passage.along += dt / VIEW_GLIDE;
+            if passage.along >= 1.0 {
+                self.passage = None;
+            }
+        }
 
         self.place();
     }
@@ -362,6 +416,7 @@ impl Camera {
         if self.view == View::Inside {
             self.eye = self.travel;
             self.target = self.eye + turn * Vec3::new(0.0, 0.0, -INSIDE_AIM);
+            self.blend();
             return;
         }
 
@@ -377,7 +432,21 @@ impl Camera {
             View::Around => AROUND_DISTANCE,
             View::Inside => 0.0,
         } * self.zoom;
+        self.target = self.aim;
         self.eye = self.target + turn * Vec3::new(0.0, 0.0, distance);
+        self.blend();
+    }
+
+    /// The eye, aim and up the new view gives, carried from the last view's
+    /// while a glide runs.
+    fn blend(&mut self) {
+        let Some(passage) = self.passage else {
+            return;
+        };
+        let share = passage.share();
+        self.eye = passage.eye.lerp(self.eye, share);
+        self.target = passage.target.lerp(self.target, share);
+        self.up = passage.up.lerp(self.up, share).normalize_or(self.up);
     }
 
     /// How far back the eye sits to keep `half` sides either side of what it
@@ -405,12 +474,17 @@ impl Camera {
         } else {
             self.fov_y
         };
-        if self.aspect >= 1.0 {
-            return fov_y;
-        }
+        let fov = if self.aspect >= 1.0 {
+            fov_y
+        } else {
+            let half = (fov_y * 0.5).tan() / self.aspect.max(0.05);
+            (2.0 * half.atan()).min(TALL_FOV)
+        };
 
-        let half = (fov_y * 0.5).tan() / self.aspect.max(0.05);
-        (2.0 * half.atan()).min(TALL_FOV)
+        match &self.passage {
+            Some(passage) => fov + (passage.fov - fov) * (1.0 - passage.share()),
+            None => fov,
+        }
     }
 
     /// Whether the eye is inside a volume that repeats round it.

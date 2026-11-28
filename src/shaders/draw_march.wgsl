@@ -15,6 +15,40 @@
 @group(0) @binding(4) var hdr: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(5) var density: texture_2d<f32>;
 @group(0) @binding(6) var veil: texture_2d<f32>;
+// Depth of field: the three out-of-focus layers' density at the output's
+// size, which the knee reads, and each layer's light blurred at its own
+// working size. Blank images while it's off.
+@group(0) @binding(7) var near_layer: texture_2d<f32>;
+@group(0) @binding(8) var mid_layer: texture_2d<f32>;
+@group(0) @binding(9) var far_layer: texture_2d<f32>;
+@group(0) @binding(10) var near_blur: texture_2d<f32>;
+@group(0) @binding(11) var mid_blur: texture_2d<f32>;
+@group(0) @binding(12) var far_blur: texture_2d<f32>;
+
+// A layer's blurred light at uv through a cubic B-spline, from four
+// bilinear taps. A quarter- or eighth-size image read bilinearly shows its
+// texels as diamonds round a lone bright point; the spline leaves a round
+// soft disc.
+fn smooth_sample(image: texture_2d<f32>, uv: vec2<f32>) -> vec3<f32> {
+    let size = vec2<f32>(textureDimensions(image));
+    let p = uv * size - 0.5;
+    let i = floor(p);
+    let f = p - i;
+
+    let w0 = (1.0 - f) * (1.0 - f) * (1.0 - f) / 6.0;
+    let w1 = (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0;
+    let w2 = (1.0 + 3.0 * f + 3.0 * f * f - 3.0 * f * f * f) / 6.0;
+    let w3 = f * f * f / 6.0;
+    let g0 = w0 + w1;
+    let g1 = w2 + w3;
+    let a = (i + 0.5 + w1 / g0 - 1.0) / size;
+    let b = (i + 0.5 + w3 / g1 + 1.0) / size;
+
+    return (textureSampleLevel(image, filtered, vec2<f32>(a.x, a.y), 0.0).rgb * g0.x
+        + textureSampleLevel(image, filtered, vec2<f32>(b.x, a.y), 0.0).rgb * g1.x) * g0.y
+        + (textureSampleLevel(image, filtered, vec2<f32>(a.x, b.y), 0.0).rgb * g0.x
+        + textureSampleLevel(image, filtered, vec2<f32>(b.x, b.y), 0.0).rgb * g1.x) * g1.y;
+}
 
 // The heat below which gas stops glowing. Up, jets end sooner and their
 // trails go dark; down, every wisp keeps a faint glow.
@@ -387,12 +421,6 @@ fn lit_march(origin: vec3<f32>, dir: vec3<f32>, span: vec2<f32>, jitter: f32) ->
     return vec4<f32>(gathered, through);
 }
 
-// The density below which particles fade faster than their count: a lone
-// particle or a thin scatter sinks into the dark while a fold, where many
-// lie, shines at its full count. Up, more black between strands; down,
-// every grain shows.
-const KNEE: f32 = 0.6;
-
 // The density image over a 3x3 tent round a pixel, so one particle spreads
 // over its neighbours and reads as glow instead of a dot.
 fn tent(pixel: vec2<i32>) -> vec4<f32> {
@@ -492,19 +520,26 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let d = tent(vec2<i32>(id.xy));
     let count = d.a;
     let hue = d.rgb / max(count, 1e-5);
-    let knee = select(KNEE, params.strands.y, params.strands.y > 0.0);
-    var shine = count * count / (count + knee);
-    // A shoulder, where the mode has one: past it piled-up strands stop
-    // brightening, so they keep their hue instead of every channel running
-    // into the tonemapper's white together.
-    let shoulder = params.strands.x;
-    if (shoulder > 0.0) {
-        shine = shoulder * (1.0 - exp(-shine / shoulder));
+    var shine = strand_shine(count);
+    var white = strand_white(count);
+
+    // With depth of field the sharp particles here are only some of those
+    // on the pixel: the knee and the white read all of them, and the sharp
+    // ones take their share of the light, so moving a particle between the
+    // layers never changes how much light it gives.
+    // In a picture taller than the lean height the sharp ones keep their
+    // own knee, which saves reading the three layers at every pixel.
+    var defocused = vec3<f32>(0.0);
+    if (params.dof.w > 0.0) {
+        if (params.dof.w < 1.5) {
+            let pixel = vec2<i32>(id.xy);
+            let mass = count + textureLoad(near_layer, pixel, 0).a + textureLoad(mid_layer, pixel, 0).a + textureLoad(far_layer, pixel, 0).a;
+            let share = count / max(mass, 1e-5);
+            shine = strand_shine(mass) * share;
+            white = strand_white(mass) * share;
+        }
+        defocused = smooth_sample(near_blur, uv) + smooth_sample(mid_blur, uv) + smooth_sample(far_blur, uv);
     }
-    // White grows with the count past the knee but levels off, so a few
-    // pixels where strands happen to cross can't flare into specks.
-    let over = max(count - params.resolve.y, 0.0);
-    let white = over / (1.0 + over) * params.resolve.z;
     let haze = textureSampleLevel(veil, filtered, uv, 0.0).rgb;
 
     if (params.lens.x > 0.0) {
@@ -523,7 +558,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let cover = (1.0 - exp(-count * params.ink.z)) * through;
         colour = mix(light_sum + through * behind, hue, cover);
     } else {
-        let particles = (hue * shine + vec3<f32>(white)) * params.resolve.x + haze * params.resolve.w;
+        var particles = (hue * shine + vec3<f32>(white)) * params.resolve.x + haze * params.resolve.w;
+        if (params.dof.w > 0.0) {
+            particles += defocused * params.resolve.x;
+        }
         colour = light_sum + through * behind + particles + bars * (0.4 + 0.6 * through);
         if (params.scene.w > 0.0) {
             colour += core(origin, dir);

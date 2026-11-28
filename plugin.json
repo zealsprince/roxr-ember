@@ -37,6 +37,7 @@
           "type": "enum",
           "title": "Scene",
           "choices": [
+            { "value": "auto", "label": "Auto" },
             { "value": "jets", "label": "Jets" },
             { "value": "row", "label": "Row" },
             { "value": "vortex", "label": "Vortex" },
@@ -48,7 +49,7 @@
             { "value": "fibres", "label": "Fibres" },
             { "value": "ink", "label": "Ink" }
           ],
-          "default": "jets",
+          "default": "auto",
           "apply": "line"
         },
         {
@@ -130,6 +131,18 @@
           "type": "bool",
           "title": "Camera Drift",
           "default": true,
+          "apply": "line"
+        },
+        {
+          "key": "depth_of_field",
+          "type": "enum",
+          "title": "Depth of Field",
+          "choices": [
+            { "value": "off", "label": "Off" },
+            { "value": "soft", "label": "Soft" },
+            { "value": "strong", "label": "Strong" }
+          ],
+          "default": "soft",
           "apply": "line"
         }
       ],

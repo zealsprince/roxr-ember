@@ -17,7 +17,7 @@ use crate::camera::Camera;
 use crate::drive::Drive;
 use crate::fields::{Fields, MOTES, N, PARTICLES, SPARKS, SPHERE_RADIUS};
 use crate::gpu::Gpu;
-use crate::mode::{MAX_EMITTERS, Mode, Moment};
+use crate::mode::{MAX_EMITTERS, Mode, Moment, View};
 use crate::readback::Output;
 use crate::sim::{Emitter, Focus};
 use crate::theme::{EXPOSURE, Look};
@@ -201,6 +201,59 @@ const INSIDE_PIXEL_AT: f32 = 0.5;
 /// volume's own side halved, `circuit.rs`'s `FOLD`.
 const CIRCUIT_REPEAT: f32 = crate::circuit::FOLD;
 
+// Depth of field. Each says what an eye sees change.
+
+/// The blur radius of the three out-of-focus layers, as shares of the
+/// picture's height, so a scene blurs alike at any size. A particle between
+/// two radii is shared between their layers. Up on the last, the farthest
+/// and nearest particles melt into wider, fainter discs; down, the blur
+/// stops sooner and the depths flatten.
+const DOF_LAYERS: [f32; 3] = [0.004, 0.011, 0.026];
+/// The blur under which a particle stays wholly sharp, in pixels. Up, a
+/// thicker slab round the focus is untouched; down, even a particle a hair
+/// off it softens.
+const DOF_SHARP: f32 = 0.7;
+/// How many working texels a layer's radius may span before the layer is
+/// worked at half the size again. Up, rounder discs at more cost; down, the
+/// blur turns to a plain smear.
+const DOF_TEXELS: f32 = 2.5;
+/// The picture height past which depth of field draws lean, in lines: the
+/// sharp particles take their own knee rather than reading every layer's
+/// at each pixel, and the veil comes from the sharp ones alone. At 2160
+/// lines that's about 0.4 ms of the draw back, and the difference shows
+/// only where a faint strand passes from sharp to blurred.
+const DOF_LEAN: u32 = 1600;
+/// How long the focus takes to follow what it's on, to 1/e in seconds. Up,
+/// a head racing off leaves the focus behind it for a moment; down, the
+/// focus snaps after every turn.
+const FOCUS_EASE: f32 = 0.6;
+/// How long the blur takes to come in or go out, when the setting changes
+/// or a scene with it hands to one without, to 1/e in seconds.
+const APERTURE_EASE: f32 = 0.5;
+/// How much the level opens the aperture either side of its middle. Up, a
+/// loud passage visibly deepens the blur round the focus; zero, it holds.
+const DOF_BREATHE: f32 = 0.2;
+/// The nearest the focus comes to the eye, in sides, so a subject passing
+/// through the camera doesn't blur the whole frame.
+const FOCUS_NEAREST: f32 = 0.05;
+
+// A change of scene. The gas and the particles carry over and the camera
+// glides, which hands most scenes to the next well. A camera that ends up
+// close in or inside the field lands in the old scene's gas, though, and a
+// cut into the field shows its first second of tracks still being laid.
+// Each says what an eye sees change.
+
+/// Into or out of the field: the picture cuts to dark on the change and
+/// comes up over this many seconds while the new scene lays its first
+/// lines. Up, a slow fade from black; down, the half-laid field shows.
+const CHANGE_DIP: f32 = 1.0;
+/// To a camera close in or inside the field: the gas eases in over this
+/// many seconds, and gas near the lens with it, so the old scene's smoke
+/// round the lens never fogs the frame; and the old scene's particles fade
+/// out over the second.
+const CHANGE_HAZE: f32 = 4.0;
+const CHANGE_OLD: f32 = 0.8;
+
 /// How a particle's hot root is found: by the sphere's skin, by the
 /// nearest jet, fading in from the nearest jet, or not at all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -274,6 +327,30 @@ struct Style {
     /// How much brighter the newest particles are, and for how long, in
     /// seconds: the bright tip of a line still being laid.
     tip: (f32, f32),
+    /// Where the depth of field focuses and how strongly, or none for a
+    /// scene drawn sharp throughout.
+    depth: Option<Depth>,
+}
+
+/// A scene's depth of field.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Depth {
+    subject: Subject,
+    /// A particle's blur as a share of the picture's height for each unit
+    /// of |1 - focus / depth|: a particle twice as far as the focus blurs by
+    /// half this, one at half the distance by all of it.
+    aperture: f32,
+}
+
+/// What the focus sits on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Subject {
+    /// The orb, the head or the loom the sim centres on.
+    Body,
+    /// The jets, by how loud each is: where the music is happening.
+    Jets,
+    /// This far ahead of the eye, in sides.
+    Ahead(f32),
 }
 
 /// How a glowing scene prints on a light ground. See [`Style::print`].
@@ -326,6 +403,7 @@ impl Style {
             fade: FADE,
             shimmer: 0.0,
             tip: (0.0, 0.1),
+            depth: None,
         };
 
         match mode {
@@ -361,6 +439,13 @@ impl Style {
             // instead of burning white where they cross.
             Mode::Ribbons => Style {
                 roots: Roots::Jets,
+                // The focus on the loudest heads, the cords off it softening
+                // into the dark. Up, only the cords at the focus keep their
+                // strands; down, the frame flattens to one plane.
+                depth: Some(Depth {
+                    subject: Subject::Jets,
+                    aperture: 0.025,
+                }),
                 particles: 0.6,
                 shoulder: 0.9,
                 white: 0.5,
@@ -417,6 +502,12 @@ impl Style {
             Mode::Head => Style {
                 roots: Roots::Jets,
                 core: 1.0,
+                // The focus on the head, the trail going soft as it falls
+                // away. Up, the trail melts to a glow behind a sharp head.
+                depth: Some(Depth {
+                    subject: Subject::Body,
+                    aperture: 0.03,
+                }),
                 particles: 1.4,
                 emission: 1.2,
                 bloom: 1.4,
@@ -434,6 +525,13 @@ impl Style {
             // knee sinking the faint scatter between them.
             Mode::Loom => Style {
                 roots: Roots::Jets,
+                // The focus on the lead, the loom's far folds and anything
+                // that swings past the lens softening. The camera is close,
+                // so the loom's own depth is shallow; down, it's all sharp.
+                depth: Some(Depth {
+                    subject: Subject::Body,
+                    aperture: 0.04,
+                }),
                 // The camera sits close round the loom, inside the shared
                 // near fade, which hid the glow round its lead.
                 near: (0.05, 0.15),
@@ -456,6 +554,14 @@ impl Style {
             // ruled lines.
             Mode::Circuit => Style {
                 roots: Roots::None,
+                // A slab of the field a short way ahead of the glide is
+                // sharp, the tracks passing under the eye and the far ones
+                // blurring. Up on the distance, the sharp slab moves off
+                // into the far tracks; up on the aperture, it thins.
+                depth: Some(Depth {
+                    subject: Subject::Ahead(0.1),
+                    aperture: 0.022,
+                }),
                 // The cube's traces folded into a repeat half its side, so
                 // the field is eight times as dense as the heads alone lay
                 // it; the eye sees just short of where a copy would show.
@@ -483,6 +589,13 @@ impl Style {
             // and the highs make them glint along their length.
             Mode::Fibres => Style {
                 roots: Roots::None,
+                // The focus on the bursts the music is throwing, the
+                // fibres in front and behind turning to soft light, as a
+                // macro lens sees hair. Up, only a few fibres stay lines.
+                depth: Some(Depth {
+                    subject: Subject::Jets,
+                    aperture: 0.04,
+                }),
                 particles: 1.1,
                 knee: 1.2,
                 shoulder: 1.2,
@@ -555,6 +668,10 @@ struct Params {
     hand: [f32; 4],
     space: [f32; 4],
     extra: [f32; 4],
+    dof: [f32; 4],
+    dof_layers: [f32; 4],
+    dof_scale: [f32; 4],
+    change: [f32; 4],
 }
 
 /// A 2D image a pass writes and later passes sample.
@@ -660,6 +777,173 @@ struct Pipelines {
     motes: wgpu::RenderPipeline,
     veil_across: wgpu::ComputePipeline,
     veil_down: wgpu::ComputePipeline,
+    /// With depth of field: the particles, sparks and motes into the four
+    /// layers at once, each layer's resolve and blur, near, mid and far,
+    /// and the veil's first step over every layer.
+    particles_layered: wgpu::RenderPipeline,
+    sparks_layered: wgpu::RenderPipeline,
+    motes_layered: wgpu::RenderPipeline,
+    resolve: wgpu::ComputePipeline,
+    shrink: [wgpu::ComputePipeline; 2],
+    blur: [wgpu::ComputePipeline; 3],
+    veil_sum: wgpu::ComputePipeline,
+}
+
+/// The images depth of field draws through, at the output's size, and the
+/// groups that name them. Made the first time a scene draws with it, and
+/// kept from then on at whatever size the draw takes.
+struct Layers {
+    /// The near, mid and far layers' density at the output's size; the
+    /// sharp layer is the plain draw's density image.
+    density: [Image; 3],
+    /// Each layer's light at the near layer's working size; the middle and
+    /// far layers' taken down to their own; and each blurred at its own.
+    fine: [Image; 3],
+    coarse: [Image; 2],
+    blurred: [Image; 3],
+    /// Each layer's working size: how many pixels a side to a texel.
+    scales: [u32; 3],
+    resolve_group: wgpu::BindGroup,
+    shrink_groups: [wgpu::BindGroup; 2],
+    blur_groups: [wgpu::BindGroup; 3],
+    veil_group: wgpu::BindGroup,
+}
+
+impl Layers {
+    fn new(
+        gpu: &Gpu,
+        pipes: &Pipelines,
+        params: &wgpu::Buffer,
+        sharp: &Image,
+        half: &Image,
+        (width, height): (u32, u32),
+    ) -> Layers {
+        let scales = layer_scales(height);
+        let density = ["near", "mid", "far"]
+            .map(|name| Image::new(gpu, &format!("draw dof {name} layer"), width, height));
+        let working = |k: usize| {
+            (
+                width.div_ceil(scales[k]).max(1),
+                height.div_ceil(scales[k]).max(1),
+            )
+        };
+        let fine = std::array::from_fn(|_| {
+            let (w, h) = working(0);
+            Image::new(gpu, "draw dof lit", w, h)
+        });
+        let coarse = std::array::from_fn(|k| {
+            let (w, h) = working(k + 1);
+            Image::new(gpu, "draw dof lit coarse", w, h)
+        });
+        let blurred = std::array::from_fn(|k| {
+            let (w, h) = working(k);
+            Image::new(gpu, "draw dof blurred", w, h)
+        });
+
+        fn view(image: &Image) -> wgpu::BindingResource<'_> {
+            wgpu::BindingResource::TextureView(&image.view)
+        }
+        let resolve_group = bind_at(
+            gpu,
+            &pipes.resolve,
+            &[
+                (0, params.as_entire_binding()),
+                (1, view(&fine[0])),
+                (2, view(&fine[1])),
+                (3, view(&fine[2])),
+                (8, view(sharp)),
+                (9, view(&density[0])),
+                (10, view(&density[1])),
+                (11, view(&density[2])),
+            ],
+        );
+        let shrink_groups = std::array::from_fn(|k| {
+            bind_at(
+                gpu,
+                &pipes.shrink[k],
+                &[
+                    (0, params.as_entire_binding()),
+                    (4, view(&fine[k + 1])),
+                    (5, view(&coarse[k])),
+                ],
+            )
+        });
+        // The near layer blurs from its light as resolved; the others from
+        // theirs taken down.
+        let sources = [&fine[0], &coarse[0], &coarse[1]];
+        let blur_groups = std::array::from_fn(|k| {
+            bind_at(
+                gpu,
+                &pipes.blur[k],
+                &[
+                    (0, params.as_entire_binding()),
+                    (6, view(sources[k])),
+                    (7, view(&blurred[k])),
+                ],
+            )
+        });
+        let veil_group = bind_at(
+            gpu,
+            &pipes.veil_sum,
+            &[
+                (8, view(sharp)),
+                (9, view(&density[0])),
+                (10, view(&density[1])),
+                (11, view(&density[2])),
+                (12, view(half)),
+            ],
+        );
+
+        Layers {
+            density,
+            fine,
+            coarse,
+            blurred,
+            scales,
+            resolve_group,
+            shrink_groups,
+            blur_groups,
+            veil_group,
+        }
+    }
+}
+
+/// How many pixels a side each depth-of-field layer is worked at per texel
+/// in a picture `height` pixels tall: the largest power of two that keeps
+/// the layer's radius at least [`DOF_TEXELS`] texels, and never the whole
+/// size, since a disc a few pixels wide shows no shape to lose.
+fn layer_scales(height: u32) -> [u32; 3] {
+    DOF_LAYERS.map(|share| {
+        let texels = share * height as f32 / DOF_TEXELS;
+        let mut scale = 2;
+        while scale < 16 && (scale * 2) as f32 <= texels {
+            scale *= 2;
+        }
+        scale
+    })
+}
+
+/// A bind group for group 0 of `pipeline`, with each resource at the
+/// binding it names: the depth of field's passes share one source, each
+/// pass binding only its own.
+fn bind_at(
+    gpu: &Gpu,
+    pipeline: &wgpu::ComputePipeline,
+    resources: &[(u32, wgpu::BindingResource)],
+) -> wgpu::BindGroup {
+    let entries: Vec<wgpu::BindGroupEntry> = resources
+        .iter()
+        .map(|(binding, resource)| wgpu::BindGroupEntry {
+            binding: *binding,
+            resource: resource.clone(),
+        })
+        .collect();
+
+    gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &entries,
+    })
 }
 
 /// Everything the draw keeps at the output's size: the images each pass
@@ -690,6 +974,8 @@ struct Targets {
     /// The post pass writing into an image lent from outside, rox's GPU
     /// texture, in place of `output`.
     lent_group: Option<wgpu::BindGroup>,
+    /// Depth of field's images, once a scene has drawn with it.
+    layers: Option<Layers>,
 }
 
 impl Targets {
@@ -700,6 +986,7 @@ impl Targets {
         filtered: &wgpu::Sampler,
         (width, height): (u32, u32),
         lent: Option<&wgpu::TextureView>,
+        layered: bool,
     ) -> Targets {
         let output = Output::new(gpu, width, height);
         let hdr = Image::new(gpu, "draw hdr", width, height);
@@ -811,6 +1098,8 @@ impl Targets {
         };
         let post_group = post(&output.view);
         let lent_group = lent.map(post);
+        let layers = layered
+            .then(|| Layers::new(gpu, pipes, params, &density, &density_half, (width, height)));
 
         Targets {
             output,
@@ -828,6 +1117,7 @@ impl Targets {
             post_group,
             veil_groups,
             lent_group,
+            layers,
         }
     }
 }
@@ -872,6 +1162,49 @@ pub struct Render {
     motes: bool,
     /// The pointer's hand, for the glow round a hovering pointer.
     touch: crate::hand::Touch,
+
+    /// The Depth of Field setting's strength, 0 for off; the focus's
+    /// distance along the line of sight, eased after what it's on; and the
+    /// aperture as it eases in and out.
+    depth: f32,
+    focus_depth: f32,
+    aperture: f32,
+    /// A one-pixel image the march binds in place of depth of field's when
+    /// it's off.
+    blank: Image,
+    /// The scene drawn, and the change into it while it eases.
+    mode: Mode,
+    change: Option<Change>,
+}
+
+/// A change of scene while the draw eases through it: seconds since, and
+/// how long the dip to dark, the gas's return and the old particles' fade
+/// each take, 0 for none.
+#[derive(Clone, Copy, Debug)]
+struct Change {
+    since: f32,
+    dip: f32,
+    haze: f32,
+    old: f32,
+    /// How near the eye the last scene let gas show, which the new
+    /// scene's eases to as the gas comes back.
+    near: (f32, f32),
+}
+
+impl Change {
+    /// How far through a part taking `seconds` the change is, eased, 1 for
+    /// a part it doesn't have.
+    fn through(&self, seconds: f32) -> f32 {
+        if seconds <= 0.0 {
+            return 1.0;
+        }
+        let t = (self.since / seconds).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    fn over(&self) -> bool {
+        self.since >= self.dip.max(self.haze).max(self.old)
+    }
 }
 
 impl Render {
@@ -886,6 +1219,7 @@ impl Render {
         let march_source = shader(include_str!("shaders/draw_march.wgsl"));
         let bloom_source = shader(include_str!("shaders/draw_bloom.wgsl"));
         let post_source = shader(include_str!("shaders/draw_post.wgsl"));
+        let dof_source = shader(include_str!("shaders/draw_dof.wgsl"));
         // The veil needs nothing in common, not even the uniform.
         let veil_source = include_str!("shaders/draw_veil.wgsl");
 
@@ -914,6 +1248,27 @@ impl Render {
             ),
             veil_across: gpu.compute("draw veil across", veil_source, "across"),
             veil_down: gpu.compute("draw veil down", veil_source, "down"),
+            particles_layered: layered_pipeline(
+                gpu,
+                &shader(include_str!("shaders/draw_particles.wgsl")),
+                "vs",
+            ),
+            sparks_layered: layered_pipeline(
+                gpu,
+                &shader(include_str!("shaders/draw_particles.wgsl")),
+                "vs_sparks",
+            ),
+            motes_layered: layered_pipeline(
+                gpu,
+                &shader(include_str!("shaders/draw_particles.wgsl")),
+                "vs_motes",
+            ),
+            resolve: gpu.compute("draw dof resolve", &dof_source, "resolve"),
+            shrink: ["shrink_mid", "shrink_far"]
+                .map(|entry| gpu.compute("draw dof shrink", &dof_source, entry)),
+            blur: ["blur_near", "blur_mid", "blur_far"]
+                .map(|entry| gpu.compute("draw dof blur", &dof_source, entry)),
+            veil_sum: gpu.compute("draw dof veil", &dof_source, "veil_sum"),
         };
 
         let params = gpu.uniform("draw params", &Params::zeroed());
@@ -940,7 +1295,15 @@ impl Render {
         });
         let light = light_texture.create_view(&Default::default());
 
-        let targets = Targets::new(gpu, &pipes, &params, &filtered, (width, height), None);
+        let targets = Targets::new(
+            gpu,
+            &pipes,
+            &params,
+            &filtered,
+            (width, height),
+            None,
+            false,
+        );
 
         let timer = gpu
             .device
@@ -976,6 +1339,12 @@ impl Render {
             sparks: false,
             motes: false,
             touch: crate::hand::Touch::default(),
+            depth: 0.0,
+            focus_depth: 0.0,
+            aperture: 0.0,
+            blank: Image::new(gpu, "draw blank", 1, 1),
+            mode: Mode::Jets,
+            change: None,
         }
     }
 
@@ -999,7 +1368,8 @@ impl Render {
         // can take their memory instead of adding to it. A one-pixel set
         // stands in meanwhile. The renderer waits for every frame, so the
         // poll finds the old set unused and frees it there and then.
-        let make = |size| {
+        let layered = self.targets.layers.is_some();
+        let make = |size, layered| {
             Targets::new(
                 &self.gpu,
                 &self.pipes,
@@ -1007,11 +1377,12 @@ impl Render {
                 &self.filtered,
                 size,
                 self.lent.as_ref(),
+                layered,
             )
         };
-        self.targets = make((1, 1));
+        self.targets = make((1, 1), false);
         let _ = self.gpu.device.poll(wgpu::PollType::Poll);
-        self.targets = make((width, height));
+        self.targets = make((width, height), layered);
 
         // A held draw keeps its uniform, which names the old size.
         if let Some(held) = &mut self.held {
@@ -1030,6 +1401,20 @@ impl Render {
     /// Draws the mode's scene: its sphere, if it has one, and the shape
     /// everything fades out on.
     pub fn set_mode(&mut self, mode: Mode) {
+        // Before the first frame there's nothing to change from.
+        if mode != self.mode && self.frame > 0 {
+            let (from, to) = (self.mode.view(), mode.view());
+            let inside = from == View::Inside || to == View::Inside;
+            let close = matches!(to, View::Inside | View::Around);
+            self.change = Some(Change {
+                since: 0.0,
+                dip: if inside { CHANGE_DIP } else { 0.0 },
+                haze: if close { CHANGE_HAZE } else { 0.0 },
+                old: if close { CHANGE_OLD } else { 0.0 },
+                near: self.style.near,
+            });
+        }
+        self.mode = mode;
         self.radius = mode.sphere(SPHERE_RADIUS);
         self.fade = mode.fade_power();
         self.style = Style::of(mode);
@@ -1097,7 +1482,44 @@ impl Render {
             &self.filtered,
             self.size(),
             self.lent.as_ref(),
+            self.targets.layers.is_some(),
         );
+    }
+
+    /// How strongly the scenes that have depth of field blur what's off
+    /// their focus, from the Depth of Field setting: 0 for off, 1 as each
+    /// scene is tuned. The blur eases to it over half a second.
+    pub fn set_depth(&mut self, strength: f32) {
+        self.depth = if strength.is_finite() {
+            strength.max(0.0)
+        } else {
+            0.0
+        };
+    }
+
+    /// Whether this frame draws with depth of field: the scene has it, the
+    /// setting is on or still easing out, and the images are made.
+    fn layered(&self) -> bool {
+        self.aperture > 0.0 && self.targets.layers.is_some()
+    }
+
+    /// Makes depth of field's images, the first time a frame needs them.
+    /// The rest of the set is made again with them, as a resize does.
+    fn make_layers(&mut self) {
+        if self.targets.layers.is_some() {
+            return;
+        }
+        let size = self.size();
+        self.targets = Targets::new(
+            &self.gpu,
+            &self.pipes,
+            &self.params,
+            &self.filtered,
+            size,
+            self.lent.as_ref(),
+            true,
+        );
+        log::info!("depth of field's images made at {}x{}", size.0, size.1);
     }
 
     /// Draws the frame and submits it with its copy into the readback
@@ -1156,6 +1578,10 @@ impl Render {
         if self.holding {
             self.held = Some(params);
         }
+        if params.dof[3] > 0.0 {
+            self.make_layers();
+        }
+        let params = self.with_scales(params);
         self.gpu
             .queue
             .write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
@@ -1175,6 +1601,15 @@ impl Render {
                 view(&self.light),
             ],
         );
+        // Without depth of field the march reads blank images in its place.
+        let blank = &self.blank;
+        let (layers, blurred): ([&Image; 3], [&Image; 3]) = match &self.targets.layers {
+            Some(layers) if self.layered() => (
+                [&layers.density[0], &layers.density[1], &layers.density[2]],
+                [&layers.blurred[0], &layers.blurred[1], &layers.blurred[2]],
+            ),
+            _ => ([blank; 3], [blank; 3]),
+        };
         let march_group = self.gpu.bind(
             &self.pipes.march,
             &[
@@ -1185,15 +1620,31 @@ impl Render {
                 view(&self.targets.hdr.view),
                 view(&self.targets.density.view),
                 view(&self.targets.veil.view),
+                view(&layers[0].view),
+                view(&layers[1].view),
+                view(&layers[2].view),
+                view(&blurred[0].view),
+                view(&blurred[1].view),
+                view(&blurred[2].view),
             ],
         );
 
+        let layered = self.layered();
+        let (particles, sparks, motes) = if layered {
+            (
+                &self.pipes.particles_layered,
+                &self.pipes.sparks_layered,
+                &self.pipes.motes_layered,
+            )
+        } else {
+            (&self.pipes.particles, &self.pipes.sparks, &self.pipes.motes)
+        };
         let particle_group = self
             .gpu
             .device
             .create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("draw particles"),
-                layout: &self.pipes.particles.get_bind_group_layout(0),
+                layout: &particles.get_bind_group_layout(0),
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
@@ -1219,7 +1670,7 @@ impl Render {
                 .device
                 .create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("draw sparks"),
-                    layout: &self.pipes.sparks.get_bind_group_layout(0),
+                    layout: &sparks.get_bind_group_layout(0),
                     entries: &[
                         wgpu::BindGroupEntry {
                             binding: 0,
@@ -1246,7 +1697,7 @@ impl Render {
                 .device
                 .create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("draw motes"),
-                    layout: &self.pipes.motes.get_bind_group_layout(0),
+                    layout: &motes.get_bind_group_layout(0),
                     entries: &[
                         wgpu::BindGroupEntry {
                             binding: 0,
@@ -1280,7 +1731,7 @@ impl Render {
             mote_group.as_ref(),
         );
 
-        let steps = self.steps(&light_group, &march_group, post);
+        let steps = self.steps(&light_group, &march_group, post, layered);
         let last = steps.len() - 1;
         for (i, step) in steps.iter().enumerate() {
             let timestamp_writes = self.timer.as_ref().and_then(|timer| {
@@ -1333,31 +1784,51 @@ impl Render {
                 beginning_of_pass_write_index: Some(0),
                 end_of_pass_write_index: Some(2),
             });
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("particles"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &self.targets.density.view,
+        // With depth of field each particle goes into the sharp image and
+        // the three blurred layers at once, by its share of each.
+        fn attach(view: &wgpu::TextureView) -> Option<wgpu::RenderPassColorAttachment<'_>> {
+            Some(wgpu::RenderPassColorAttachment {
+                view,
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                     store: wgpu::StoreOp::Store,
                 },
-            })],
+            })
+        }
+        let mut attachments = vec![attach(&self.targets.density.view)];
+        let layers = self.targets.layers.as_ref().filter(|_| self.layered());
+        if let Some(layers) = layers {
+            attachments.extend(layers.density.iter().map(|image| attach(&image.view)));
+        }
+        let (particles, spark_pipe, mote_pipe) = if layers.is_some() {
+            (
+                &self.pipes.particles_layered,
+                &self.pipes.sparks_layered,
+                &self.pipes.motes_layered,
+            )
+        } else {
+            (&self.pipes.particles, &self.pipes.sparks, &self.pipes.motes)
+        };
+
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("particles"),
+            color_attachments: &attachments,
             timestamp_writes,
             ..Default::default()
         });
-        pass.set_pipeline(&self.pipes.particles);
+        pass.set_pipeline(particles);
         pass.set_bind_group(0, group, &[]);
         pass.draw(0..2 * PARTICLES, 0..1);
 
         if let Some(sparks) = sparks {
-            pass.set_pipeline(&self.pipes.sparks);
+            pass.set_pipeline(spark_pipe);
             pass.set_bind_group(0, sparks, &[]);
             pass.draw(0..2 * SPARKS, 0..1);
         }
         if let Some(motes) = motes {
-            pass.set_pipeline(&self.pipes.motes);
+            pass.set_pipeline(mote_pipe);
             pass.set_bind_group(0, motes, &[]);
             pass.draw(0..2 * MOTES, 0..1);
         }
@@ -1388,6 +1859,7 @@ impl Render {
         light_group: &'a wgpu::BindGroup,
         march_group: &'a wgpu::BindGroup,
         post_group: &'a wgpu::BindGroup,
+        layered: bool,
     ) -> Vec<Step<'a>> {
         let light = LIGHT_N.div_ceil(4);
         let veil = [
@@ -1414,6 +1886,47 @@ impl Render {
                 groups: tiles(image.width, image.height),
             })
             .collect();
+
+        // With depth of field the veil starts from every layer's density,
+        // and each blurred layer is resolved and spread before the march
+        // adds it.
+        let lean = self.targets.output.height > DOF_LEAN;
+        if let Some(layers) = self.targets.layers.as_ref().filter(|_| layered) {
+            if !lean {
+                steps[0] = Step {
+                    label: "veil half, every layer",
+                    pipeline: &self.pipes.veil_sum,
+                    group: &layers.veil_group,
+                    groups: tiles(
+                        self.targets.density_half.width,
+                        self.targets.density_half.height,
+                    ),
+                };
+            }
+            steps.push(Step {
+                label: "dof resolve",
+                pipeline: &self.pipes.resolve,
+                group: &layers.resolve_group,
+                groups: tiles(layers.fine[0].width, layers.fine[0].height),
+            });
+            for k in 0..2 {
+                steps.push(Step {
+                    label: "dof shrink",
+                    pipeline: &self.pipes.shrink[k],
+                    group: &layers.shrink_groups[k],
+                    groups: tiles(layers.coarse[k].width, layers.coarse[k].height),
+                });
+            }
+            for k in 0..3 {
+                steps.push(Step {
+                    label: "dof blur",
+                    pipeline: &self.pipes.blur[k],
+                    group: &layers.blur_groups[k],
+                    groups: tiles(layers.blurred[k].width, layers.blurred[k].height),
+                });
+            }
+        }
+
         steps.extend([
             Step {
                 label: "light",
@@ -1523,6 +2036,46 @@ impl Render {
             EXTINCTION
         };
 
+        // Depth of field: the aperture eases in and out with the setting
+        // and the scene, and the focus eases after what the scene is about,
+        // carrying on from the last scene's across a change.
+        let ease = |tau: f32| 1.0 - (-FRAME / tau).exp();
+        let wanted = match style.depth {
+            Some(depth) if !style.lit => depth.aperture * self.depth,
+            _ => 0.0,
+        };
+        self.aperture += (wanted - self.aperture) * ease(APERTURE_EASE);
+        if wanted == 0.0 && self.aperture < 1e-4 {
+            self.aperture = 0.0;
+        }
+        if let Some(depth) = style.depth {
+            let goal = self.subject_depth(depth.subject, camera, forward);
+            if self.focus_depth <= 0.0 {
+                self.focus_depth = goal;
+            }
+            self.focus_depth += (goal - self.focus_depth) * ease(FOCUS_EASE);
+        }
+        let breath = 1.0 + DOF_BREATHE * (self.level - 0.5);
+
+        // A change of scene easing through: the dip, the gas, and the old
+        // particles' fade, as [seconds since, seconds to fade over].
+        if let Some(change) = &mut self.change {
+            change.since += FRAME;
+        }
+        let change = self.change.filter(|c| !c.over());
+        self.change = change;
+        let (dip, haze, old) = match change {
+            Some(c) => (c.through(c.dip), c.through(c.haze), [c.since, c.old]),
+            None => (1.0, 1.0, [0.0, 0.0]),
+        };
+        let near = match change {
+            Some(c) if c.haze > 0.0 => {
+                let lerp = |a: f32, b: f32| a + (b - a) * haze;
+                (lerp(c.near.0, style.near.0), lerp(c.near.1, style.near.1))
+            }
+            _ => style.near,
+        };
+
         let view_projection = camera.view_projection();
         Params {
             inverse_view_projection: view_projection.inverse().to_cols_array_2d(),
@@ -1537,8 +2090,8 @@ impl Render {
             level: self.level,
             sphere: [0.06 + 0.08 * high, 0.08 + 0.2 * flash, 0.02, STEP],
             shape: [
-                extinction,
-                (EMISSION + FLASH_EMISSION * flash) * style.emission,
+                extinction * haze,
+                (EMISSION + FLASH_EMISSION * flash) * style.emission * haze,
                 VENT_LIGHT,
                 ALBEDO,
             ],
@@ -1554,7 +2107,7 @@ impl Render {
                 (BLOOM + flash_bloom * flash) * style.bloom / self.targets.down.len() as f32,
                 256.0,
             ],
-            post: [EXPOSURE, 1.4 / 255.0, style.vignette, 1.0],
+            post: [EXPOSURE * dip, 1.4 / 255.0, style.vignette, 1.0],
             particle: [
                 PARTICLE_WEIGHT * lines * style.particles,
                 STREAK,
@@ -1635,9 +2188,64 @@ impl Render {
                 self.touch.hover,
                 HOVER_REACH,
             ],
-            space: [style.repeat, style.sight, style.near.0, style.near.1],
+            space: [style.repeat, style.sight, near.0, near.1],
             extra: [style.shimmer * high, style.tip.0, style.tip.1, 0.0],
+            dof: [
+                self.focus_depth,
+                self.aperture * breath * height,
+                DOF_LAYERS[2] * height,
+                f32::from(u8::from(self.aperture > 0.0)),
+            ],
+            dof_layers: [
+                DOF_LAYERS[0] * height,
+                DOF_LAYERS[1] * height,
+                DOF_LAYERS[2] * height,
+                DOF_SHARP,
+            ],
+            dof_scale: [0.0; 4],
+            change: [old[0], old[1], 0.0, 0.0],
         }
+    }
+
+    /// `params` with each depth-of-field layer's working size, or with the
+    /// depth of field off where its images aren't made.
+    fn with_scales(&self, mut params: Params) -> Params {
+        match &self.targets.layers {
+            Some(layers) if params.dof[3] > 0.0 => {
+                let [near, mid, far] = layers.scales.map(|s| s as f32);
+                params.dof_scale = [near, mid, far, 0.0];
+                if params.size[1] > DOF_LEAN {
+                    params.dof[3] = 2.0;
+                }
+            }
+            _ => params.dof[3] = 0.0,
+        }
+        params
+    }
+
+    /// How far along the line of sight the scene's subject lies, in sides.
+    fn subject_depth(&self, subject: Subject, camera: &Camera, forward: Vec3) -> f32 {
+        let point = match subject {
+            Subject::Body => self.focus.map_or(camera.target, |focus| focus.centre),
+            // Weighted by the square of each jet's energy, so the loud ones
+            // pull the focus and a hush leaves it where the quiet ones are.
+            Subject::Jets => {
+                let (sum, weight) =
+                    self.emitters
+                        .iter()
+                        .fold((Vec3::ZERO, 0.0), |(sum, weight), e| {
+                            let w = e.energy.clamp(0.0, 2.0).powi(2);
+                            (sum + e.origin * w, weight + w)
+                        });
+                if weight > 1e-4 {
+                    sum / weight
+                } else {
+                    camera.target
+                }
+            }
+            Subject::Ahead(distance) => return distance,
+        };
+        (point - camera.eye).dot(forward).max(FOCUS_NEAREST)
     }
 }
 
@@ -1678,6 +2286,56 @@ fn particle_pipeline(gpu: &Gpu, source: &str, entry: &str) -> wgpu::RenderPipeli
                     }),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::LineList,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+}
+
+/// The particles' pipeline for depth of field: the same lines, added into
+/// the sharp image and the three blurred layers at once.
+fn layered_pipeline(gpu: &Gpu, source: &str, entry: &str) -> wgpu::RenderPipeline {
+    let module = gpu
+        .device
+        .create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("draw particles layered"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+    let add = wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Add,
+    };
+    let target = Some(wgpu::ColorTargetState {
+        format: HDR,
+        blend: Some(wgpu::BlendState {
+            color: add,
+            alpha: add,
+        }),
+        write_mask: wgpu::ColorWrites::ALL,
+    });
+
+    gpu.device
+        .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("draw particles layered"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_layers"),
+                compilation_options: Default::default(),
+                targets: &[target.clone(), target.clone(), target.clone(), target],
             }),
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::LineList,
@@ -1827,6 +2485,8 @@ mod tests {
 
         for mode in Mode::ALL {
             render.set_mode(mode);
+            // How a change eases the gas and the light in is its own test.
+            render.change = None;
             render.set_look(&Look::own(mode));
             camera.set_view(mode.view());
             render.set_focus(match mode {
@@ -1873,6 +2533,105 @@ mod tests {
                 "{mode:?}: {white} of {total} clip to white"
             );
         }
+    }
+
+    #[test]
+    fn each_depth_layer_spans_a_few_working_texels_at_any_size() {
+        for height in [16, 360, 720, 1080, 1440, 2160] {
+            let scales = layer_scales(height);
+            for (share, scale) in DOF_LAYERS.iter().zip(scales) {
+                assert!(scale.is_power_of_two() && (2..=16).contains(&scale));
+                let texels = share * height as f32 / scale as f32;
+                if scale > 2 {
+                    assert!(texels >= DOF_TEXELS, "{height}: {texels} texels");
+                }
+                assert!(
+                    texels < 2.0 * DOF_TEXELS || scale == 16,
+                    "{height}: {texels} texels"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn depth_of_field_draws_every_scene_and_leaves_those_without_it_alone() {
+        // The same draws with the setting off and on, switched through every
+        // scene: a scene without depth of field writes the same pixels, and
+        // one with it still draws lit and opaque, resized partway.
+        let (gpu, _) = Gpu::new().expect("this test needs a GPU");
+        let fields = Fields::new(&gpu);
+        known_field(&gpu, &fields);
+
+        let run = |depth: f32, mode: Mode| {
+            let mut render = Render::new(&gpu, 320, 180);
+            let mut camera = Camera::with_view(320.0 / 180.0, mode.view());
+            render.set_depth(depth);
+            render.set_mode(mode);
+            render.set_look(&Look::own(mode));
+            let mut pixels = Vec::new();
+            for n in 0..40 {
+                if n == 30 {
+                    render.resize(256, 144);
+                    camera.set_aspect(256.0 / 144.0);
+                }
+                let drive = Drive {
+                    level: 0.5,
+                    ..Drive::default()
+                };
+                camera.update(&drive, FRAME);
+                let (width, height) = render.size();
+                let buffer = render.draw(&fields, &drive, &camera);
+                pixels = frame_of(&gpu, buffer, width, height);
+            }
+            (pixels, render.targets.layers.is_some())
+        };
+
+        for mode in Mode::ALL {
+            let (off, made_off) = run(0.0, mode);
+            let (on, made_on) = run(1.0, mode);
+            assert!(!made_off, "{mode:?}: images made with the setting off");
+            let has = Style::of(mode).depth.is_some();
+            assert_eq!(made_on, has, "{mode:?}");
+            if !has {
+                assert!(off == on, "{mode:?}: drew otherwise with the setting on");
+            }
+            let px = on.as_chunks::<4>().0;
+            assert!(px.iter().all(|p| p[3] == 255), "{mode:?}: alpha isn't 255");
+        }
+    }
+
+    #[test]
+    fn a_change_into_the_field_dips_and_eases_the_gas_back() {
+        let (gpu, _) = Gpu::new().expect("this test needs a GPU");
+        let mut render = Render::new(&gpu, 64, 36);
+        let camera = Camera::new(64.0 / 36.0);
+        let drive = Drive::default();
+        let emission = |p: &Params| p.shape[1];
+
+        let before = render.advance(&drive, &camera);
+        render.set_mode(Mode::Circuit);
+        let first = render.advance(&drive, &camera);
+        assert!(first.post[0] < 0.1 * EXPOSURE, "{}", first.post[0]);
+        assert!(emission(&first) < 0.1 * emission(&before));
+        assert!(first.change[1] > 0.0, "the old particles fade");
+
+        // A second on the light is back; four on the gas too, and the
+        // change is over.
+        let mut last = first;
+        for _ in 0..60 {
+            last = render.advance(&drive, &camera);
+        }
+        assert!((last.post[0] - EXPOSURE).abs() < 1e-4);
+        for _ in 0..200 {
+            last = render.advance(&drive, &camera);
+        }
+        assert!(render.change.is_none() && last.change[1] == 0.0);
+
+        // A change between two outside views leaves the light alone.
+        render.set_mode(Mode::Rings);
+        render.set_mode(Mode::Vortex);
+        let after = render.advance(&drive, &camera);
+        assert_eq!(after.post[0], EXPOSURE);
     }
 
     #[test]

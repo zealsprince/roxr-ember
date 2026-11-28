@@ -66,6 +66,32 @@ fn wave_at(i: u32) -> f32 {
 struct Out {
     @builtin(position) clip: vec4<f32>,
     @location(0) colour: vec4<f32>,
+    // How much of the particle each depth-of-field layer takes: the sharp
+    // one, then the near, middle and far blurs. The plain draw reads none.
+    @location(1) layers: vec4<f32>,
+}
+
+// How a particle `depth` from the eye along its line of sight splits
+// between the sharp layer and the three blurred ones: by its blur, a share
+// to the two layers whose radii it falls between, so its light passes from
+// one to the next as it moves and never jumps.
+fn layers_at(depth: f32) -> vec4<f32> {
+    if (params.dof.w <= 0.0) {
+        return vec4<f32>(1.0, 0.0, 0.0, 0.0);
+    }
+
+    let blur = min(params.dof.y * abs(1.0 - params.dof.x / max(depth, 1e-4)), params.dof.z);
+    let r = params.dof_layers;
+    if (blur < r.x) {
+        let t = clamp((blur - r.w) / (r.x - r.w), 0.0, 1.0);
+        return vec4<f32>(1.0 - t, t, 0.0, 0.0);
+    }
+    if (blur < r.y) {
+        let t = (blur - r.x) / (r.y - r.x);
+        return vec4<f32>(0.0, 1.0 - t, t, 0.0);
+    }
+    let t = clamp((blur - r.y) / (r.z - r.y), 0.0, 1.0);
+    return vec4<f32>(0.0, 0.0, 1.0 - t, t);
 }
 
 // Whether the sphere stands between the eye and p.
@@ -167,6 +193,7 @@ fn vs(@builtin(vertex_index) vertex: u32) -> Out {
     }
     let at = place(q, tail, params.particle.y, STREAK_CAP);
     out.clip = params.view_projection * vec4<f32>(at.xyz, 1.0);
+    out.layers = layers_at(out.clip.w);
 
     // Near the sphere a jet is white-hot: the first stretch out of a vent
     // weighs more and takes its colour further up the ramp. With no sphere
@@ -191,6 +218,11 @@ fn vs(@builtin(vertex_index) vertex: u32) -> Out {
 
     var w = q.energy * fade_at(q.position) * params.particle.x * (1.0 - 0.6 * tail) * (1.0 + ROOT_GLOW * heat) * start * head.w;
     w *= depth_weight(at.xyz);
+    // Particles from the scene before a change fade out, where the new
+    // scene asks.
+    if (params.change.y > 0.0 && age_at(vertex / 2u) > params.change.x) {
+        w *= max(1.0 - params.change.x / params.change.y, 0.0);
+    }
     // The newest particles burn: the head of a line still being laid.
     if (params.extra.y > 0.0) {
         w *= 1.0 + params.extra.y * exp(-age_at(vertex / 2u) / max(params.extra.z, 1e-3));
@@ -244,6 +276,7 @@ fn vs_sparks(@builtin(vertex_index) vertex: u32) -> Out {
     }
     let at = place(q, tail, params.particle.y * params.sparks.y, SPARK_CAP);
     out.clip = params.view_projection * vec4<f32>(at.xyz, 1.0);
+    out.layers = layers_at(out.clip.w);
 
     // The tail fades to nothing, so the streak tapers instead of ending.
     let w = q.energy * fade_at(q.position) * params.sparks.x * (1.0 - tail) * head.w * depth_weight(at.xyz);
@@ -275,6 +308,7 @@ fn vs_motes(@builtin(vertex_index) vertex: u32) -> Out {
     }
     let at = place(q, tail, params.motes.z, MOTE_CAP);
     out.clip = params.view_projection * vec4<f32>(at.xyz, 1.0);
+    out.layers = layers_at(out.clip.w);
 
     let r = f32(pcg3(vec3<u32>(i, 3u, 9u)).x >> 8u) / 16777216.0;
     let twinkle = 0.5 + 0.5 * sin(params.eye.w * (2.0 + 5.0 * r) + r * 40.0);
@@ -288,4 +322,18 @@ fn vs_motes(@builtin(vertex_index) vertex: u32) -> Out {
 @fragment
 fn fs(in: Out) -> @location(0) vec4<f32> {
     return in.colour;
+}
+
+// With depth of field the particle goes into four images at once, each
+// taking its layer's share.
+struct Layered {
+    @location(0) sharp: vec4<f32>,
+    @location(1) near: vec4<f32>,
+    @location(2) mid: vec4<f32>,
+    @location(3) far: vec4<f32>,
+}
+
+@fragment
+fn fs_layers(in: Out) -> Layered {
+    return Layered(in.colour * in.layers.x, in.colour * in.layers.y, in.colour * in.layers.z, in.colour * in.layers.w);
 }

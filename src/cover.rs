@@ -109,7 +109,9 @@ pub struct Covers {
     /// The counter of the last cover sent to the worker, 0 for none.
     last: u64,
     work: mpsc::Sender<(u64, Vec<u8>)>,
-    done: mpsc::Receiver<(u64, Option<Hues>)>,
+    done: mpsc::Receiver<(u64, Option<Hues>, u64)>,
+    /// The newest cover's pixels as a seed, 0 for none.
+    print: u64,
 }
 
 impl Covers {
@@ -125,7 +127,11 @@ impl Covers {
                 }
 
                 let (seq, pixels) = job;
-                if results.send((seq, theme::cover_hues(&pixels))).is_err() {
+                let print = crate::auto::fingerprint(&pixels);
+                if results
+                    .send((seq, theme::cover_hues(&pixels), print))
+                    .is_err()
+                {
                     return;
                 }
             }
@@ -137,7 +143,13 @@ impl Covers {
             last: 0,
             work,
             done,
+            print: 0,
         }
+    }
+
+    /// The newest whole cover's pixels as Auto's seed, 0 with no cover.
+    pub fn fingerprint(&self) -> u64 {
+        self.print
     }
 
     /// A `cover` line came: a counter, or `None` for no cover. Returns the
@@ -151,6 +163,7 @@ impl Covers {
             None => {
                 self.pending = false;
                 self.last = 0;
+                self.print = 0;
                 Some(None)
             }
         }
@@ -172,6 +185,7 @@ impl Covers {
                 Read::Empty => {
                     self.pending = false;
                     self.last = 0;
+                    self.print = 0;
                     return Some(None);
                 }
                 Read::Busy => {}
@@ -181,9 +195,10 @@ impl Covers {
         // A result for a cover that's since been replaced, or taken away
         // by a `null`, is dropped.
         let mut newest = None;
-        while let Ok((seq, hues)) = self.done.try_recv() {
+        while let Ok((seq, hues, print)) = self.done.try_recv() {
             if seq == self.last {
                 newest = Some(hues);
+                self.print = print;
             }
         }
         newest

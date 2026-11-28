@@ -262,7 +262,7 @@ impl State {
     /// Switches the running scene to `mode`, without a restart.
     fn set_mode(&mut self, mode: roxr_ember::mode::Mode) {
         eprintln!("mode {}", mode.name());
-        self.scene.set_mode(mode);
+        self.scene.pin(mode);
     }
 
     fn resize(&mut self, width: u32, height: u32) {

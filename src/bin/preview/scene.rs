@@ -6,6 +6,7 @@
 //! spectrum a step, unless the spectrum is left out. A cover goes through
 //! the renderer's own theming.
 
+use roxr_ember::auto::{Auto, Cause, Heard};
 use roxr_ember::camera::Camera;
 use roxr_ember::drive::Drive;
 use roxr_ember::fields::Fields;
@@ -86,6 +87,8 @@ pub fn pool() -> Vec<PoolEntry> {
 #[derive(Clone, Copy, Debug)]
 pub struct Setup {
     pub cover: Option<Hues>,
+    /// The cover's pixels as Auto's seed, 0 with no cover.
+    pub seed: u64,
     pub beat: bool,
     pub spectrum: bool,
     pub reduce: Reduce,
@@ -157,7 +160,12 @@ pub fn feed(
 /// declares.
 pub fn values(settings: &Settings) -> Values {
     let mut values = Values::new();
-    values.insert("mode".into(), settings.mode.name().into());
+    let scene = if settings.auto {
+        roxr_ember::settings::AUTO
+    } else {
+        settings.mode.name()
+    };
+    values.insert("mode".into(), scene.into());
     values.insert("colours".into(), settings.colours.name().into());
     values.insert("ground".into(), settings.ground.name().into());
     values.insert("wild".into(), f64::from(settings.wild).into());
@@ -166,6 +174,7 @@ pub fn values(settings: &Settings) -> Values {
     values.insert("pulse".into(), f64::from(settings.pulse).into());
     values.insert("sparks".into(), f64::from(settings.sparks).into());
     values.insert("camera_drift".into(), settings.drift.into());
+    values.insert("depth_of_field".into(), settings.depth.name().into());
     values
 }
 
@@ -183,6 +192,10 @@ pub struct Scene {
     /// the scene was last put in.
     chosen: Chosen,
     settings: Settings,
+    /// The Scene setting's Auto, as the renderer runs it, and the changes it
+    /// made: the second into the track, the scene and what set it off.
+    auto: Auto,
+    pub changes: Vec<(f64, Mode, Cause)>,
     /// Seconds since the music last played.
     stopped: f32,
     spectrum: bool,
@@ -202,6 +215,9 @@ impl Scene {
         theme.cover(setup.cover);
         theme.step(roxr_ember::theme::EASE);
 
+        let mut auto = Auto::new(setup.mode);
+        auto.seed(setup.seed);
+
         let sim = Sim::with(gpu, Tuning::from_env(), setup.mode);
         let mut render = Render::new(gpu, width, height);
         render.set_mode(sim.mode());
@@ -214,6 +230,7 @@ impl Scene {
         chosen.take(&values(&setup.settings()));
         let mut sim = sim;
         chosen.now().steer(&mut sim, &mut theme);
+        render.set_depth(chosen.now().depth.strength());
         theme.step(roxr_ember::theme::EASE);
 
         Scene {
@@ -228,6 +245,8 @@ impl Scene {
             theme,
             settings: chosen.now(),
             chosen,
+            auto,
+            changes: Vec::new(),
             stopped: SETTLE,
             spectrum: setup.spectrum,
             seq: 0,
@@ -246,15 +265,25 @@ impl Scene {
     pub fn take_settings(&mut self, values: &Values) {
         self.chosen.take(values);
         let now = self.chosen.now();
+        let showing = self.mode();
         let was = std::mem::replace(&mut self.settings, now);
 
-        if now.mode != was.mode {
-            self.set_mode(now.mode);
+        if now.auto && !was.auto {
+            self.auto.show(showing);
+        }
+        let scene = if now.auto {
+            self.auto.scene()
+        } else {
+            now.mode
+        };
+        if scene != showing {
+            self.set_mode(scene);
         }
         if now.colours != was.colours {
             self.theme.set_colours(now.colours);
         }
         self.camera.set_drift(now.drift);
+        self.render.set_depth(now.depth.strength());
         now.steer(&mut self.sim, &mut self.theme);
     }
 
@@ -281,6 +310,13 @@ impl Scene {
 
     pub fn mode(&self) -> Mode {
         self.sim.mode()
+    }
+
+    /// Pins `mode`, as picking it in the Scene setting does.
+    pub fn pin(&mut self, mode: Mode) {
+        let mut values = Values::new();
+        values.insert("mode".into(), mode.name().into());
+        self.take_settings(&values);
     }
 
     /// Clears the smoke and starts the simulation again.
@@ -338,6 +374,20 @@ impl Scene {
 
         let mut drive = self.mapper.take(DT).shaped(self.settings.response());
         pointer.onto(&mut drive);
+
+        // One file plays, so there's no new track to hear.
+        if self.settings.auto {
+            let music = Heard {
+                playing: drive.playing.unwrap_or(true),
+                hearing: drive.heard,
+                track: false,
+            };
+            if let Some(scene) = self.auto.step(&music, DT) {
+                let cause = self.auto.cause().unwrap_or(Cause::Ceiling);
+                self.changes.push((at.unwrap_or(0.0), scene, cause));
+                self.set_mode(scene);
+            }
+        }
 
         let look = self.theme.step(DT);
         self.render.set_look(&look);

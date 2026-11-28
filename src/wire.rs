@@ -816,6 +816,27 @@ impl Mapper {
             self.high_beats += 1;
         }
 
+        // The music as it sounds, for Auto.
+        let mut tone = [0.0; crate::drive::TONES];
+        match &row {
+            Some(row) => {
+                let width = LOG_BINS / crate::drive::TONES;
+                for (band, bins) in tone.iter_mut().zip(row.chunks(width)) {
+                    *band = bins.iter().sum::<f32>() / width as f32;
+                }
+            }
+            None => tone[..3].copy_from_slice(&[read.low, read.mid, read.high]),
+        }
+        let heard = crate::drive::Hearing {
+            loudness: if raw_level.is_finite() {
+                raw_level.clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
+            tone,
+            beat: own > 0.0 || onset,
+        };
+
         let mut drive = Drive {
             low: self.low.toward(low, LOW_EASE, dt),
             mid: self.mid.toward(mid, MID_EASE, dt),
@@ -825,6 +846,7 @@ impl Mapper {
             high_pulse: kit,
             jets,
             playing,
+            heard,
             ..read
         };
 

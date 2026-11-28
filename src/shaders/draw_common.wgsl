@@ -116,6 +116,46 @@ struct Params {
     // much brighter the newest particles are and z for how long, in
     // seconds.
     extra: vec4<f32>,
+    // Depth of field: x the focus's distance along the line of sight, in
+    // sides; y a particle's blur in pixels for each unit of |1 - x / its
+    // depth|; z the widest blur in pixels; w 1 while it's drawn, 2 drawn
+    // lean, 0 for the plain draw.
+    dof: vec4<f32>,
+    // The blur radius of each of the three out-of-focus layers, in pixels,
+    // and in w the blur under which a particle stays wholly sharp.
+    dof_layers: vec4<f32>,
+    // How many pixels a side each layer's working image takes per texel.
+    dof_scale: vec4<f32>,
+    // A change of scene: x seconds since it, y how long the particles from
+    // before it take to fade out, 0 for not at all.
+    change: vec4<f32>,
+}
+
+// The density below which particles fade faster than their count: a lone
+// particle or a thin scatter sinks into the dark while a fold, where many
+// lie, shines at its full count. Up, more black between strands; down,
+// every grain shows.
+const KNEE: f32 = 0.6;
+
+// How bright `mass` of particles lying on one pixel shine, in units of their
+// density, before their colour: past the knee at their full count, a
+// shoulder holding piled strands to their hue where the mode has one.
+fn strand_shine(mass: f32) -> f32 {
+    let knee = select(KNEE, params.strands.y, params.strands.y > 0.0);
+    var shine = mass * mass / (mass + knee);
+    let shoulder = params.strands.x;
+    if (shoulder > 0.0) {
+        shine = shoulder * (1.0 - exp(-shine / shoulder));
+    }
+    return shine;
+}
+
+// How far towards white `mass` of particles on one pixel burns. It grows
+// with the count past the knee but levels off, so a few pixels where
+// strands happen to cross can't flare into specks.
+fn strand_white(mass: f32) -> f32 {
+    let over = max(mass - params.resolve.y, 0.0);
+    return over / (1.0 + over) * params.resolve.z;
 }
 
 // Where p is drawn: in a field that repeats, at its copy nearest the eye.

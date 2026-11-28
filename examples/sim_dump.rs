@@ -2,8 +2,10 @@
 //! did: slices of the fields as binary PPM images, the GPU time of each
 //! pass, and a long stress run's bounds.
 //!
-//! `cargo run --release --example sim_dump -- [dump] [time [MODE]] [stress SECONDS] [hash [new]]`
-//! with no arguments runs dump and time, the time in the jets. `hash` runs every mode through
+//! `cargo run --release --example sim_dump -- [dump] [time [MODE]] [stress SECONDS] [auto [SECONDS]] [hash [new]]`
+//! with no arguments runs dump and time, the time in the jets. `stress` ends
+//! with Auto choosing the scenes for five times as long, twenty minutes at
+//! the least. `hash` runs every mode through
 //! the same scripted drive and prints a hash of its gas, its velocity and
 //! its particles, so a change can be shown to leave a mode alone. `hash new`
 //! runs it again with the settings a sim doesn't start with on: trails by
@@ -53,6 +55,21 @@ fn main() {
             .and_then(|s| s.parse().ok())
             .unwrap_or(120.0);
         stress(&gpu, seconds);
+    }
+    if let Some(i) = args.iter().position(|a| a == "stress") {
+        let seconds = args
+            .get(i + 1)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(120.0f32);
+        auto(&gpu, (5.0 * seconds).max(1200.0));
+    }
+    // Auto's run alone: `auto [SECONDS]`.
+    if let Some(i) = args.iter().position(|a| a == "auto") {
+        let seconds = args
+            .get(i + 1)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1200.0f32);
+        auto(&gpu, seconds);
     }
     if let Some(i) = args.iter().position(|a| a == "hash") {
         hash(&gpu, args.get(i + 1).is_some_and(|a| a == "new"));
@@ -461,6 +478,130 @@ fn time(gpu: &Gpu, mode: Mode) {
     println!(
         "  wall             {:.3} encode, submit and wait, on the CPU's clock",
         wall / runs
+    );
+}
+
+/// Auto choosing the scenes for `seconds` of simulated music against the
+/// random drive, with the step jittering as the stress runs' does: a new
+/// track every minute, each calm or dense by turns so every scene suits
+/// one, beats as often as the track is dense, and a pause partway that
+/// must change nothing. The bounds are checked every ten seconds, and every
+/// scene has to have been shown by the end.
+fn auto(gpu: &Gpu, seconds: f32) {
+    use roxr_ember::auto::{Auto, Heard};
+    use roxr_ember::drive::Hearing;
+
+    let mut seed = 11u32;
+    let mut random = move || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) as f32 / (1 << 24) as f32
+    };
+    let name = "auto against the random drive, a new track a minute";
+
+    let mut fields = Fields::new(gpu);
+    let mut sim = Sim::with(gpu, Tuning::from_env(), Mode::Jets);
+    sim.set_trail_colour(roxr_ember::theme::TrailColour::Note);
+    sim.set_beat(1.0);
+    sim.set_sparks(1.0);
+    let mut auto = Auto::new(Mode::Jets);
+    let mut shown = vec![Mode::Jets];
+    let mut changes = Vec::new();
+
+    let start = Instant::now();
+    let (mut clock, mut next, mut step) = (0.0f32, 10.0f32, 0u32);
+    let (mut track, mut paused) = (0u32, false);
+    let mut tone = [0.0f32; roxr_ember::drive::TONES];
+    while clock < seconds {
+        let dt = 1.0 / 120.0 + random() * (1.0 / 30.0 - 1.0 / 120.0);
+
+        // A minute a track, its seed its number, calm and dense by turns
+        // through the moods between.
+        let now_track = (clock / 60.0) as u32;
+        let new_track = now_track != track;
+        if new_track {
+            track = now_track;
+            auto.seed(u64::from(track) * 7919);
+        }
+        let mood = [0.1, 0.9, 0.4, 0.75, 0.2, 1.0, 0.55][track as usize % 7];
+        // Twenty seconds' pause in the third minute.
+        let pausing = (150.0..170.0).contains(&clock);
+        if pausing != paused {
+            paused = pausing;
+            println!(
+                "{name} at {clock:5.1} s: {}",
+                if paused { "paused" } else { "playing" }
+            );
+        }
+
+        let mut drive = random_drive(step, &mut random);
+        drive.playing = Some(!paused);
+        // The spectrum about the mood's fullness, flickering as busily as
+        // the mood is dense: a band's jitter of `a` a step climbs `a / 6` a
+        // step on average, so this climbs 0.4 to 1.8 a second.
+        let jitter = (0.4 + 1.4 * mood) * 6.0 * dt;
+        for band in &mut tone {
+            *band = 0.15 + 0.5 * mood + jitter * random();
+        }
+        drive.heard = Hearing {
+            loudness: 0.4 + 0.5 * mood + 0.1 * random(),
+            tone,
+            beat: random() < 6.0 * mood * dt,
+        };
+        let heard = Heard {
+            playing: !paused,
+            hearing: drive.heard,
+            track: new_track,
+        };
+        let before = auto.scene();
+        if let Some(scene) = auto.step(&heard, dt) {
+            assert!(!paused, "{name}: changed while paused");
+            assert_ne!(scene, before, "{name}: changed to the scene it was on");
+            sim.set_mode(scene);
+            changes.push((clock, scene));
+            if !shown.contains(&scene) {
+                shown.push(scene);
+            }
+        }
+
+        sim.step(&mut fields, &drive, dt);
+        clock += dt;
+        step += 1;
+
+        if clock >= next || clock >= seconds {
+            next += 10.0;
+            let smoke = read_volume(gpu, fields.smoke.read());
+            let velocity = read_volume(gpu, fields.velocity.read());
+            let stats = Stats::of(&smoke, &velocity, &read_particles(gpu, &fields));
+            assert!(stats.finite, "{name}: not finite at {clock:.1} s");
+            println!("{name} at {clock:5.1} s, {}: {stats}", sim.mode().name());
+        }
+    }
+
+    // Every change came after the floor, or after the track floor on a
+    // new track.
+    for pair in changes.windows(2) {
+        let held = pair[1].0 - pair[0].0;
+        assert!(
+            held >= roxr_ember::auto::TRACK_FLOOR - 0.1,
+            "{name}: {held:.1} s on {:?}",
+            pair[0].1
+        );
+    }
+    let list: Vec<String> = changes
+        .iter()
+        .map(|(at, mode)| format!("{at:.0} {}", mode.name()))
+        .collect();
+    println!(
+        "{name}: {step} steps, {seconds} s simulated in {:.1} s, {} changes: {}",
+        start.elapsed().as_secs_f64(),
+        changes.len(),
+        list.join(", ")
+    );
+    assert_eq!(
+        shown.len(),
+        Mode::ALL.len(),
+        "{name}: only {:?} shown",
+        shown
     );
 }
 

@@ -53,6 +53,27 @@ pub struct Drive {
     /// A click of a camera button with no drag since the last step, which
     /// puts the view back.
     pub reset: bool,
+    /// What the music is doing before anything adapts it to its own range,
+    /// for Auto to hear the music's shape by. The scene never reads it.
+    pub heard: Hearing,
+}
+
+/// How many bands [`Hearing::tone`] splits the spectrum into.
+pub const TONES: usize = 8;
+
+/// The music as it sounds, held to nothing but rox's own window: the level
+/// and the spectrum's shape as they come, and whether a beat fired.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Hearing {
+    /// The level, 0..1 over rox's 54 dB window.
+    pub loudness: f32,
+    /// The spectrum's log row averaged over [`TONES`] even bands, bass
+    /// first, 0..1 in the same window. Without the spectrum, the pool's
+    /// low, middle and high bands in the first three.
+    pub tone: [f32; TONES],
+    /// Whether a beat landed this step: Ember's own on the bass, or rox's
+    /// onset jumping.
+    pub beat: bool,
 }
 
 /// Where each of the three bands sits along the spectrum, as [`Drive::energy`]
