@@ -326,19 +326,10 @@ fn meter(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
         let core = exp(-miss * miss * 6.0);
         let lit = seg * below * floor_in * (0.45 + 0.55 * peak) * flicker * params.bars.w * (0.35 + 0.65 * min(energy, 1.0));
         light += (colour * body + mix(colour, vec3<f32>(1.0), 0.5) * core * BAR_CORE) * lit;
-
-        // The glass the bar stands in, up to full, dim: the meter at rest.
-        let full = segment * BAR_STEPS;
-        light += colour * body * BAR_GLASS * floor_in * (1.0 - smoothstep(full - segment, full, y));
     }
     return light;
 }
 
-// How many segments a bar stands at most, its glass's full height. And how
-// bright the unlit glass is against the lit segments. Up, the whole meter
-// shows dimly at rest; zero, only what's lit.
-const BAR_STEPS: f32 = 9.0;
-const BAR_GLASS: f32 = 0.02;
 // How soft a bar's sides are, as a multiple of its half width. Up, the bars
 // melt into their smoke; down, they harden towards blocks.
 const BAR_SOFT: f32 = 0.85;
@@ -346,8 +337,10 @@ const BAR_SOFT: f32 = 0.85;
 // bar reads as one column of light; down, the rungs stand apart.
 const BAR_GAP_GLOW: f32 = 0.35;
 // How much brighter a bar's core burns, going half towards white. Up, each
-// bar has a white-hot filament; zero, it's one colour across.
-const BAR_CORE: f32 = 0.8;
+// bar has a white-hot filament; zero, it's one colour across. A filament
+// down every bar read as a meter of tubes where the smoke should read as
+// coming off glowing emitters.
+const BAR_CORE: f32 = 0.25;
 // How deep a loud bar flickers, 0..1. Up, the lit segments sputter like
 // flame; zero, they hold steady.
 const BAR_FLICKER: f32 = 0.35;
@@ -529,7 +522,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     // them, and the sphere already left out the ones behind it.
     let d = tent(vec2<i32>(id.xy));
     let count = d.a;
-    let hue = d.rgb / max(count, 1e-5);
+    let hue = faithful(d.rgb / max(count, 1e-5));
     var shine = strand_shine(count);
     var white = strand_white(count);
 
@@ -548,9 +541,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             shine = strand_shine(mass) * share;
             white = strand_white(mass) * share;
         }
-        defocused = smooth_sample(near_blur, uv) + smooth_sample(mid_blur, uv) + smooth_sample(far_blur, uv);
+        defocused = faithful(smooth_sample(near_blur, uv) + smooth_sample(mid_blur, uv) + smooth_sample(far_blur, uv));
     }
-    let haze = textureSampleLevel(veil, filtered, uv, 0.0).rgb;
+    let haze = faithful(textureSampleLevel(veil, filtered, uv, 0.0).rgb);
+    light_sum = faithful(light_sum);
 
     if (params.lens.x > 0.0) {
         light_sum += photon(origin, dir, ndc);

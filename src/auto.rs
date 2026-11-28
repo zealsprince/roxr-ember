@@ -80,7 +80,7 @@ const DROP_EASE: f32 = 0.25;
 /// How each scene sits from sparse and calm, 0, to dense and loud, 1. A
 /// change goes to the scene nearest the music's own, give or take the
 /// seed's pick. Ribbons sits between.
-const ENERGY: [(Mode, f32); 10] = [
+const ENERGY: [(Mode, f32); 11] = [
     (Mode::Rings, 0.15),
     (Mode::Ink, 0.2),
     (Mode::Fibres, 0.3),
@@ -91,15 +91,17 @@ const ENERGY: [(Mode, f32); 10] = [
     (Mode::Row, 0.75),
     (Mode::Vortex, 0.8),
     (Mode::Jets, 0.85),
+    (Mode::Blasts, 0.95),
 ];
 /// As a backdrop, how much longer each scene stays than [`FLOOR`],
 /// [`TRACK_FLOOR`] and [`CEILING`] say, so the picture behind the panels
 /// changes about half as often. And the scenes it never picks there:
 /// Circuit, whose fine tracks flicker under text and whose changes cut to
-/// dark, and Row, whose meter stands along the bottom of the frame, where a
-/// backdrop is least sure to show.
+/// dark, Row, whose meter stands along the bottom of the frame, where a
+/// backdrop is least sure to show, and Blasts, whose flashes and shoved
+/// smoke under text pull the eye off the panels.
 const CALM_STAY: f32 = 2.0;
-const CALM_SKIPS: [Mode; 2] = [Mode::Circuit, Mode::Row];
+const CALM_SKIPS: [Mode; 3] = [Mode::Circuit, Mode::Row, Mode::Blasts];
 
 /// How far the seed's pick may outweigh the fit, in the same units. Up, the
 /// journey wanders further from the music's mood; zero, it's the nearest
@@ -334,7 +336,7 @@ pub struct Auto {
     /// order, last showed.
     seed: u64,
     changes: u32,
-    rested: [u32; 10],
+    rested: [u32; Mode::ALL.len()],
     /// Beats a second, eased; how much the spectrum climbs a second,
     /// eased, which is how busy the music is; how full the spectrum is,
     /// eased; and the last step's spectrum.
@@ -361,7 +363,7 @@ impl Auto {
             pending: None,
             seed: 0,
             changes: 0,
-            rested: [u32::MAX; 10],
+            rested: [u32::MAX; Mode::ALL.len()],
             density: 0.0,
             flux: 0.0,
             fullness: 0.0,

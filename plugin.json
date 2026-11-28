@@ -17,10 +17,11 @@
     "description": "Jets of glowing gas out of a dark sphere, a spectrum around it, simulated and drawn on the GPU and coloured from the playing track's cover. Each jet follows its own part of the music's spectrum, kicks flare the bass jets and the kit's hats and snares flare the high ones.",
     "previews": [
       { "file": "previews/jets.webp", "caption": "Jets out of a hole, the spectrum round it", "theme": "dark" },
-      { "file": "previews/circuit.webp", "caption": "Circuit: gliding through a field of tracks that turn on the notes", "theme": "dark" },
-      { "file": "previews/loom.webp", "caption": "Loom: twelve strands, the spectrum across its width, folding as one", "theme": "dark" },
-      { "file": "previews/fibres.webp", "caption": "Fibres sprayed out on hits and combed by a slow flow", "theme": "dark" },
-      { "file": "previews/ribbons-light.webp", "caption": "Ribbons printed on a light theme", "theme": "light" }
+      { "file": "previews/blasts.webp", "caption": "Blasts: hits set off explosions that shove the smoke of the last", "theme": "dark" },
+      { "file": "previews/circuit.webp", "caption": "Circuit with Afterglow: a dim scaffold lit where its band sounds", "theme": "dark" },
+      { "file": "previews/fibres.webp", "caption": "Fibres: braided strings, each plucked by its part of the music", "theme": "dark" },
+      { "file": "previews/loom.webp", "caption": "Loom: three bands of strands folding through the frame", "theme": "dark" },
+      { "file": "previews/ink-light.webp", "caption": "Ink blooming on a light theme", "theme": "light" }
     ]
   },
   "capabilities": {
@@ -47,7 +48,8 @@
             { "value": "loom", "label": "Loom" },
             { "value": "circuit", "label": "Circuit" },
             { "value": "fibres", "label": "Fibres" },
-            { "value": "ink", "label": "Ink" }
+            { "value": "ink", "label": "Ink" },
+            { "value": "blasts", "label": "Blasts" }
           ],
           "default": "auto",
           "apply": "line"
@@ -76,17 +78,6 @@
           "apply": "line"
         },
         {
-          "key": "ground",
-          "type": "enum",
-          "title": "Ground",
-          "choices": [
-            { "value": "theme", "label": "Follow Theme" },
-            { "value": "dark", "label": "Always Dark" }
-          ],
-          "default": "theme",
-          "apply": "line"
-        },
-        {
           "key": "wild",
           "type": "number",
           "title": "Calm to Wild",
@@ -94,37 +85,6 @@
           "max": 100,
           "step": 10,
           "default": 50,
-          "apply": "line"
-        },
-        {
-          "key": "sensitivity",
-          "type": "number",
-          "title": "Sensitivity",
-          "min": 0,
-          "max": 100,
-          "step": 10,
-          "default": 50,
-          "apply": "line"
-        },
-        {
-          "key": "stillness",
-          "type": "number",
-          "title": "Stillness",
-          "min": 0,
-          "max": 100,
-          "step": 10,
-          "default": 50,
-          "apply": "line"
-        },
-        {
-          "key": "trail_colour",
-          "type": "enum",
-          "title": "Trail Colour",
-          "choices": [
-            { "value": "note", "label": "By Note" },
-            { "value": "band", "label": "By Band" }
-          ],
-          "default": "note",
           "apply": "line"
         },
         {
@@ -158,6 +118,27 @@
           "apply": "line"
         },
         {
+          "key": "stillness",
+          "type": "number",
+          "title": "Stillness",
+          "min": 0,
+          "max": 100,
+          "step": 10,
+          "default": 50,
+          "apply": "line"
+        },
+        {
+          "key": "trail_colour",
+          "type": "enum",
+          "title": "Trail Colour",
+          "choices": [
+            { "value": "note", "label": "By Note" },
+            { "value": "band", "label": "By Band" }
+          ],
+          "default": "note",
+          "apply": "line"
+        },
+        {
           "key": "emitter_drift",
           "type": "number",
           "title": "Emitter Drift",
@@ -184,6 +165,24 @@
             { "value": "strong", "label": "Strong" }
           ],
           "default": "soft",
+          "apply": "line"
+        },
+        {
+          "key": "ground",
+          "type": "enum",
+          "title": "Ground",
+          "choices": [
+            { "value": "theme", "label": "Follow Theme" },
+            { "value": "dark", "label": "Always Dark" }
+          ],
+          "default": "theme",
+          "apply": "line"
+        },
+        {
+          "key": "afterglow",
+          "type": "bool",
+          "title": "Circuit Afterglow",
+          "default": false,
           "apply": "line"
         }
       ],

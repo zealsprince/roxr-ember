@@ -168,7 +168,6 @@ pub fn values(settings: &Settings) -> Values {
     values.insert("mode".into(), scene.into());
     values.insert("colours".into(), settings.colours.name().into());
     values.insert("colour_range".into(), settings.range.name().into());
-    values.insert("sensitivity".into(), f64::from(settings.sensitivity).into());
     values.insert("stillness".into(), f64::from(settings.stillness).into());
     values.insert(
         "emitter_drift".into(),
@@ -182,6 +181,7 @@ pub fn values(settings: &Settings) -> Values {
     values.insert("sparks".into(), f64::from(settings.sparks).into());
     values.insert("camera_drift".into(), settings.drift.into());
     values.insert("depth_of_field".into(), settings.depth.name().into());
+    values.insert("afterglow".into(), settings.afterglow.into());
     values
 }
 
@@ -239,7 +239,7 @@ impl Scene {
         chosen.now().steer(&mut sim, &mut theme);
         render.set_depth(chosen.now().depth.strength());
         let mut mapper = mapper;
-        mapper.set_sensitivity(chosen.now().sensitivity);
+        mapper.set_sensitivity(chosen.now().sensitivity());
         theme.step(roxr_ember::theme::EASE);
 
         Scene {
@@ -293,7 +293,7 @@ impl Scene {
         }
         self.camera.set_drift(now.drift);
         self.render.set_depth(now.depth.strength());
-        self.mapper.set_sensitivity(now.sensitivity);
+        self.mapper.set_sensitivity(now.sensitivity());
         now.steer(&mut self.sim, &mut self.theme);
     }
 

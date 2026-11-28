@@ -62,6 +62,10 @@ pub enum Mode {
     Fibres,
     /// Lit, opaque plumes that billow and fold like ink in water.
     Ink,
+    /// Explosions at random points in the volume, set off by hits: each a
+    /// shell of pressure that shoves the gas round it, a cluster of jets
+    /// burning out from its centre and the smoke they leave.
+    Blasts,
 }
 
 /// Where a jet leaves from and which way it points, in units of the cube's
@@ -154,6 +158,9 @@ pub enum View {
     /// Round a point that follows a compact body, close enough that it
     /// fills the middle of the frame with dark round it.
     Around,
+    /// A slow drift round the middle that breathes in and out, now among
+    /// the blasts and now back far enough to take in the volume.
+    Roam,
 }
 
 /// The orb's radius in the rings, in sides: bigger than the jets' dark
@@ -260,7 +267,7 @@ const HEAD_ROOT: f32 = 0.012;
 
 /// Where the ink's plumes enter, in sides from the centre: well out, so
 /// each has room to roll before it meets the others.
-const INK_REACH: f32 = 0.27;
+const INK_REACH: f32 = 0.33;
 
 /// How far each plume is aimed past the centre, in radians off straight
 /// in, the upper ring one way round and the lower the other. Up, the two
@@ -271,8 +278,9 @@ const INK_SKEW: f32 = 1.1;
 
 impl Mode {
     /// In the order the Scene setting offers them: the bodies, the lines
-    /// and the fields, then the ink, which lies on the theme's own ground.
-    pub const ALL: [Mode; 10] = [
+    /// and the fields, the ink, which lies on the theme's own ground, then
+    /// the blasts.
+    pub const ALL: [Mode; 11] = [
         Mode::Jets,
         Mode::Row,
         Mode::Vortex,
@@ -283,6 +291,7 @@ impl Mode {
         Mode::Circuit,
         Mode::Fibres,
         Mode::Ink,
+        Mode::Blasts,
     ];
 
     pub fn name(self) -> &'static str {
@@ -297,6 +306,7 @@ impl Mode {
             Mode::Circuit => "circuit",
             Mode::Fibres => "fibres",
             Mode::Ink => "ink",
+            Mode::Blasts => "blasts",
         }
     }
 
@@ -341,6 +351,8 @@ impl Mode {
             // The whole twelve: the loom's width is the spectrum, the
             // circuit's heads pair off on them and each fibre burst is one.
             Mode::Loom | Mode::Circuit | Mode::Fibres => 12,
+            // Every slice sets off blasts of its own.
+            Mode::Blasts => crate::blasts::BANDS,
         }
     }
 
@@ -350,6 +362,9 @@ impl Mode {
         match self {
             Mode::Rings => 2 * self.jets(),
             Mode::Circuit => crate::circuit::SLOTS,
+            Mode::Fibres => crate::fibres::FIBRES,
+            Mode::Loom => crate::loom::LOOMS * crate::loom::STRANDS,
+            Mode::Blasts => MAX_EMITTERS,
             _ => self.jets(),
         }
     }
@@ -366,7 +381,8 @@ impl Mode {
             | Mode::Ink
             | Mode::Loom
             | Mode::Circuit
-            | Mode::Fibres => 0.0,
+            | Mode::Fibres
+            | Mode::Blasts => 0.0,
         }
     }
 
@@ -402,6 +418,7 @@ impl Mode {
             Mode::Loom => View::Around,
             Mode::Circuit => View::Inside,
             Mode::Fibres => View::Near,
+            Mode::Blasts => View::Roam,
         }
     }
 
@@ -434,7 +451,7 @@ impl Mode {
                 Mode::Rings => ring_place(i, slices, moment),
                 Mode::Head => head_place(i, slices, moment),
                 Mode::Ink => ink_place(i, slices, moment),
-                Mode::Loom | Mode::Circuit | Mode::Fibres => tip_place(i, moment),
+                Mode::Loom | Mode::Circuit | Mode::Fibres | Mode::Blasts => tip_place(i, moment),
             })
             .collect()
     }
@@ -504,7 +521,9 @@ impl Mode {
             },
             // The loom, the circuit and the fibres bend on their own rules
             // before they're placed.
-            Mode::Jets | Mode::Ink | Mode::Loom | Mode::Circuit | Mode::Fibres => place,
+            Mode::Jets | Mode::Ink | Mode::Loom | Mode::Circuit | Mode::Fibres | Mode::Blasts => {
+                place
+            }
         }
     }
 }
@@ -862,7 +881,7 @@ mod tests {
         assert_eq!(Mode::from_name("bars"), None);
         assert_eq!(
             Mode::names(),
-            "jets|row|vortex|rings|head|ribbons|loom|circuit|fibres|ink"
+            "jets|row|vortex|rings|head|ribbons|loom|circuit|fibres|ink|blasts"
         );
     }
 }

@@ -107,7 +107,7 @@ const NEAR_PITCH: f32 = 0.28;
 
 /// How far out a view round a compact body sits, and how high, in radians.
 /// Up on the first, the body sits small in the dark.
-const AROUND_DISTANCE: f32 = 0.3;
+const AROUND_DISTANCE: f32 = 0.5;
 const AROUND_PITCH: f32 = 0.45;
 /// How much of the body's offset from the middle a view round it follows.
 /// The body keeps near the middle, so half keeps it centred without the
@@ -120,9 +120,25 @@ const AROUND_SHARE: f32 = 0.5;
 /// the whirlpool in a wide picture and in a tall one, in radians: steeper in
 /// a tall pane, so the round rim fills its height instead of a thin band
 /// across the middle. And how far it sways, in radians.
-const FUNNEL_WIDTH: f32 = 0.42;
-const FUNNEL_PITCH: (f32, f32) = (0.62, 1.1);
-const FUNNEL_SWAY: f32 = 0.12;
+const FUNNEL_WIDTH: f32 = 0.47;
+const FUNNEL_PITCH: (f32, f32) = (0.92, 1.2);
+const FUNNEL_SWAY: f32 = 0.45;
+/// How long a funnel view's sway takes, in seconds, and how far below the
+/// rim it aims, in sides: down into the throat, so the arms read winding
+/// down into it. At a shallow slant from level with the rim the whirl read
+/// as a flat disc.
+const FUNNEL_PERIOD: f32 = 90.0;
+const FUNNEL_AIM: f32 = -0.05;
+
+/// A roam round the blasts: how far out it sits, how far that breathes in
+/// and out as a share of it and over how many seconds, and how high it rides
+/// and how far that swings, in radians. In close, the fireballs fill the
+/// frame and the smoke passes the lens; out, the whole volume's blasts show.
+const ROAM_DISTANCE: f32 = 0.72;
+const ROAM_BREATH: (f32, f32) = (0.2, 63.0);
+const ROAM_PITCH: (f32, f32) = (0.3, 0.3);
+/// How much faster than the idle turn a roam goes round.
+const ROAM_TURN: f32 = 1.3;
 
 /// A drag across the whole target turns the orbit this far, in radians.
 const DRAG_YAW: f32 = TAU * 0.6;
@@ -359,6 +375,7 @@ impl Camera {
             View::Follow => self.follow * FOLLOW_SHARE,
             View::Around => self.follow * AROUND_SHARE,
             View::Front => Vec3::Y * FRONT_AIM,
+            View::Funnel => Vec3::Y * FUNNEL_AIM,
             _ => Vec3::ZERO,
         };
         self.aim += (aim - self.aim) * (1.0 - (-dt / FOLLOW_EASE).exp());
@@ -413,12 +430,17 @@ impl Camera {
                 (self.turn + self.offset.x, pitch)
             }
             View::Funnel => {
-                let sway = FUNNEL_SWAY * (self.clock * TAU / 70.0).sin();
+                let sway = FUNNEL_SWAY * (self.clock * TAU / FUNNEL_PERIOD).sin();
                 let tall = ((1.0 - self.aspect) / 0.5).clamp(0.0, 1.0);
                 let slant = FUNNEL_PITCH.0 + (FUNNEL_PITCH.1 - FUNNEL_PITCH.0) * tall;
                 let bob = BOB * (self.clock * BOB_RATE * TAU).sin();
                 let pitch = (slant + bob + self.offset.y).clamp(-PITCH_LIMIT, PITCH_LIMIT);
                 (sway + self.offset.x, pitch)
+            }
+            View::Roam => {
+                let swing = ROAM_PITCH.1 * (self.clock * TAU / 47.0).sin();
+                let pitch = (ROAM_PITCH.0 + swing + self.offset.y).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+                (self.turn * ROAM_TURN + self.offset.x, pitch)
             }
             View::Orbit | View::Follow | View::Drift => {
                 let bob = 2.0 * BOB * (self.clock * BOB_RATE * 0.5 * TAU).sin();
@@ -449,6 +471,9 @@ impl Camera {
             View::Drift => DRIFT_DISTANCE,
             View::Near => NEAR_DISTANCE,
             View::Around => AROUND_DISTANCE,
+            View::Roam => {
+                ROAM_DISTANCE * (1.0 + ROAM_BREATH.0 * (self.clock * TAU / ROAM_BREATH.1).sin())
+            }
             View::Inside => 0.0,
         } * self.zoom
             * if self.calm { CALM_DISTANCE } else { 1.0 };
@@ -583,6 +608,7 @@ impl View {
             View::Wide => (0.5, 1.6),
             View::Near => (0.5, 1.5),
             View::Around => (0.5, 1.6),
+            View::Roam => (0.45, 1.5),
             // As a multiple of the field of view: in, a telephoto down the
             // field; out, a wide sweep of it.
             View::Inside => (0.55, 1.6),

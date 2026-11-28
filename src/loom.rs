@@ -22,6 +22,25 @@ use glam::{Quat, Vec3};
 /// The strands, one a slice of the spectrum.
 pub const STRANDS: usize = 12;
 
+/// How many looms run at once, each round a home of its own at a different
+/// height and depth, so the weave takes the frame instead of one knot in its
+/// middle.
+pub const LOOMS: usize = 3;
+
+/// Where each loom's home is, in sides from the middle, at a quiet passage;
+/// a loud one spreads them out by [`SPREAD`] as a share.
+const HOMES: [Vec3; LOOMS] = [
+    Vec3::new(-0.13, 0.05, -0.05),
+    Vec3::new(0.12, -0.06, 0.04),
+    Vec3::new(0.0, 0.03, 0.15),
+];
+
+/// How much further out the looms' homes and their roaming go in a loud
+/// passage, as a share: the weave spreads across the frame as the track
+/// builds and draws back in a lull. Up, a drop throws the looms to the
+/// frame's edges.
+const SPREAD: f32 = 0.7;
+
 /// How far apart the strands lie, in sides. Up, a wide flat band whose
 /// strands read one by one; down, a thick cord.
 pub const SPACING: f32 = 0.005;
@@ -83,6 +102,10 @@ const GUST_TIME: f32 = 0.3;
 /// chases the lead.
 const FOCUS_EASE: f32 = 1.5;
 
+/// How long the weave takes to spread out and draw back in, to 1/e in
+/// seconds: a build, not a beat.
+const SPREAD_EASE: f32 = 3.0;
+
 /// What the music says this step, as the loom hears it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Hearing {
@@ -95,6 +118,9 @@ pub struct Hearing {
     /// Where the pointer drags or clicks, and which way it moves, when it
     /// does: the band folds towards it.
     pub pull: Option<Vec3>,
+    /// How far the music has built, 0 in a lull to 1 at a drop: the looms
+    /// roam further from home, and their homes lie further out.
+    pub spread: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -132,6 +158,9 @@ pub struct Loom {
     strands: [Vec3; STRANDS],
     last: [Vec3; STRANDS],
     focus: Vec3,
+    /// Which loom it is, and how far the music has spread the weave, eased.
+    home: usize,
+    spread: f32,
 }
 
 impl Default for Loom {
@@ -160,10 +189,38 @@ impl Default for Loom {
             strands: [Vec3::ZERO; STRANDS],
             last: [Vec3::ZERO; STRANDS],
             focus: Vec3::ZERO,
+            home: 0,
+            spread: 0.0,
         };
         loom.strands = loom.lay();
         loom.last = loom.strands;
         loom
+    }
+}
+
+impl Loom {
+    /// Loom `k` of [`LOOMS`], starting at its own home on a heading and a
+    /// side of its own.
+    pub fn at(k: usize) -> Loom {
+        let k = k.min(LOOMS - 1);
+        let mut loom = Loom {
+            home: k,
+            ..Loom::default()
+        };
+        let turn = Quat::from_rotation_y(k as f32 * 2.1) * Quat::from_rotation_x(k as f32 * 0.7);
+        loom.centre = HOMES[k] + turn * Vec3::new(0.02, 0.0, 0.01);
+        loom.base = turn * Vec3::X;
+        loom.side = turn * Vec3::Z;
+        loom.focus = HOMES[k];
+        loom.strands = loom.lay();
+        loom.last = loom.strands;
+        loom
+    }
+
+    /// Where it roams round now, and how far.
+    fn home(&self) -> (Vec3, f32) {
+        let out = 1.0 + SPREAD * self.spread;
+        (HOMES[self.home] * out, REACH * out)
     }
 }
 
@@ -224,6 +281,8 @@ impl Loom {
         let energy = hearing.energy.map(|e| e.clamp(0.0, 1.0));
 
         let level = hearing.level.clamp(0.0, 1.0);
+        let spread = hearing.spread.clamp(0.0, 1.0);
+        self.spread += (spread - self.spread) * (1.0 - (-dt / SPREAD_EASE).exp());
         self.speed += (SPEED + MUSIC_SPEED * level - self.speed) * (1.0 - (-dt / SPEED_EASE).exp());
         self.calm -= dt;
         self.idle += dt;
@@ -239,7 +298,9 @@ impl Loom {
         }
 
         // A note folds the band, unless it's straying and has to come back.
-        let straying = self.centre.length() > REACH && self.heading().dot(self.centre) > 0.0;
+        let (home, reach) = self.home();
+        let off = self.centre - home;
+        let straying = off.length() > reach && self.heading().dot(off) > 0.0;
         let busy = self.chamfer > 0.0 || self.twist.is_some();
         let note = hearing.note[self.loudest].clamp(-1.0, 1.0);
         let moved = note - self.held;
@@ -301,11 +362,11 @@ impl Loom {
         }
 
         let heading = self.heading();
+        let (home, reach) = self.home();
+        let off = self.centre - home;
         let wanted = match hearing.pull {
             Some(pull) => Some(pull),
-            None if self.centre.length() > REACH && heading.dot(self.centre) > 0.0 => {
-                Some(-self.centre)
-            }
+            None if off.length() > reach && heading.dot(off) > 0.0 => Some(-off),
             None => None,
         };
 
@@ -445,7 +506,7 @@ mod tests {
         for step in 0..60 * 600 {
             let before = loom.heading();
             loom.advance(&music(step), DT);
-            farthest = farthest.max(loom.centre.length());
+            farthest = farthest.max(loom.centre.distance(HOMES[0]));
 
             // A fold turns it by 45 degrees at once, and a twist leaves the
             // heading where it was.

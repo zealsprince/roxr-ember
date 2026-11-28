@@ -457,6 +457,15 @@ const OPEN_AT: f32 = 0.86;
 const OPEN_SPAN: f32 = 0.4;
 const SENSITIVITY_STEP: f32 = 0.006;
 
+/// The loudness over which music counts as audibly playing, from not at all
+/// to fully, and how far that alone opens the scene. On rox's scale 0.2 is
+/// about -55 dB in the loudest bin and 0.4 about -44: a track mastered
+/// twenty or thirty dB down sits well over it. Without the floor a -35 dBFS
+/// master opened the scene not at all and read as broken. Up on the floor,
+/// a quiet master draws fuller and its hits flare harder.
+const AUDIBLE: (f32, f32) = (0.2, 0.4);
+const QUIET_FLOOR: f32 = 0.3;
+
 /// How fast a jet eases toward its slice's reading, rising then falling, in
 /// seconds. The spectrum is each FFT as it is, with no Response on it, so
 /// this is the only smoothing a jet gets: about what the pool's default
@@ -737,7 +746,12 @@ impl Mapper {
     /// or on a quiet master, all of it on a loud one.
     fn opening(&self) -> f32 {
         let full = OPEN_AT - SENSITIVITY_STEP * (self.sensitivity - 50.0);
-        smoothstep((full - OPEN_SPAN, full), self.loud)
+        let open = smoothstep((full - OPEN_SPAN, full), self.loud);
+
+        // Music that can be heard at all keeps the scene a little open, so
+        // a quiet master draws sparse and soft instead of nothing.
+        let audible = smoothstep(AUDIBLE, self.loud);
+        open.max(QUIET_FLOOR * audible)
     }
 
     /// How each jet's slice becomes one value: its loudest bin or its mean.

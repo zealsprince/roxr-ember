@@ -55,6 +55,16 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         divergence -= params.hand.x * hand_at(p);
     }
 
+    // A blast's shell: a source at its centre the solve turns into a push
+    // outward through the whole volume, falling off with the distance, so
+    // the gas already there, older blasts' smoke too, is shoved and torn.
+    for (var b = 0u; b < u32(params.tempo.z); b++) {
+        let blast = params.blasts[b];
+        let r = max(params.blast_fire[b].x, 2.0);
+        let d = distance(p, blast.xyz) / r;
+        divergence -= blast.w * exp(-d * d);
+    }
+
     // The drain draws the gas in: a sink the solve feeds from all round,
     // kept off the jets' roots so they still leave whole.
     let sink = drained(p);

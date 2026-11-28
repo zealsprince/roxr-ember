@@ -50,6 +50,12 @@ const PUFF_SMOKE: f32 = 0.3;
 // leans into the turn slowly.
 const EDDY_GRIP: f32 = 2.0;
 
+// The smoke a blast's fireball lays, at full heat. Up, every blast leaves a
+// thick cloud; down, the smoke is its jets' alone.
+const BLAST_SMOKE: f32 = 0.5;
+// How wide a lump of a fireball's boiling edge is, in cells.
+const BLAST_LUMP: f32 = 4.0;
+
 fn strength(id: vec3<i32>) -> f32 {
     return textureLoad(vorticity, clamped(id), 0).r;
 }
@@ -154,6 +160,24 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         colour = mix(colour, params.colours[e].xy, min(w * (0.3 + 2.0 * energy), 1.0));
         v += dir * max(speed - dot(v, dir), 0.0);
         near_root = max(near_root, w);
+    }
+
+    // A blast's fireball: its heat held over a ball that grows as it
+    // burns, white past 1 at the heart, and smoke in its colour that stays
+    // once the fire has cooled.
+    for (var b = 0u; b < u32(params.tempo.z); b++) {
+        let fire = params.blast_fire[b];
+        // Lumpy, so the ball boils at its edge instead of growing as a
+        // smooth sphere: the curl noise's own swirl, drifting.
+        let lump = textureSampleLevel(curl_noise, repeat, p / (8.0 * BLAST_LUMP) + vec3<f32>(0.37 * f32(b), 0.1 * params.time, 0.0), 0.0).xyz;
+        let d = distance(p, params.blasts[b].xyz) / (fire.x * (0.75 + 0.35 * length(lump)));
+        let w = exp(-d * d * d * d);
+        if (w > 0.01) {
+            heat = max(heat, fire.y * w);
+            density = max(density, BLAST_SMOKE * min(fire.y, 1.0) * w);
+            colour = mix(colour, fire.zw, min(w * 2.0 * fire.y, 1.0));
+            near_root = max(near_root, w * min(fire.y, 1.0));
+        }
     }
 
     // The pointer's hand. A click puffs glow of the nearest band's colour

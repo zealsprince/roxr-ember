@@ -22,6 +22,8 @@ struct Particle {
 // How fast a mote takes up the gas's speed, a rate a second. Up, the dust
 // streams with the gas; down, it drifts across it on its own fall.
 const MOTE_GRIP: f32 = 1.5;
+// How much faster a mote falls at a drain's mouth than at the rim.
+const MOTE_SINK: f32 = 12.0;
 // How fast a new mote fades in, a rate a second, so the dust never pops
 // into being at the edge.
 const MOTE_BIRTH: f32 = 1.2;
@@ -75,7 +77,13 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // The fall: towards the sphere's centre, or the drain's heart.
     let heart = select(-params.swirl_axis.xyz * params.drain.z / n, vec3<f32>(0.0), params.radius > 0.0);
     let towards = heart - q.position;
-    let fall = towards / max(length(towards), 1e-4) * params.motes.y;
+    var fall = towards / max(length(towards), 1e-4) * params.motes.y;
+    // In a drain with no sphere the fall quickens at the mouth, so debris
+    // spirals down it instead of circling the mouth: seen from above, the
+    // circling motes summed into one hard white ring.
+    if (params.radius <= 0.0) {
+        fall *= 1.0 + MOTE_SINK * drained(q.position * n);
+    }
 
     let gas = textureSampleLevel(velocity_in, trilinear, q.position + 0.5, 0.0).xyz / n;
     let v = mix(q.velocity, gas, 1.0 - exp(-MOTE_GRIP * dt));

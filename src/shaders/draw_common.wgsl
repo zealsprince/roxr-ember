@@ -130,6 +130,18 @@ struct Params {
     // A change of scene: x seconds since it, y how long the particles from
     // before it take to fade out, 0 for not at all.
     change: vec4<f32>,
+    // The circuit's afterglow: x how bright a trace's scaffold stays against
+    // a lit one, 0 for off; y how much of its colour the scaffold keeps; z
+    // how long a new stretch takes to fade to it, to 1/e in seconds; w how
+    // long behind a pulse's head the traces stay lit, in seconds of age.
+    afterglow: vec4<f32>,
+    // Per jet, its band's two pulses: x and z how far along the traces' age
+    // each has run, in seconds, y and w how strong each is now.
+    glows: array<vec4<f32>, 64>,
+    // The look's own hues, when the scene keeps to them: xy each stop's hue
+    // as a unit direction in Oklab's a and b, z 1 while it keeps to them, w 1
+    // for a stop with a hue of its own and 0 for a grey.
+    hues: array<vec4<f32>, 12>,
 }
 
 // The density below which particles fade faster than their count: a lone
@@ -270,6 +282,54 @@ fn oklab_rgb(lab: vec3<f32>) -> vec3<f32> {
         -1.2684380 * c.x + 2.6097574 * c.y - 0.3413194 * c.z,
         -0.0041961 * c.x - 0.7034186 * c.y + 1.7076147 * c.z,
     );
+}
+
+// Linear sRGB to Oklab.
+fn rgb_oklab(rgb: vec3<f32>) -> vec3<f32> {
+    let c = max(rgb, vec3<f32>(0.0));
+    let l = pow(0.4122214708 * c.r + 0.5363325363 * c.g + 0.0514459929 * c.b + 1e-9, 1.0 / 3.0);
+    let m = pow(0.2119034982 * c.r + 0.6806995451 * c.g + 0.1073969566 * c.b + 1e-9, 1.0 / 3.0);
+    let s = pow(0.0883024619 * c.r + 0.2817188376 * c.g + 0.6299787005 * c.b + 1e-9, 1.0 / 3.0);
+    return vec3<f32>(
+        0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+        1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+        0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+    );
+}
+
+// How near a mixed colour's hue has to lie to one of the look's own for it
+// to keep its colour, and how far off it's all grey, as the cosine of the
+// angle between them. Light of two far apart colours summed on a pixel, a
+// cover's blue and orange, comes out a pink or a violet the cover doesn't
+// hold; past these it's drawn as the grey it nearly is.
+const KEEP_NEAR: f32 = 0.9;
+const KEEP_FAR: f32 = 0.55;
+
+// `rgb`, linear, kept to the look's own hues where the scene keeps to them:
+// a hue none of them has goes towards grey, as far as it's from the nearest.
+fn faithful(rgb: vec3<f32>) -> vec3<f32> {
+    if (params.hues[0].z <= 0.0) {
+        return rgb;
+    }
+    let lab = rgb_oklab(rgb);
+    let c = length(lab.yz);
+    if (c < 1e-4) {
+        return rgb;
+    }
+
+    let way = lab.yz / c;
+    var best = -1.0;
+    for (var i = 0u; i < 12u; i++) {
+        let h = params.hues[i];
+        if (h.w > 0.0) {
+            best = max(best, dot(way, h.xy));
+        }
+    }
+    let keep = smoothstep(KEEP_FAR, KEEP_NEAR, best);
+    if (keep >= 1.0) {
+        return rgb;
+    }
+    return max(oklab_rgb(vec3<f32>(lab.x, lab.yz * keep)), vec3<f32>(0.0));
 }
 
 // Heat to colour for gas of colour `ab` (Oklab's a and b): a deep shade of

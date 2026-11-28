@@ -167,6 +167,16 @@ struct Params {
     // dimming, the same for every jet: none once the music stops, when the
     // gas settles on its own.
     extras: array<vec4<f32>, 64>,
+    // The blasts: xyz each one's centre in cells, w how hard its shell pushes
+    // now, as divergence a second; and its fireball: x its radius in cells, y
+    // how hot it burns, zw its colour as Oklab's a and b.
+    blasts: array<vec4<f32>, 12>,
+    blast_fire: array<vec4<f32>, 12>,
+    // x unused; y 0 while music plays, a half once it has stopped, when a
+    // slot the thinning stream leaves empty keeps the particle flying in it,
+    // and 1 once nothing is thrown at all, when every slot does; z how many
+    // blasts there are.
+    tempo: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;

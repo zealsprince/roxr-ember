@@ -182,8 +182,8 @@ const MOTE_WEIGHT: f32 = 0.12;
 const MOTE_TWINKLE: f32 = 2.0;
 /// A meter bar's half width, in sides, and how bright a lit segment glows.
 /// Up on the glow, the bars outshine the smoke off them.
-const BAR_WIDTH: f32 = 0.016;
-const BAR_GLOW: f32 = 1.5;
+const BAR_WIDTH: f32 = 0.022;
+const BAR_GLOW: f32 = 1.0;
 /// How far round a hovering pointer the particles light up, as a share of
 /// the picture's height. The glow's strength is the particles' shader's.
 const HOVER_REACH: f32 = 0.07;
@@ -253,6 +253,17 @@ const CHANGE_DIP: f32 = 1.0;
 /// out over the second.
 const CHANGE_HAZE: f32 = 4.0;
 const CHANGE_OLD: f32 = 0.8;
+
+// The circuit's afterglow. How bright a trace's scaffold stays against a lit
+// one, and how much of its colour it keeps; how long a newly laid stretch
+// takes to fade to it, to 1/e in seconds; and how long the stretch a pulse
+// has passed stays lit behind its head, in seconds of the traces' age. Up on
+// the first two, the old structure competes with what's lit; up on the
+// last, a pulse lights a long reach of its band's traces at once.
+const AFTERGLOW_SCAFFOLD: f32 = 0.1;
+const AFTERGLOW_CHROMA: f32 = 0.2;
+const AFTERGLOW_FRESH: f32 = 2.5;
+const AFTERGLOW_TAIL: f32 = 3.0;
 
 // The backdrop. Text sits over it at partial opacity, so the scene there is
 // dimmer and softer: fainter strands over a fuller veil, fewer white-hot
@@ -335,6 +346,10 @@ struct Style {
     roots: Roots,
     /// How bright the head's core burns. 0 for no core.
     core: f32,
+    /// How much of the light round it the smoke scatters, as a multiple of
+    /// the shared albedo. Down, smoke is dark and only shows against what
+    /// glows behind it.
+    albedo: f32,
     /// Multiples of the particles' weight, the gas's emission, the veil
     /// and the bloom, and the vignette itself.
     particles: f32,
@@ -444,6 +459,7 @@ impl Style {
             lit: false,
             roots: Roots::Sphere,
             core: 0.0,
+            albedo: 1.0,
             particles: 1.0,
             emission: 1.0,
             veil: 1.0,
@@ -489,8 +505,12 @@ impl Style {
                 // veil would fill the frame with a coloured fog; dimmed, the
                 // smoke reads as strands, dark but where a hit lit it. Up,
                 // the frame fogs over; down, the smoke is strands alone.
-                emission: 0.45,
-                veil: 0.45,
+                emission: 0.7,
+                veil: 0.8,
+                // Lighter particles: the smoke is the gas's own soft sheets
+                // with the particles drawing their folds, where at full
+                // weight the particles' grain was the smoke.
+                particles: 0.6,
                 // A lower knee, so the dark smoke off a quiet bar still shows
                 // its strands instead of sinking whole into the dark.
                 knee: 0.3,
@@ -653,17 +673,16 @@ impl Style {
                 },
                 ..shared
             },
-            // Fine hairs: high contrast and little bloom, so a fibre stays a
-            // line and doesn't melt into a glow; the knee sinks the loose
-            // scatter so only threads show, a fibre's growing end burns,
-            // and the highs make them glint along their length.
+            // Fine strings: high contrast and little bloom, so a fibre stays
+            // a line and doesn't melt into a glow; the knee sinks the loose
+            // scatter so only threads show, and the highs make them glint
+            // along their length.
             Mode::Fibres => Style {
                 roots: Roots::None,
-                // The focus on the bursts the music is throwing, the
-                // fibres in front and behind turning to soft light, as a
-                // macro lens sees hair. Up, only a few fibres stay lines.
+                // The focus on the middle of the strings, those nearer and
+                // further softening, as a macro lens sees thread.
                 depth: Some(Depth {
-                    subject: Subject::Jets,
+                    subject: Subject::Ahead(0.6),
                     aperture: 0.04,
                 }),
                 particles: 1.1,
@@ -674,7 +693,6 @@ impl Style {
                 veil: 0.5,
                 vignette: 0.3,
                 shimmer: 0.3,
-                tip: (1.5, 0.1),
                 print: Print {
                     ink: 2.2,
                     bleed: 0.25,
@@ -690,6 +708,30 @@ impl Style {
                 particles: 0.8,
                 bloom: 0.0,
                 vignette: 0.15,
+                // The plumes have the volume nearly to its faces.
+                fade: (0.42, 0.49),
+                ..shared
+            },
+            // Fire: the gas's own glow is the fireball, so it burns hotter
+            // than any other scene's and blooms, and the jets' roots burn
+            // white as they leave the blast's heart.
+            Mode::Blasts => Style {
+                roots: Roots::Jets,
+                // Smoke is soot: it scatters little and shows dark against
+                // the fire behind it.
+                albedo: 0.25,
+                emission: 1.8,
+                bloom: 1.0,
+                white: 1.3,
+                // The fire is the gas's own glow; the particles only draw the
+                // fireball's torn skin and the jets' tongues over it. Heavier,
+                // they read as tissue.
+                particles: 0.45,
+                veil: 0.3,
+                print: Print {
+                    bleed: 0.5,
+                    ..Print::SHARED
+                },
                 ..shared
             },
         }
@@ -742,6 +784,9 @@ struct Params {
     dof_layers: [f32; 4],
     dof_scale: [f32; 4],
     change: [f32; 4],
+    afterglow: [f32; 4],
+    glows: [[f32; 4]; MAX_EMITTERS],
+    hues: [[f32; 4]; crate::theme::STOPS],
 }
 
 /// A 2D image a pass writes and later passes sample.
@@ -1235,6 +1280,11 @@ pub struct Render {
     motes: bool,
     /// The pointer's hand, for the glow round a hovering pointer.
     touch: crate::hand::Touch,
+    /// The circuit's afterglow, as [`crate::sim::Sim::glows`] gives it, and
+    /// whether the sim holds its particles through a pause, when their age
+    /// no longer says when they were laid.
+    glows: Option<[[f32; 4]; MAX_EMITTERS]>,
+    resting: bool,
 
     /// The Depth of Field setting's strength, 0 for off; the focus's
     /// distance along the line of sight, eased after what it's on; and the
@@ -1414,6 +1464,8 @@ impl Render {
             sparks: false,
             motes: false,
             touch: crate::hand::Touch::default(),
+            glows: None,
+            resting: false,
             depth: 0.0,
             focus_depth: 0.0,
             aperture: 0.0,
@@ -1518,6 +1570,8 @@ impl Render {
         self.set_sparks(sim.sparks_flying());
         self.motes = sim.motes_fly();
         self.touch = sim.touching();
+        self.glows = sim.glows();
+        self.resting = sim.resting();
     }
 
     /// The kicks travelling down the trails as [`crate::sim::Sim::waves`]
@@ -2177,7 +2231,7 @@ impl Render {
                 extinction * haze,
                 (EMISSION + FLASH_EMISSION * flash) * style.emission * calm.emission * haze,
                 VENT_LIGHT,
-                ALBEDO,
+                ALBEDO * style.albedo,
             ],
             flame: [
                 EMISSION_EXPONENT,
@@ -2273,9 +2327,15 @@ impl Render {
                 HOVER_REACH,
             ],
             space: [style.repeat, style.sight, near.0, near.1],
+            // A held particle's age goes round with the ring, so a line's
+            // burning tip would flash along every old trace in a pause.
             extra: [
                 style.shimmer * calm.shimmer * high,
-                style.tip.0 * calm.tip,
+                if self.resting {
+                    0.0
+                } else {
+                    style.tip.0 * calm.tip
+                },
                 style.tip.1,
                 0.0,
             ],
@@ -2293,6 +2353,17 @@ impl Render {
             ],
             dof_scale: [0.0; 4],
             change: [old[0], old[1], 0.0, 0.0],
+            afterglow: match self.glows {
+                Some(_) => [
+                    AFTERGLOW_SCAFFOLD * calm.particles.sqrt(),
+                    AFTERGLOW_CHROMA,
+                    AFTERGLOW_FRESH,
+                    AFTERGLOW_TAIL,
+                ],
+                None => [0.0; 4],
+            },
+            glows: self.glows.unwrap_or([[0.0; 4]; MAX_EMITTERS]),
+            hues: self.look.hues(),
         }
     }
 

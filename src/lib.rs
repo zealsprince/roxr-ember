@@ -5,6 +5,7 @@
 
 pub mod auto;
 pub mod beat;
+pub mod blasts;
 pub mod camera;
 pub mod circuit;
 pub mod cover;

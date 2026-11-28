@@ -742,6 +742,15 @@ fn stress(gpu: &Gpu, seconds: f32) {
             }),
         ),
         (
+            "blasts, full, pulse 1 every other step",
+            Mode::Blasts,
+            Box::new(move |i, _| Drive {
+                pulse: if i.is_multiple_of(2) { 1.0 } else { 0.0 },
+                high_pulse: if i.is_multiple_of(3) { 1.0 } else { 0.0 },
+                ..full
+            }),
+        ),
+        (
             "jets wormhole, features on, full, pulse 1 every other step",
             Mode::Jets,
             Box::new(move |i, _| Drive {

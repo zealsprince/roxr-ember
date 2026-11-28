@@ -48,11 +48,12 @@ const USAGE: &str = "usage: roxr-ember-preview [FILE] [--mute] [--no-audio-devic
        roxr-ember-preview FILE --row SECONDS
 LOOK:  [--cover IMAGE | --no-cover] [--palette #ACCENT,#HIGHLIGHT[,#BACKGROUND][@SECONDS]]... [--colours cover|palette|own]
        [--mode MODE] [--no-beat] [--no-spectrum] [--reduce peak|mean] [--set KEY=VALUE[@SECONDS]]...
-MODE:  jets|row|vortex|rings|head|ribbons|loom|circuit|fibres|ink
+MODE:  jets|row|vortex|rings|head|ribbons|loom|circuit|fibres|ink|blasts
 KEY:   mode (auto or a MODE), colours (cover, palette, own), colour_range (faithful, wide),
-       ground (theme, dark), wild (0 to 100), sensitivity (0 to 100), stillness (0 to 100),
+       ground (theme, dark), wild (0 to 100), stillness (0 to 100),
        trail_colour (note, band), trail_length (0 to 100), pulse (0 to 100), sparks (0 to 100),
-       emitter_drift (0 to 100), camera_drift (true or false), depth_of_field (off, soft, strong)
+       emitter_drift (0 to 100), camera_drift (true or false), depth_of_field (off, soft, strong),
+       afterglow (true or false)
 GESTURE: hover@S=X,Y  click@S=X,Y  stir@S=X,Y,X2,Y2,SECONDS  orbit@S=X,Y,X2,Y2,SECONDS
        scroll@S=LINES  reset@S  leave@S";
 

@@ -30,10 +30,8 @@ pub const PULSE: f32 = 50.0;
 pub const SPARKS: f32 = 50.0;
 pub const SPARKS_DEFAULT: f32 = 30.0;
 
-/// Sensitivity's middle, where the scene opens fully at a mastered track's
-/// loudness, and Stillness's, a moderate stilling of the bands not being
-/// hit, both the defaults.
-pub const SENSITIVITY: f32 = 50.0;
+/// Stillness's middle, a moderate stilling of the bands not being hit, and
+/// its default.
 pub const STILLNESS: f32 = 50.0;
 /// Emitter Drift's default, a slight wander, and the value it's measured
 /// against: at this much the sim's roots wander as far as it's tuned for.
@@ -97,11 +95,9 @@ pub struct Settings {
     pub range: ColourRange,
     /// What the scene lies on: the theme's ground, or the dark.
     pub ground: Ground,
-    /// Calm to Wild, 0 to 100.
+    /// Calm to Wild, 0 to 100: how hard the music moves the scene, and how
+    /// loud it has to be to open it fully.
     pub wild: f32,
-    /// Sensitivity, 0 to 100: how loud the music has to be for the scene to
-    /// open fully.
-    pub sensitivity: f32,
     /// Stillness, 0 to 100: how hard a band that isn't being hit stills its
     /// gas, none at 0.
     pub stillness: f32,
@@ -118,6 +114,9 @@ pub struct Settings {
     /// Whether the camera moves on its own between drags.
     pub drift: bool,
     pub depth: DepthOfField,
+    /// Whether Circuit's traces stay as a dim scaffold that lights again
+    /// where its band is hit.
+    pub afterglow: bool,
 }
 
 impl Default for Settings {
@@ -129,7 +128,6 @@ impl Default for Settings {
             range: ColourRange::Faithful,
             ground: Ground::Theme,
             wild: WILD,
-            sensitivity: SENSITIVITY,
             stillness: STILLNESS,
             trail: TrailColour::Note,
             trails: TRAILS,
@@ -138,6 +136,7 @@ impl Default for Settings {
             emitter_drift: EMITTER_DRIFT,
             drift: true,
             depth: DepthOfField::Soft,
+            afterglow: false,
         }
     }
 }
@@ -147,6 +146,16 @@ impl Settings {
     /// Wild, halving towards Calm and doubling towards Wild.
     pub fn response(&self) -> f32 {
         2f32.powf((self.wild.clamp(0.0, 100.0) - WILD) / WILD)
+    }
+
+    /// How loud the music has to be for the scene to open fully, 0 to 100,
+    /// 50 at a mastered track's loudness: Calm to Wild again. Towards Wild
+    /// a quiet master opens the scene too, as Wild lifts a quiet passage;
+    /// towards Calm only loud music does. Sensitivity was a setting of its
+    /// own, but it moved the same thing a person reaches for Calm to Wild
+    /// for, and two sliders for one wish were one too many.
+    pub fn sensitivity(&self) -> f32 {
+        self.wild.clamp(0.0, 100.0)
     }
 
     /// How long the trails last against how Ember drew them before the
@@ -176,18 +185,18 @@ impl Settings {
         sim.set_persistence(self.persistence());
         sim.set_beat(self.beat());
         sim.set_sparks(self.sparks.clamp(0.0, 100.0) / SPARKS);
+        sim.set_afterglow(self.afterglow);
     }
 
     /// One line for the log saying every setting.
     pub fn describe(&self) -> String {
         format!(
-            "mode {}, colours from {} {}, ground {}, calm to wild {:.0}, sensitivity {:.0}, stillness {:.0}, trail colour by {}, trail length {:.0}, beat pulse {:.0}, sparks {:.0}, emitter drift {:.0}, camera drift {}, depth of field {}",
+            "mode {}, colours from {} {}, ground {}, calm to wild {:.0}, stillness {:.0}, trail colour by {}, trail length {:.0}, beat pulse {:.0}, sparks {:.0}, emitter drift {:.0}, camera drift {}, depth of field {}, circuit afterglow {}",
             if self.auto { "auto" } else { self.mode.name() },
             self.colours.name(),
             self.range.name(),
             self.ground.name(),
             self.wild,
-            self.sensitivity,
             self.stillness,
             self.trail.name(),
             self.trails,
@@ -195,7 +204,8 @@ impl Settings {
             self.sparks,
             self.emitter_drift,
             if self.drift { "on" } else { "off" },
-            self.depth.name()
+            self.depth.name(),
+            if self.afterglow { "on" } else { "off" }
         )
     }
 }
@@ -268,7 +278,6 @@ impl Chosen {
                     .as_str()
                     .and_then(ColourRange::from_name)
                     .map(|range| self.picked.range = range),
-                "sensitivity" => number(value).map(|v| self.picked.sensitivity = v),
                 "stillness" => number(value).map(|v| self.picked.stillness = v),
                 "emitter_drift" => number(value).map(|v| self.picked.emitter_drift = v),
                 "ground" => value
@@ -290,6 +299,7 @@ impl Chosen {
                     })
                     .map(|sparks| self.picked.sparks = sparks),
                 "camera_drift" => value.as_bool().map(|on| self.picked.drift = on),
+                "afterglow" => value.as_bool().map(|on| self.picked.afterglow = on),
                 "depth_of_field" => value
                     .as_str()
                     .and_then(DepthOfField::from_name)
@@ -384,7 +394,7 @@ mod tests {
     fn a_whole_set_reaches_every_setting() {
         let mut chosen = Chosen::default();
         chosen.take(&values(
-            r#"{"mode":"ink","colours":"own","colour_range":"wide","ground":"dark","wild":80.0,"sensitivity":30,"stillness":0,"trail_colour":"band","trail_length":20,"pulse":0,"sparks":70,"emitter_drift":60,"camera_drift":false,"depth_of_field":"strong"}"#,
+            r#"{"mode":"ink","colours":"own","colour_range":"wide","ground":"dark","wild":80.0,"stillness":0,"trail_colour":"band","trail_length":20,"pulse":0,"sparks":70,"emitter_drift":60,"camera_drift":false,"depth_of_field":"strong","afterglow":true}"#,
         ));
 
         assert_eq!(
@@ -396,7 +406,6 @@ mod tests {
                 range: ColourRange::Wide,
                 ground: Ground::Dark,
                 wild: 80.0,
-                sensitivity: 30.0,
                 stillness: 0.0,
                 trail: TrailColour::Band,
                 trails: 20.0,
@@ -405,6 +414,7 @@ mod tests {
                 emitter_drift: 60.0,
                 drift: false,
                 depth: DepthOfField::Strong,
+                afterglow: true,
             }
         );
     }

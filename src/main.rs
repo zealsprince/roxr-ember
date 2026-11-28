@@ -312,7 +312,7 @@ impl Ember {
             depth
         });
         self.settings.steer(&mut self.sim, &mut self.theme);
-        self.wire.set_sensitivity(self.settings.sensitivity);
+        self.wire.set_sensitivity(self.settings.sensitivity());
         if calm {
             self.sim.set_sparks(0.0);
             self.sim.set_beat(self.settings.beat() * CALM_BEAT);

@@ -245,7 +245,14 @@ fn vs(@builtin(vertex_index) vertex: u32) -> Out {
         w *= 1.0 + HOVER_GLOW * params.hand.z * exp(-d * d);
     }
 
-    let ab = unpack2x16float(q.colour);
+    var ab = unpack2x16float(q.colour);
+    // The circuit's afterglow: a trace dims and greys to its scaffold as it
+    // ages and lights again where its band's pulses run along it.
+    if (params.afterglow.x > 0.0) {
+        let lit = min(afterglow_at(vertex / 2u, q.colour), 1.5);
+        w *= params.afterglow.x + (1.0 - params.afterglow.x) * lit;
+        ab *= mix(params.afterglow.y, 1.0, min(lit, 1.0));
+    }
     var hue = ramp(params.particle.w + ROOT_RAMP * heat, ab);
     if (params.scene.y > 0.5) {
         let l = textureSampleLevel(light, filtered, q.position + 0.5, 0.0).xy;
@@ -253,6 +260,33 @@ fn vs(@builtin(vertex_index) vertex: u32) -> Out {
     }
     out.colour = vec4<f32>(hue * w, w);
     return out;
+}
+
+// How far ahead of a pulse's head the traces start to light, in seconds of
+// their age: its leading edge. Up, a soft dawn runs ahead of it; down, a
+// hard front.
+const PULSE_EDGE: f32 = 0.4;
+
+// How lit particle `i` is by the afterglow, 0 its scaffold: newly laid, or
+// passed by one of its band's pulses, brightest at the pulse's head and
+// fading back along the stretch it has run.
+fn afterglow_at(i: u32, colour: u32) -> f32 {
+    let age = age_at(i);
+    let jet = (colour & 7u) | ((colour >> 16u) & 7u) << 3u;
+    let g = params.glows[min(jet, 63u)];
+
+    var lit = exp(-age / params.afterglow.z);
+    for (var k = 0u; k < 2u; k++) {
+        let front = select(g.x, g.z, k == 1u);
+        let strength = select(g.y, g.w, k == 1u);
+        if (strength <= 0.0) {
+            continue;
+        }
+        let ahead = age - front;
+        let shape = select(exp(ahead / params.afterglow.w), exp(-(ahead / PULSE_EDGE) * (ahead / PULSE_EDGE)), ahead > 0.0);
+        lit += strength * shape;
+    }
+    return lit;
 }
 
 // How much brighter the gas right under a hovering pointer is. Up, the

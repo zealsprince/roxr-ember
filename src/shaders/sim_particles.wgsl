@@ -86,7 +86,7 @@ const FRAY: f32 = 0.15;
 // top: the rest leaves from the top as any jet does. Up, the bars are
 // columns of rising light and the smoke off their tops thins; down, the
 // bars go dim and the jets leave from their tops alone.
-const BAR_SHARE: f32 = 0.55;
+const BAR_SHARE: f32 = 0.75;
 // How fast the gas leaves a bar's floor and its top, as shares of the jet's
 // speed. The bar's own push carries it on.
 const BAR_RISE: vec2<f32> = vec2<f32>(0.1, 0.7);
@@ -328,77 +328,56 @@ fn line(e: u32, local: f32, r: vec3<f32>, energy: f32, dir: vec3<f32>, t1: vec3<
 // way at all and streaks it out from the middle, which beaded every line.
 const STILL: f32 = 3e-5;
 
-// How far in from its burst a fibre starts, in sides, so a burst's fibres
-// don't all pile into one white knot at its heart.
-const FIBRE_START: f32 = 0.012;
-// How tightly a fibre curls, at its straightest and its tightest, in turns
-// of a radian per side of its length. Up, the fibres hook and coil; down,
-// they're straight spokes.
-const FIBRE_CURL: vec2<f32> = vec2<f32>(5.0, 22.0);
-// How much of a fibre's length it takes to fade in from its root.
-const FIBRE_ROOT: f32 = 0.3;
-// How much a fibre's length differs from its burst's reach, as a share
-// either way. Up, a ragged spray; zero, an even ball.
-const FIBRE_RAGGED: f32 = 0.45;
+// How far a pulse opens a string's braid, as a multiple of its thickness,
+// how far it throws the string aside, in sides, and how much brighter it
+// lights the fibres it passes. Up on the second, a hit plucks the string
+// into a visible kink that runs along it.
+const STRING_OPEN: f32 = 2.5;
+const STRING_THROW: f32 = 0.02;
+const STRING_LIGHT: f32 = 5.0;
+// How slowly the braid turns along its length, in turns a second.
+const STRING_TURN: f32 = 0.05;
+// How much of a string's length fades in at either anchor.
+const STRING_END: f32 = 0.06;
 
-// A point `s` sides along an arc leaving along `d`, curling about `k` at
-// `curl` radians a side.
-fn curl_arc(d: vec3<f32>, k: vec3<f32>, curl: f32, s: f32) -> vec3<f32> {
-    if (abs(curl) < 1e-3) {
-        return d * s;
-    }
-    let a = curl * s;
-    return d * (sin(a) / curl) + cross(k, d) * ((1.0 - cos(a)) / curl);
-}
-
-// A particle of a burst's fibres: each fibre a curved arc out of the burst,
-// its tip moving out along it fast at first and slowing, and the particles
-// a step lays lying along the stretch the tip moved, so the fibre grows from
-// its root to its end as one unbroken thread. Every fibre's direction, curl
-// and length come from the burst's seed, so they're the same each step.
+// A particle of a fibre strung along its bundle: a curve from one anchor
+// to the other bending through the sag, the fibre wound round it in a braid,
+// and where one of the bundle's pulses is passing, the braid opened, the
+// string thrown aside and the fibre lit. Laid whole every step at `local`
+// along it, so neighbours along the fibre stay neighbours.
 fn fibre(e: u32, local: f32, r: vec3<f32>, energy: f32) -> Particle {
     var q: Particle;
     let n = f32(params.n);
-    let trail = params.trails[e];
-    let lean = params.sides[e];
+    let a = params.trails[e].xyz / n;
+    let c = params.sides[e].xyz / n;
+    let b = params.origins[e].xyz / n;
+    // Jittered within its own gap along the fibre, or every step would lay
+    // its particles on the last step's points and the fibre would bead.
+    let slice = f32((params.particles + params.lifetime - 1u) / params.lifetime);
+    let gap = 1.0 / max(slice * params.colours[e].w, 1.0);
+    let s = clamp(local + (r.x - 0.5) * gap, 0.0, 1.0);
 
-    let count = max(params.seed.z, 1.0);
-    let f = min(floor(local * count), count - 1.0);
-    let seed = u32(trail.y);
-    let h = random3(vec3<u32>(seed, u32(f), 0xf1b3u));
-    let g = random3(vec3<u32>(seed, u32(f), 0x2c91u));
+    let point = (1.0 - s) * (1.0 - s) * a + 2.0 * s * (1.0 - s) * c + s * s * b;
+    let along = normalize(2.0 * (1.0 - s) * (c - a) + 2.0 * s * (b - c) + vec3<f32>(1e-6, 0.0, 0.0));
+    let side = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(along.y) > 0.9);
+    let first = normalize(cross(along, side));
+    let second = cross(along, first);
 
-    // Its way out: any way at all, leaning towards the burst's own.
-    let z = 2.0 * h.x - 1.0;
-    let around = 6.2831853 * h.y;
-    let anyway = vec3<f32>(sqrt(max(1.0 - z * z, 0.0)) * cos(around), z, sqrt(max(1.0 - z * z, 0.0)) * sin(around));
-    let d = normalize(mix(lean.xyz, anyway, lean.w) + vec3<f32>(1e-4, 0.0, 0.0));
-    // The line it curls about, square to its way: off a random line, or off
-    // a fixed one when the random one happens to lie along its way.
-    let other = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(d.y) > 0.9);
-    let skew = cross(d, other + (g - 0.5));
-    let k = select(normalize(cross(d, other)), skew / max(length(skew), 1e-9), length(skew) > 1e-3);
-    let curl = mix(FIBRE_CURL.x, FIBRE_CURL.y, h.z * h.z) * select(-1.0, 1.0, g.x > 0.5);
-    let reach = trail.z * (1.0 + FIBRE_RAGGED * (2.0 * g.y - 1.0));
+    // The two pulses where this particle lies, each a bump round its head.
+    let p = params.bends[e];
+    let width = params.seed.w;
+    let x = (s - p.x) / width;
+    let y = (s - p.z) / width;
+    let pulse = p.y * exp(-x * x) + p.w * exp(-y * y);
 
-    // Where the tip was a step ago and is now, and this particle between.
-    let tau = max(trail.w, 1e-3);
-    let now = trail.x;
-    let before = max(now - params.dt, 0.0);
-    let s = FIBRE_START + reach * mix(1.0 - exp(-before / tau), 1.0 - exp(-now / tau), r.x);
+    let turn = params.trails[e].w + 6.2831853 * (params.seed.z * s + STRING_TURN * params.time);
+    let radius = params.sides[e].w / n * (1.0 + STRING_OPEN * pulse);
+    let hair = (first * (r.y - 0.5) + second * (r.z - 0.5)) * params.seed.y / n;
+    q.position = point + (first * cos(turn) + second * sin(turn)) * radius + second * (STRING_THROW * pulse) + hair;
 
-    let thick = params.seed.y / n;
-    let other_way = normalize(cross(d, k));
-    let fuzz = (k * (r.y - 0.5) + other_way * (r.z - 0.5)) * thick;
-
-    let centre = params.origins[e].xyz / n;
-    q.position = centre + curl_arc(d, k, curl, s) + fuzz;
-    q.position += drifted(q.position, r.x);
-    q.velocity = vec3<f32>(0.0);
-    // A fibre fades in from its root, so a burst's heart isn't a knot of
-    // every fibre's start.
-    let root = smoothstep(0.0, FIBRE_ROOT * reach, s - FIBRE_START);
-    q.energy = energy * (0.7 + 0.6 * g.z) * root * params.shapes[e].w;
+    let ends = smoothstep(0.0, STRING_END, s) * smoothstep(1.0, 1.0 - STRING_END, s);
+    q.velocity = along * STILL;
+    q.energy = energy * (1.0 + STRING_LIGHT * pulse) * ends * params.shapes[e].w;
     q.colour = pack2x16float(params.colours[e].xy);
     return outside_dies(q);
 }
@@ -469,9 +448,15 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
-    if (params.frame % params.lifetime == i % params.lifetime) {
-        particles[i] = spawn(i);
-        return;
+    // Once the music stops, a slot the thinning stream leaves empty keeps
+    // the particle already flying in it, and once nothing is thrown at all
+    // every slot does, so a pause's gas lives on as long as it glows.
+    if (params.frame % params.lifetime == i % params.lifetime && params.tempo.y < 0.75) {
+        let born = spawn(i);
+        if (born.energy > 0.0 || params.tempo.y < 0.25) {
+            particles[i] = born;
+            return;
+        }
     }
 
     var q = particles[i];
@@ -526,7 +511,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var pace = 1.0;
     if (still > 0.0) {
         pace = 1.0 - STILL_SLOW * min(still, 1.0) * params.extras[thrower].z;
-        let ab = unpack2x16float(q.colour) * exp(-STILL_GREY * still * dt);
+        // Once the music stops the gas settles on its own and keeps its
+        // colour as it dims, rather than every band going grey at once.
+        let ab = unpack2x16float(q.colour) * exp(-STILL_GREY * still * params.extras[thrower].w * dt);
         q.colour = with_jet(ab, thrower);
     }
 

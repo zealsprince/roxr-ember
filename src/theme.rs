@@ -92,6 +92,12 @@ const CIRCUIT_HUES: [f32; STOPS] = [
 const FIBRE_HUES: [f32; STOPS] = [
     60.0, 65.0, 70.0, 75.0, 80.0, 90.0, 200.0, 215.0, 230.0, 245.0, 255.0, 265.0,
 ];
+/// The blasts are fire: gold and orange for the bass, red and crimson
+/// through the middle, magenta and a hot blue-violet at the top, as burning
+/// metals colour a flame.
+const BLAST_HUES: [f32; STOPS] = [
+    75.0, 62.0, 50.0, 40.0, 30.0, 22.0, 12.0, 0.0, 345.0, 325.0, 295.0, 270.0,
+];
 /// How much of the chroma sRGB holds the fibres' own colours take. Down,
 /// they go to silver and pale gold; at 1, as vivid as the other modes'.
 const FIBRE_CHROMA: f32 = 0.6;
@@ -354,6 +360,7 @@ impl Look {
             Mode::Loom => LOOM_HUES,
             Mode::Circuit => CIRCUIT_HUES,
             Mode::Fibres => FIBRE_HUES,
+            Mode::Blasts => BLAST_HUES,
         };
         let chroma = if mode == Mode::Fibres {
             FIBRE_CHROMA
@@ -374,6 +381,24 @@ impl Look {
             back,
             ..Look::DEFAULT
         }
+    }
+
+    /// The look's own hues for the draw to keep a mixed colour to, as
+    /// `hues` in `draw_common.wgsl`: each stop's hue as a unit direction in
+    /// Oklab's a and b, 1 for keeping to them, and 1 for a stop with a hue
+    /// of its own. All zero for a look that doesn't keep to its colours,
+    /// Ember's own and Wide, whose spectra are every hue already.
+    pub fn hues(&self) -> [[f32; 4]; STOPS] {
+        if !self.straight {
+            return [[0.0; 4]; STOPS];
+        }
+        self.jets.map(|rgb| {
+            let lab = oklab(rgb);
+            let ab = glam::Vec2::new(lab.y, lab.z);
+            let chroma = ab.length();
+            let way = ab / chroma.max(1e-6);
+            [way.x, way.y, 1.0, if chroma > CHROMA.0 { 1.0 } else { 0.0 }]
+        })
     }
 
     /// How bright the gas a jet at `at` along the spectrum throws is, against
