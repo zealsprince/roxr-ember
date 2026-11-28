@@ -5,6 +5,10 @@
 //! idle motion. Scroll moves the eye in and out, within limits each view
 //! sets, and stays where it's left until a click of the middle or right
 //! button with no drag puts it back.
+//!
+//! One view is inside the volume: the eye glides forward through a field
+//! that repeats across the volume's faces, a drag looks round, and scroll
+//! narrows or widens the view instead of moving the eye.
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
@@ -67,11 +71,49 @@ const FOLLOW_EASE: f32 = 1.4;
 const FRONT_WIDTH: f32 = 0.52;
 const FRONT_AIM: f32 = -0.03;
 
-/// How low a wide view rides over the middle, in radians, and how far out.
-/// Low, so a cord climbing reads as climbing; close, so cords roaming the
-/// volume run off the frame's edges.
-const WIDE_PITCH: f32 = 0.22;
-const WIDE_DISTANCE: f32 = 0.78;
+/// How low a wide view rides over the middle, in a wide picture and a tall
+/// one, in radians, and how far either side of the middle it keeps across
+/// the width, in sides. Low in a wide pane, so a cord climbing reads as
+/// climbing; steeper in a square or tall one, so the cords' roaming disc
+/// fills its height. The width is the cords' roaming reach, so they run off
+/// the frame's edges.
+const WIDE_PITCH: (f32, f32) = (0.22, 0.85);
+const WIDE_WIDTH: f32 = 0.34;
+/// How far above and below the middle a wide view keeps in a pane taller
+/// than it's wide, in sides: there it comes in to fill the height with the
+/// cords' disc and lets them run off the sides, as they run off a wide
+/// pane's.
+const WIDE_HEIGHT: f32 = 0.4;
+
+/// Inside the volume: how fast the eye glides at rest and what the level
+/// adds, in sides a second, and how long the speed takes to follow, to 1/e
+/// in seconds. Up, the field streams past; down, it drifts.
+const GLIDE: f32 = 0.035;
+const LEVEL_GLIDE: f32 = 0.035;
+const GLIDE_EASE: f32 = 2.0;
+/// How far down it looks, in radians, and how fast its way swings round,
+/// as a share of the idle turn. Down on the first, it looks along the
+/// layers and they flatten to lines; up, it looks down on them as on a city.
+const INSIDE_PITCH: f32 = 0.85;
+const INSIDE_TURN: f32 = 1.5;
+/// Its field of view, and how far ahead its aim sits, in sides.
+const INSIDE_FOV: f32 = 1.05;
+const INSIDE_AIM: f32 = 0.2;
+
+/// How far out a near view orbits and how high, in radians: close and low,
+/// so a field filling the volume runs off every edge of the frame.
+const NEAR_DISTANCE: f32 = 0.6;
+const NEAR_PITCH: f32 = 0.28;
+
+/// How far out a view round a compact body sits, and how high, in radians.
+/// Up on the first, the body sits small in the dark.
+const AROUND_DISTANCE: f32 = 0.3;
+const AROUND_PITCH: f32 = 0.45;
+/// How much of the body's offset from the middle a view round it follows.
+/// The body keeps near the middle, so half keeps it centred without the
+/// camera trailing a lap behind its turns; at 1 the frame swung after
+/// every fold.
+const AROUND_SHARE: f32 = 0.5;
 
 /// How far either side of the middle a funnel view keeps across the width,
 /// in sides: the whirlpool's rim and a little of its spray. Its slant over
@@ -137,6 +179,10 @@ pub struct Camera {
     /// has sent it.
     zoom: f32,
     zoom_to: f32,
+    /// Inside the volume: where the eye is, carried round the repeat, and
+    /// how fast it glides.
+    travel: Vec3,
+    glide: f32,
 }
 
 impl Camera {
@@ -160,6 +206,8 @@ impl Camera {
             drift: true,
             zoom: 1.0,
             zoom_to: 1.0,
+            travel: Vec3::new(0.0, 0.03, 0.0),
+            glide: GLIDE,
         };
         camera.place();
         camera
@@ -233,8 +281,19 @@ impl Camera {
             }
         }
 
+        // Inside, the eye glides on along its way through the repeat.
+        if self.view == View::Inside && self.drift {
+            let level = drive.level.clamp(0.0, 1.0);
+            self.glide +=
+                (GLIDE + LEVEL_GLIDE * level - self.glide) * (1.0 - (-dt / GLIDE_EASE).exp());
+            let yaw = self.turn * INSIDE_TURN;
+            let ahead = Vec3::new(-yaw.sin(), 0.0, -yaw.cos());
+            self.travel = repeat(self.travel + ahead * self.glide * dt);
+        }
+
         let aim = match self.view {
             View::Follow => self.follow * FOLLOW_SHARE,
+            View::Around => self.follow * AROUND_SHARE,
             View::Front => Vec3::Y * FRONT_AIM,
             _ => Vec3::ZERO,
         };
@@ -260,7 +319,24 @@ impl Camera {
             }
             View::Wide => {
                 let bob = BOB * (self.clock * BOB_RATE * 0.5 * TAU).sin();
-                let pitch = (WIDE_PITCH + bob + self.offset.y).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+                let tall = ((16.0 / 9.0 - self.aspect) / (16.0 / 9.0 - 0.5)).clamp(0.0, 1.0);
+                let slant = WIDE_PITCH.0 + (WIDE_PITCH.1 - WIDE_PITCH.0) * tall;
+                let pitch = (slant + bob + self.offset.y).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+                (self.turn + self.offset.x, pitch)
+            }
+            View::Inside => {
+                let bob = BOB * (self.clock * BOB_RATE * 0.5 * TAU).sin();
+                let pitch = (INSIDE_PITCH + bob + self.offset.y).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+                (self.turn * INSIDE_TURN + self.offset.x, pitch)
+            }
+            View::Near => {
+                let bob = 1.5 * BOB * (self.clock * BOB_RATE * 0.5 * TAU).sin();
+                let pitch = (NEAR_PITCH + bob + self.offset.y).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+                (self.turn + self.offset.x, pitch)
+            }
+            View::Around => {
+                let bob = 2.0 * BOB * (self.clock * BOB_RATE * 0.5 * TAU).sin();
+                let pitch = (AROUND_PITCH + bob + self.offset.y).clamp(-PITCH_LIMIT, PITCH_LIMIT);
                 (self.turn + self.offset.x, pitch)
             }
             View::Funnel => {
@@ -278,18 +354,30 @@ impl Camera {
             }
         };
 
+        let turn = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(-pitch);
+        self.up = turn * Vec3::Y;
+
+        // Inside, the eye is where it has glided to and looks ahead; scroll
+        // changes how wide it sees, in `fov`.
+        if self.view == View::Inside {
+            self.eye = self.travel;
+            self.target = self.eye + turn * Vec3::new(0.0, 0.0, -INSIDE_AIM);
+            return;
+        }
+
         let distance = match self.view {
             View::Tumble => DISTANCE,
             View::Front => self.fit(FRONT_WIDTH),
-            View::Wide => WIDE_DISTANCE,
+            View::Wide => self.fit(WIDE_WIDTH).min(self.fit_height(WIDE_HEIGHT)),
             View::Funnel => self.fit(FUNNEL_WIDTH),
             View::Orbit => ORBIT_DISTANCE,
             View::Follow => FOLLOW_DISTANCE,
             View::Drift => DRIFT_DISTANCE,
+            View::Near => NEAR_DISTANCE,
+            View::Around => AROUND_DISTANCE,
+            View::Inside => 0.0,
         } * self.zoom;
-        let turn = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(-pitch);
         self.eye = self.target + turn * Vec3::new(0.0, 0.0, distance);
-        self.up = turn * Vec3::Y;
     }
 
     /// How far back the eye sits to keep `half` sides either side of what it
@@ -300,17 +388,34 @@ impl Camera {
         half / across.max(1e-3)
     }
 
+    /// How far back the eye sits to keep `half` sides above and below what
+    /// it looks at.
+    fn fit_height(&self, half: f32) -> f32 {
+        half / (self.fov() * 0.5).tan().max(1e-3)
+    }
+
     /// The vertical field of view the picture is drawn with. In a picture
     /// taller than it's wide it opens up, so the width still takes in what
     /// a square picture's does and a tall pane doesn't crop the scene to a
     /// sliver of its middle.
     pub fn fov(&self) -> f32 {
+        // Inside, scroll narrows or widens the view.
+        let fov_y = if self.view == View::Inside {
+            (INSIDE_FOV * self.zoom).min(2.0)
+        } else {
+            self.fov_y
+        };
         if self.aspect >= 1.0 {
-            return self.fov_y;
+            return fov_y;
         }
 
-        let half = (self.fov_y * 0.5).tan() / self.aspect.max(0.05);
+        let half = (fov_y * 0.5).tan() / self.aspect.max(0.05);
         (2.0 * half.atan()).min(TALL_FOV)
+    }
+
+    /// Whether the eye is inside a volume that repeats round it.
+    pub fn inside(&self) -> bool {
+        self.view == View::Inside
     }
 
     pub fn view_projection(&self) -> Mat4 {
@@ -348,6 +453,9 @@ impl Camera {
         let facing = ray.dot(forward).max(0.05);
         let along = (self.target - self.eye).dot(forward) / facing;
         let at = self.eye + ray * along;
+        if self.inside() {
+            return repeat(at);
+        }
         at.clamp(Vec3::splat(-PLACE_LIMIT), Vec3::splat(PLACE_LIMIT))
     }
 
@@ -360,6 +468,11 @@ impl Camera {
 /// How far from the centre a place the pointer is over may be, in sides
 /// along each axis: inside the fade, where there's gas to touch.
 pub const PLACE_LIMIT: f32 = 0.42;
+
+/// `p` brought back into the volume, where it repeats.
+fn repeat(p: Vec3) -> Vec3 {
+    (p + 0.5).rem_euclid(Vec3::ONE) - 0.5
+}
 
 impl View {
     /// How near and how far scroll may take the eye, as multiples of the
@@ -374,6 +487,11 @@ impl View {
             View::Follow => (0.5, 1.5),
             View::Drift => (0.5, 1.4),
             View::Wide => (0.5, 1.6),
+            View::Near => (0.5, 1.5),
+            View::Around => (0.5, 1.6),
+            // As a multiple of the field of view: in, a telephoto down the
+            // field; out, a wide sweep of it.
+            View::Inside => (0.55, 1.6),
         }
     }
 }

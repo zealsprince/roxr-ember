@@ -166,6 +166,13 @@ fn spawn(i: u32) -> Particle {
     let width = params.jet_width / n;
     let speed_full = params.directions[e].w / n;
 
+    if (params.seed.x > 2.5) {
+        return fibre(e, local, r, energy);
+    }
+    if (params.seed.x > 1.5) {
+        return line(e, local, r, energy, dir, t1, t2);
+    }
+
     // A bar emits from its whole lit body: vertical lines up through it,
     // from the floor to the jet's root at its top, rising slowly and
     // brighter in its segments than in the gaps between them.
@@ -241,6 +248,179 @@ fn spawn(i: u32) -> Particle {
     return q;
 }
 
+// A particle of the lines a jet lays along the stretch it moved this step:
+// side by side along its side line, each a thin thread, filling the whole
+// stretch so one step's lines join the next with no gap however fast the jet
+// moves. A jet that has stopped lays its lines in one place.
+fn line(e: u32, local: f32, r: vec3<f32>, energy: f32, dir: vec3<f32>, t1: vec3<f32>, t2: vec3<f32>) -> Particle {
+    var q: Particle;
+    let n = f32(params.n);
+    let trail = params.trails[e];
+    let side = params.sides[e];
+
+    let lines = max(trail.w, 1.0);
+    let which = min(floor(local * lines), lines - 1.0);
+    let even = select(0.0, 2.0 * which / max(lines - 1.0, 1.0) - 1.0, lines > 1.5);
+    // Each line wanders towards and away from its neighbours and brightens
+    // and dims on its jet's own clock, so a brush never lays the same comb
+    // of strands twice; up to `seed.w` of the gap between two lines.
+    let clock = params.shapes[e].z;
+    let fe = f32(e);
+    let wander = params.seed.w * sin(clock * 0.7 + which * 2.3 + fe * 1.1) / max(lines - 1.0, 1.0);
+    let across = even + wander;
+    let glint = 1.0 - params.seed.w * 0.4 * (0.5 + 0.5 * sin(clock * 0.9 + which * 1.7 + fe));
+
+    // A thread is round, its particles scattered across it, thicker the
+    // louder its jet.
+    let band = min(energy, 1.0);
+    let thick = params.seed.y * (1.0 + params.seed.z * band) / n;
+    let fuzz = (t1 * (r.y - 0.5) + t2 * (r.z - 0.5)) * thick;
+
+    // Each end lies off the middle along the side line as it lay then, so
+    // lines side by side meet across a corner instead of jumping.
+    let bend = params.bends[e].xyz;
+    let before = select(side.xyz, bend, dot(bend, bend) > 0.25);
+    let start = trail.xyz / n + before * (across * side.w / n);
+    let to = params.origins[e].xyz / n + side.xyz * (across * side.w / n);
+    var position = mix(start, to, r.x) + fuzz;
+    position += drifted(position, r.x);
+    if (params.flow_shape.w > 0.5) {
+        position = wrapped(position);
+    }
+
+    // A line that doesn't ride the gas lies still, but it still streaks
+    // along its own length up close, never across it.
+    let laid = to - start;
+    let along = select(dir, laid / max(length(laid), 1e-9), dot(laid, laid) > 1e-14);
+    q.position = position;
+    q.velocity = select(dir * (params.directions[e].w / n), along * STILL, params.directions[e].w <= 0.0);
+    q.energy = energy * (1.0 - 0.25 * even * even) * glint * params.shapes[e].w;
+    q.colour = pack2x16float(params.colours[e].xy);
+    return outside_dies(q);
+}
+
+// How fast a laid line that doesn't ride the gas drifts along itself, in
+// sides a second: too slow to see in its life, but enough to say which way
+// its streaks lie. The draw takes a particle slower than 1e-5 as having no
+// way at all and streaks it out from the middle, which beaded every line.
+const STILL: f32 = 3e-5;
+
+// How far in from its burst a fibre starts, in sides, so a burst's fibres
+// don't all pile into one white knot at its heart.
+const FIBRE_START: f32 = 0.012;
+// How tightly a fibre curls, at its straightest and its tightest, in turns
+// of a radian per side of its length. Up, the fibres hook and coil; down,
+// they're straight spokes.
+const FIBRE_CURL: vec2<f32> = vec2<f32>(5.0, 22.0);
+// How much of a fibre's length it takes to fade in from its root.
+const FIBRE_ROOT: f32 = 0.3;
+// How much a fibre's length differs from its burst's reach, as a share
+// either way. Up, a ragged spray; zero, an even ball.
+const FIBRE_RAGGED: f32 = 0.45;
+
+// A point `s` sides along an arc leaving along `d`, curling about `k` at
+// `curl` radians a side.
+fn curl_arc(d: vec3<f32>, k: vec3<f32>, curl: f32, s: f32) -> vec3<f32> {
+    if (abs(curl) < 1e-3) {
+        return d * s;
+    }
+    let a = curl * s;
+    return d * (sin(a) / curl) + cross(k, d) * ((1.0 - cos(a)) / curl);
+}
+
+// A particle of a burst's fibres: each fibre a curved arc out of the burst,
+// its tip moving out along it fast at first and slowing, and the particles
+// a step lays lying along the stretch the tip moved, so the fibre grows from
+// its root to its end as one unbroken thread. Every fibre's direction, curl
+// and length come from the burst's seed, so they're the same each step.
+fn fibre(e: u32, local: f32, r: vec3<f32>, energy: f32) -> Particle {
+    var q: Particle;
+    let n = f32(params.n);
+    let trail = params.trails[e];
+    let lean = params.sides[e];
+
+    let count = max(params.seed.z, 1.0);
+    let f = min(floor(local * count), count - 1.0);
+    let seed = u32(trail.y);
+    let h = random3(vec3<u32>(seed, u32(f), 0xf1b3u));
+    let g = random3(vec3<u32>(seed, u32(f), 0x2c91u));
+
+    // Its way out: any way at all, leaning towards the burst's own.
+    let z = 2.0 * h.x - 1.0;
+    let around = 6.2831853 * h.y;
+    let anyway = vec3<f32>(sqrt(max(1.0 - z * z, 0.0)) * cos(around), z, sqrt(max(1.0 - z * z, 0.0)) * sin(around));
+    let d = normalize(mix(lean.xyz, anyway, lean.w) + vec3<f32>(1e-4, 0.0, 0.0));
+    // The line it curls about, square to its way: off a random line, or off
+    // a fixed one when the random one happens to lie along its way.
+    let other = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(d.y) > 0.9);
+    let skew = cross(d, other + (g - 0.5));
+    let k = select(normalize(cross(d, other)), skew / max(length(skew), 1e-9), length(skew) > 1e-3);
+    let curl = mix(FIBRE_CURL.x, FIBRE_CURL.y, h.z * h.z) * select(-1.0, 1.0, g.x > 0.5);
+    let reach = trail.z * (1.0 + FIBRE_RAGGED * (2.0 * g.y - 1.0));
+
+    // Where the tip was a step ago and is now, and this particle between.
+    let tau = max(trail.w, 1e-3);
+    let now = trail.x;
+    let before = max(now - params.dt, 0.0);
+    let s = FIBRE_START + reach * mix(1.0 - exp(-before / tau), 1.0 - exp(-now / tau), r.x);
+
+    let thick = params.seed.y / n;
+    let other_way = normalize(cross(d, k));
+    let fuzz = (k * (r.y - 0.5) + other_way * (r.z - 0.5)) * thick;
+
+    let centre = params.origins[e].xyz / n;
+    q.position = centre + curl_arc(d, k, curl, s) + fuzz;
+    q.position += drifted(q.position, r.x);
+    q.velocity = vec3<f32>(0.0);
+    // A fibre fades in from its root, so a burst's heart isn't a knot of
+    // every fibre's start.
+    let root = smoothstep(0.0, FIBRE_ROOT * reach, s - FIBRE_START);
+    q.energy = energy * (0.7 + 0.6 * g.z) * root * params.shapes[e].w;
+    q.colour = pack2x16float(params.colours[e].xy);
+    return outside_dies(q);
+}
+
+// A particle laid past the cube's faces, or anywhere that isn't a number,
+// lays nothing: a spray near a face reaches past it, and the step would only
+// kill it there next time round. Not a number is told by the bits, since a
+// compiler may fold a NaN comparison away.
+fn outside_dies(p: Particle) -> Particle {
+    var q = p;
+    let bits = bitcast<vec4<u32>>(vec4<f32>(q.position, q.energy)) & vec4<u32>(0x7f800000u);
+    let broken = any(bits == vec4<u32>(0x7f800000u));
+    if (broken || any(abs(q.position) > vec3<f32>(0.5))) {
+        q.energy = 0.0;
+        q.position = vec3<f32>(0.0);
+        q.velocity = vec3<f32>(0.0);
+    }
+    return q;
+}
+
+// How far the gas and the flow have carried a particle laid `along` the way
+// through this step's stretch since its moment in the step went by: the
+// particles a step earlier were carried that far by the time this step's
+// were laid, so without it every joint between two steps' stretches opened
+// by the drift and a line laid in a wind came out dashed. Nothing for
+// particles that don't ride the gas.
+fn drifted(p: vec3<f32>, along: f32) -> vec3<f32> {
+    var v = vec3<f32>(0.0);
+    if (params.trace > 0.0) {
+        v = textureSampleLevel(velocity_in, trilinear, p + 0.5, 0.0).xyz / f32(params.n);
+    }
+    if (params.flow.w > 0.0 || any(params.flow.xyz != vec3<f32>(0.0))) {
+        v += flow_at(p);
+    }
+    return v * (1.0 - along) * params.dt;
+}
+
+// The steady flow the particles ride on top of the gas, at p in sides: a
+// wind and slow curls drifting through it. Nothing but for the fibres.
+fn flow_at(p: vec3<f32>) -> vec3<f32> {
+    let drift = params.time * params.flow_shape.y;
+    let curls = textureSampleLevel(curl_noise, repeat, p / (8.0 * params.flow_shape.x) + vec3<f32>(0.21, 0.07, 0.13) * drift, 0.0).xyz;
+    return params.flow.xyz + curls * params.flow.w;
+}
+
 // A tracer's velocity over the step: the gas's at the step's midpoint, so
 // in a curved flow it keeps to its circle instead of stepping off it along
 // the tangent every step.
@@ -311,6 +491,12 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let drift = params.time * 0.4;
     let fine = textureSampleLevel(curl_noise, repeat, q.position / (8.0 * params.particle_scale) + vec3<f32>(0.13, 0.29, 0.07) * drift, 0.0).xyz;
     var position = q.position + (v + fine * params.particle_turbulence) * dt;
+    if (params.flow.w > 0.0 || any(params.flow.xyz != vec3<f32>(0.0))) {
+        position += flow_at(q.position) * dt;
+    }
+    if (params.flow_shape.w > 0.5) {
+        position = wrapped(position);
+    }
 
     // Into the drain, where it has one: a particle the inflow brings to the
     // hole vanishes there instead of sliding round it.
@@ -334,11 +520,19 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     // Every particle dims at the same rate, faster in the fade, so a
     // sheet dims as one.
-    let rate = params.particle_decay + params.fade_decay * faded(position * n);
+    // A volume that repeats takes none of the fade, or every trace would dim
+    // where it crosses a face. Worked out apart so the other scenes' sum is
+    // the one it always was, to the bit.
+    var rate = params.particle_decay + params.fade_decay * faded(position * n);
+    if (params.flow_shape.z < 1.0) {
+        rate = params.particle_decay + params.fade_decay * params.flow_shape.z * faded(position * n);
+    }
     var energy = q.energy * exp(-rate * dt);
 
-    // Gone once it's dim, leaves the cube, or anything isn't finite.
-    let sane = all(abs(position) <= vec3<f32>(0.5)) && all(abs(v) <= vec3<f32>(8.0)) && energy <= 8.0;
+    // Gone once it's dim, leaves the cube, or anything isn't finite. A laid
+    // line's particles weigh up to a few tens, see the sim's laying, and
+    // energy only ever decays, so the bound is for what isn't a number.
+    let sane = all(abs(position) <= vec3<f32>(0.5)) && all(abs(v) <= vec3<f32>(8.0)) && energy <= 64.0;
     if (!sane || energy < 0.003) {
         energy = 0.0;
         position = vec3<f32>(0.0);

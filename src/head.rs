@@ -86,6 +86,11 @@ pub struct Head {
     music_speed: f32,
     /// How fast it turns as it wanders, as a share of [`WANDER`].
     turning: f32,
+    /// For the ribbons' heads: how far it roams along each axis, in sides,
+    /// in place of one reach every way, and the speed at which it turns as
+    /// fast as `turning` says, so a slower head turns slower and draws the
+    /// same curves instead of tighter ones.
+    roam: Option<(Vec3, f32)>,
 }
 
 impl Default for Head {
@@ -101,20 +106,38 @@ impl Default for Head {
             rest_speed: SPEED,
             music_speed: MUSIC_SPEED,
             turning: 1.0,
+            roam: None,
         }
     }
 }
 
-/// How far a ribbon's head roams, and its speed at rest and what its band
-/// adds, sides and sides a second. Up on the reach, the cords cross the
-/// whole frame; up on the speeds, they're drawn out longer and thinner.
-const STRAND_REACH: f32 = 0.4;
-const STRAND_SPEED: f32 = 0.09;
-const STRAND_MUSIC_SPEED: f32 = 0.16;
-/// How fast a ribbon's head turns as it wanders, against the head scene's.
-/// Down, the cords sweep in long arcs across the frame; up, they loop and
-/// crumple into knots, which at the head scene's rate is what they did.
+/// How far a ribbon's head roams across the volume, along x, y and z, in
+/// sides: wide and shallow, so the cords range across the whole frame and
+/// the low view over them sees them spread edge to edge. The pull back
+/// starts at [`STRAND_PULL_FROM`] of it. Up on x and z, the cords run off
+/// the frame's sides; up on y, they climb out of its top and bottom.
+const STRAND_ROAM: Vec3 = Vec3::new(0.4, 0.2, 0.4);
+const STRAND_PULL_FROM: f32 = 0.6;
+/// How hard the pull back turns a ribbon's head, against the head scene's.
+/// It turns no tighter at the edge than this lets it, so up, a head swings
+/// back in a hook at the edge; down, it carries on past and its cord fades.
+const STRAND_PULL: f32 = 0.7;
+/// A ribbon's head's speed at rest and what its band adds, sides a second.
+/// Up on the speeds, the cords are drawn out longer and thinner.
+const STRAND_SPEED: f32 = 0.07;
+const STRAND_MUSIC_SPEED: f32 = 0.18;
+/// How fast a ribbon's head turns as it wanders, against the head scene's,
+/// at [`STRAND_TURN_SPEED`]: slower heads turn slower, so a quiet band's head
+/// glides on the same wide curves a loud one draws, dimmer and slower,
+/// instead of winding in on itself. Down, the cords sweep in long arcs
+/// across the frame; up, they loop and crumple into knots.
 const STRAND_TURNING: f32 = 0.35;
+const STRAND_TURN_SPEED: f32 = 0.16;
+/// How steep a climbing head heads, as the sine of its slope, when its climb
+/// starts to ease and when it stops. Up, a melody draws steeper rises; at
+/// 1, a held note winds the head round the vertical.
+const CLIMB_EASES: f32 = 0.45;
+const CLIMB_STOPS: f32 = 0.8;
 
 impl Head {
     /// The `k`th of the ribbons' heads: its own place, heading and wander,
@@ -135,10 +158,11 @@ impl Head {
             )
             .normalize(),
             offset: 97.0 * (k as f64 + 1.0),
-            reach: STRAND_REACH,
+            reach: 1.0,
             rest_speed: STRAND_SPEED,
             music_speed: STRAND_MUSIC_SPEED,
             turning: STRAND_TURNING,
+            roam: Some((STRAND_ROAM, STRAND_TURN_SPEED)),
             ..Head::default()
         }
     }
@@ -147,8 +171,18 @@ impl Head {
     /// up or down at `climb` radians a second, up for more than zero.
     pub fn advance_climbing(&mut self, music: f32, climb: f32, dt: f32) {
         let climb = if climb.is_finite() { climb } else { 0.0 };
+        // The climb eases off as the head steepens and stops short of
+        // straight up or down. Pushed on past it, the line it turns about
+        // swung round with every step near the vertical, and a held high
+        // note wound the head into a coil about the vertical.
+        let steep = self.heading.y * climb.signum();
+        let room = 1.0 - smoothstep(CLIMB_EASES, CLIMB_STOPS, steep);
         let side = self.heading.cross(Vec3::Y).try_normalize();
-        self.step(music, side.map_or(Vec3::ZERO, |side| side * climb), dt);
+        self.step(
+            music,
+            side.map_or(Vec3::ZERO, |side| side * climb * room),
+            dt,
+        );
     }
 
     /// Moves the head on by `dt` seconds with the music at `music`, 0..1,
@@ -176,6 +210,10 @@ impl Head {
 
         // The wander, and near the edge a turn towards the centre.
         self.time += f64::from(dt);
+        if let Some((roam, turn_speed)) = self.roam {
+            self.roam_step(roam, turn_speed, extra, dt);
+            return;
+        }
         let out = self.position.length();
         let inward = -self.position.normalize_or(Vec3::X);
         let pull = PULL * smoothstep(0.5 * self.reach, self.reach, out);
@@ -194,6 +232,36 @@ impl Head {
             (4.0 * across.length()).min(1.0)
         };
         let turn = wander(self.time + self.offset) * self.turning + axis * pull * share + extra;
+
+        let rotation = Quat::from_scaled_axis(turn * dt);
+        self.heading = (rotation * self.heading).normalize_or(Vec3::X);
+        self.position += self.heading * self.speed * dt;
+    }
+
+    /// A ribbon's head's turn: its wander, the climb in `extra` and the pull
+    /// back from the edge of `roam`, all as fast as its speed against
+    /// `turn_speed`, so it draws the same curves at any speed.
+    fn roam_step(&mut self, roam: Vec3, turn_speed: f32, extra: Vec3, dt: f32) {
+        // How far out it is by the roaming volume's own shape, 1 at its
+        // edge, and the way straight back in across that shape.
+        let scaled = self.position / roam;
+        let out = scaled.length();
+        let inward = -(scaled / roam).normalize_or(Vec3::X);
+        let pull = PULL * STRAND_PULL * smoothstep(STRAND_PULL_FROM, 1.0, out);
+
+        let across = self.heading.cross(inward);
+        let axis = across
+            .try_normalize()
+            .unwrap_or_else(|| self.heading.any_orthogonal_vector().normalize());
+        let facing = self.heading.dot(inward);
+        let share = if facing < 0.0 {
+            1.0
+        } else {
+            (4.0 * across.length()).min(1.0)
+        };
+        let pace = (self.speed / turn_speed).clamp(0.25, 1.6);
+        let turn =
+            (wander(self.time + self.offset) * self.turning + axis * pull * share + extra) * pace;
 
         let rotation = Quat::from_scaled_axis(turn * dt);
         self.heading = (rotation * self.heading).normalize_or(Vec3::X);
@@ -272,6 +340,39 @@ mod tests {
         // The speed never changes by more than a gentle acceleration, even
         // when the music jumps from nothing to full.
         assert!(worst < 0.1, "{worst} sides a second squared");
+    }
+
+    #[test]
+    fn a_ribbons_head_roams_wide_and_turns_no_tighter_when_slow() {
+        for k in 0..6 {
+            let mut head = Head::strand(k);
+            let mut wide = 0.0f32;
+            let mut tall = 0.0f32;
+            let mut tightest = f32::MAX;
+            for i in 0..60 * 600 {
+                // Quiet for a stretch, then loud, and so on, with a high
+                // note held now and then and a low one.
+                let music = if (i / 600) % 2 == 0 { 0.0 } else { 1.0 };
+                let climb = match (i / 450) % 4 {
+                    1 => 1.1,
+                    3 => -1.1,
+                    _ => 0.0,
+                };
+                let before = head.heading;
+                head.advance_climbing(music, climb, DT);
+                wide = wide.max(head.position.x.abs().max(head.position.z.abs()));
+                tall = tall.max(head.position.y.abs());
+
+                let turned = before.dot(head.heading).clamp(-1.0, 1.0).acos();
+                if turned > 1e-6 {
+                    tightest = tightest.min(head.speed() * DT / turned);
+                }
+            }
+            assert!(wide > 0.3 && wide < 0.5, "{k}: {wide}");
+            assert!(tall < 0.3, "{k}: {tall}");
+            // Never a hook tighter than a few hundredths of a side.
+            assert!(tightest > 0.035, "{k}: {tightest}");
+        }
     }
 
     #[test]

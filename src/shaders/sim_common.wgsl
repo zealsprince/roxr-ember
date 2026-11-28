@@ -118,23 +118,49 @@ struct Params {
     hand: vec4<f32>,
     stir: vec4<f32>,
     touch: vec4<f32>,
-    // How the jets seed: x 1 when they stand on the meter's bars, so the
-    // whole lit height of each bar emits, 0 for the chords across a root; y
-    // the bars' floor and z a segment's height, in cells.
+    // How the jets seed: x 0 for the chords across a root; 1 when they
+    // stand on the meter's bars, so the whole lit height of each bar emits,
+    // with y the bars' floor and z a segment's height, in cells; 2 for lines
+    // laid along each jet's step, with y a line's thickness in cells, z how
+    // much thicker its band at full makes it, as a share, and w how far the
+    // lines wander, as a share of the gap between two; 3 for fibres
+    // thrown from each jet's burst, with y a fibre's thickness in cells and
+    // z how many fibres a burst throws.
     seed: vec4<f32>,
+    // A flow the particles ride on top of the gas: xyz a steady wind in
+    // sides a second, w how hard slow curls stir it, in sides a second.
+    flow: vec4<f32>,
+    // x how wide a curl of that flow is, in sides, y how fast its curls
+    // drift, in curls a second; z how much of the fade towards the faces
+    // the particles take, 0..1; w 1 when the volume repeats across its
+    // faces.
+    flow_shape: vec4<f32>,
 
     // xyz the origin in cells from the centre, w the energy, a flare over 1.
-    origins: array<vec4<f32>, 12>,
+    origins: array<vec4<f32>, 64>,
     // xyz the unit direction, w the speed in cells a second.
-    directions: array<vec4<f32>, 12>,
+    directions: array<vec4<f32>, 64>,
     // xy the colour as Oklab's a and b, z the flare, w the share of new
     // particles.
-    colours: array<vec4<f32>, 12>,
+    colours: array<vec4<f32>, 64>,
     // How each jet's seeding moves: x the note in its slice, -1..1, eased; y
     // a gust, 0..1, that a rise in its band or a flare kicks and that
     // decays; z its own clock in radians, running faster the louder it is;
-    // w unused.
-    shapes: array<vec4<f32>, 12>,
+    // w for lines and fibres how much a particle weighs for the line it has
+    // to cover, in sides a second.
+    shapes: array<vec4<f32>, 64>,
+    // What lines and fibres seed from. For lines: xyz where the jet was a
+    // step ago, in cells, w how many lines it lays side by side; for fibres:
+    // x its burst's age in seconds, y the burst's seed, z how far its fibres
+    // reach in sides, w how long its tips take to slow, to 1/e in seconds.
+    trails: array<vec4<f32>, 64>,
+    // For lines: xyz the unit line the jet's lines lie side by side along, w
+    // how far either side of the middle the outer ones lie, in cells; for
+    // fibres: xyz the way its burst leans, w how much of it goes every way.
+    sides: array<vec4<f32>, 64>,
+    // For lines: xyz the side line as it lay a step ago, so lines side by
+    // side turn a corner without a gap; 0 for the same as now.
+    bends: array<vec4<f32>, 64>,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -305,6 +331,12 @@ fn age_of(i: u32) -> f32 {
 // Three random numbers in 0..1 from a seed.
 fn random3(seed: vec3<u32>) -> vec3<f32> {
     return vec3<f32>(pcg3(seed) >> vec3<u32>(8u)) / 16777216.0;
+}
+
+// `p` in sides brought back into the volume, where it repeats across its
+// faces.
+fn wrapped(p: vec3<f32>) -> vec3<f32> {
+    return fract(p + 0.5) - 0.5;
 }
 
 // Zero in each component that isn't finite or is beyond `limit`, so one

@@ -651,6 +651,63 @@ fn stress(gpu: &Gpu, seconds: f32) {
                 ..full
             }),
         ),
+        (
+            "ribbons, features on, pointer held stirring and clicking, random every step",
+            Mode::Ribbons,
+            Box::new(random_drive),
+        ),
+        (
+            "loom, features on, pointer held stirring and clicking, full, pulse 1 every other step",
+            Mode::Loom,
+            Box::new(move |i, _| Drive {
+                pulse: if i.is_multiple_of(2) { 1.0 } else { 0.0 },
+                high_pulse: if i.is_multiple_of(3) { 1.0 } else { 0.0 },
+                ..full
+            }),
+        ),
+        (
+            "loom, features on, pointer held stirring and clicking, random every step",
+            Mode::Loom,
+            Box::new(random_drive),
+        ),
+        (
+            "circuit, features on, pointer held stirring and clicking, full, pulse 1 every other step",
+            Mode::Circuit,
+            Box::new(move |i, _| Drive {
+                pulse: if i.is_multiple_of(2) { 1.0 } else { 0.0 },
+                high_pulse: if i.is_multiple_of(3) { 1.0 } else { 0.0 },
+                ..full
+            }),
+        ),
+        (
+            "circuit, features on, pointer held stirring and clicking, random every step",
+            Mode::Circuit,
+            Box::new(random_drive),
+        ),
+        (
+            "fibres, features on, pointer held stirring and clicking, full, pulse 1 every other step",
+            Mode::Fibres,
+            Box::new(move |i, _| Drive {
+                pulse: if i.is_multiple_of(2) { 1.0 } else { 0.0 },
+                high_pulse: if i.is_multiple_of(3) { 1.0 } else { 0.0 },
+                ..full
+            }),
+        ),
+        (
+            "fibres, features on, pointer held stirring and clicking, random every step",
+            Mode::Fibres,
+            Box::new(random_drive),
+        ),
+        (
+            "circuit, features on, rest",
+            Mode::Circuit,
+            Box::new(|_, _| Drive::default()),
+        ),
+        (
+            "fibres, features on, rest",
+            Mode::Fibres,
+            Box::new(|_, _| Drive::default()),
+        ),
     ];
 
     // The rings handed to and from every other mode: rings, jets, rings,

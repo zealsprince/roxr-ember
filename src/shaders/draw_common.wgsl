@@ -45,9 +45,9 @@ struct Params {
     // sides.
     fade: vec4<f32>,
     // xyz where a jet leaves from, in sides, w its energy, a flare over 1.
-    emitters: array<vec4<f32>, 12>,
+    emitters: array<vec4<f32>, 64>,
     // rgb each jet's colour, linear.
-    colours: array<vec4<f32>, 12>,
+    colours: array<vec4<f32>, 64>,
     // rgb the background at the top of the image, then at the bottom.
     back: array<vec4<f32>, 2>,
     // What the mode draws besides the gas: x how bright the sphere glows
@@ -106,6 +106,35 @@ struct Params {
     // far in its hover is, 0..1, w how far round it the particles light up,
     // as a share of the picture's height.
     hand: vec4<f32>,
+    // Seeing from inside: x how far apart the copies of a field that
+    // repeats lie, in sides, each particle drawn at its copy nearest the
+    // eye, 0 for none; y how far the eye
+    // sees in sides, 0 for no limit, z and w how near the eye the gas fades
+    // out, from gone to full, in sides.
+    space: vec4<f32>,
+    // x how much the particles shimmer now, the highs' share in it; y how
+    // much brighter the newest particles are and z for how long, in
+    // seconds.
+    extra: vec4<f32>,
+}
+
+// Where p is drawn: in a field that repeats, at its copy nearest the eye.
+fn nearest_copy(p: vec3<f32>) -> vec3<f32> {
+    let period = params.space.x;
+    if (period <= 0.0) {
+        return p;
+    }
+    let d = p - params.eye.xyz;
+    return params.eye.xyz + d - round(d / period) * period;
+}
+
+// `p` in sides brought back into the volume, which repeats across its faces
+// whenever the field does.
+fn wrapped(p: vec3<f32>) -> vec3<f32> {
+    if (params.space.x <= 0.0) {
+        return p;
+    }
+    return fract(p + 0.5) - 0.5;
 }
 
 // Where the eye sees p through the hole's lens, in xyz, and how much of it in

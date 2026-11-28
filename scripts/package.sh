@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Builds Ember in release and lays out dist/ember/, a renderer package for
-# rox: plugin.json and the binary it names. Copy the folder into rox's
-# plugins folder, or pack it there.
+# Builds Ember in release and lays out dist/roxr-ember/, a renderer package
+# for rox: plugin.json, the binary it names and the screenshots it lists.
+# Copy the folder into rox's plugins folder, or pack it there.
 #
 # rox gives a renderer no library path, and NixOS has no Vulkan loader on
 # the default one. Inside the flake's dev shell EMBER_RUNPATH names the
@@ -21,6 +21,7 @@ esac
 rm -rf dist/roxr-ember
 mkdir -p dist/roxr-ember
 cp plugin.json dist/roxr-ember/
+cp -r previews dist/roxr-ember/
 cp "target/release/$bin" dist/roxr-ember/
 
 if [ -n "${EMBER_RUNPATH:-}" ]; then

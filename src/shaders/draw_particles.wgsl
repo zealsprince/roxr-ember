@@ -42,11 +42,16 @@ const JET_ROOT_REACH: f32 = 0.02;
 // How wide a wave's band of gas is, in seconds of its age: the sim's own.
 const WAVE_WIDTH: f32 = 0.12;
 
-// How strongly the kicks' waves stand at particle `i`, by its age.
-fn wave_at(i: u32) -> f32 {
+// Particle `i`'s age in seconds, from where the sim's ring stands.
+fn age_at(i: u32) -> f32 {
     let ring = u32(params.pulse.x);
     let lifetime = max(u32(params.pulse.y), 1u);
-    let age = f32((ring + lifetime - i % lifetime) % lifetime) / 60.0;
+    return f32((ring + lifetime - i % lifetime) % lifetime) / 60.0;
+}
+
+// How strongly the kicks' waves stand at particle `i`, by its age.
+fn wave_at(i: u32) -> f32 {
+    let age = age_at(i);
 
     var sum = 0.0;
     for (var k = 0u; k < 2u; k++) {
@@ -99,8 +104,42 @@ fn place(q: Particle, tail: f32, streak: f32, cap: f32) -> vec4<f32> {
     let speed = length(q.velocity);
     let dir = select(normalize(q.position), q.velocity / speed, speed > 1e-5);
     let end = q.position - dir * clamp(speed * streak, params.particle.z, max(cap, params.particle.z)) * tail;
-    return seen(end);
+    // Both ends move to the head's copy nearest the eye, so a streak is
+    // never torn across the repeat.
+    return seen(end + nearest_copy(q.position) - q.position);
 }
+
+// How near the eye inside the volume a particle fades out, from gone to
+// full, in sides: closer, a line a hair from the eye would sweep across the
+// whole frame.
+const EYE_NEAR: vec2<f32> = vec2<f32>(0.012, 0.045);
+// The distance from the eye at which a particle inside the volume weighs as
+// it would anywhere: nearer it weighs more and further less, so a trace's
+// brightness on the screen holds at any depth instead of piling up into the
+// far ones, where its particles crowd onto fewer pixels.
+const DEPTH_AT: f32 = 0.15;
+// How far along the eye's sight the far traces start to fade, as a share of
+// how far it sees.
+const SIGHT_FADE: f32 = 0.45;
+
+// How a particle at p weighs as the eye inside the volume sees it: by its
+// depth, faded near the eye and towards how far the eye sees. 1 for an eye
+// outside.
+fn depth_weight(p: vec3<f32>) -> f32 {
+    let sight = params.space.y;
+    if (sight <= 0.0) {
+        return 1.0;
+    }
+    let z = distance(p, params.eye.xyz);
+    let near = smoothstep(EYE_NEAR.x, EYE_NEAR.y, z);
+    let far = 1.0 - smoothstep(SIGHT_FADE * sight, sight, z);
+    return near * far * DEPTH_AT / max(z, 0.25 * DEPTH_AT);
+}
+
+// How much the highs make a particle glint, by where it is: a fine grain of
+// noise drifting along every line, so a fibre shimmers along its length.
+const SHIMMER_GRAIN: f32 = 70.0;
+const SHIMMER_RATE: f32 = 3.0;
 
 // The longest a streak is drawn, in sides: a particle's, a spark's and a
 // mote's. Up, fast gas draws rays; down, everything is dashes. A spark is
@@ -151,6 +190,15 @@ fn vs(@builtin(vertex_index) vertex: u32) -> Out {
     }
 
     var w = q.energy * fade_at(q.position) * params.particle.x * (1.0 - 0.6 * tail) * (1.0 + ROOT_GLOW * heat) * start * head.w;
+    w *= depth_weight(at.xyz);
+    // The newest particles burn: the head of a line still being laid.
+    if (params.extra.y > 0.0) {
+        w *= 1.0 + params.extra.y * exp(-age_at(vertex / 2u) / max(params.extra.z, 1e-3));
+    }
+    if (params.extra.x > 0.0) {
+        let grain = noise(q.position * SHIMMER_GRAIN + vec3<f32>(0.0, params.eye.w * SHIMMER_RATE, 0.0));
+        w *= max(1.0 + params.extra.x * (2.0 * grain - 1.0) * 1.6, 0.0);
+    }
     // A kick's wave lights the gas it's passing on its way down the trail.
     if (params.pulse.z > 0.0 && (params.waves[0].y + params.waves[0].w + params.waves[1].y + params.waves[1].w) > 0.0) {
         w *= 1.0 + params.pulse.z * wave_at(vertex / 2u);
@@ -198,7 +246,7 @@ fn vs_sparks(@builtin(vertex_index) vertex: u32) -> Out {
     out.clip = params.view_projection * vec4<f32>(at.xyz, 1.0);
 
     // The tail fades to nothing, so the streak tapers instead of ending.
-    let w = q.energy * fade_at(q.position) * params.sparks.x * (1.0 - tail) * head.w;
+    let w = q.energy * fade_at(q.position) * params.sparks.x * (1.0 - tail) * head.w * depth_weight(at.xyz);
     let ab = unpack2x16float(q.colour);
     var hue = ramp(params.sparks.z, ab);
     if (params.scene.y > 0.5) {

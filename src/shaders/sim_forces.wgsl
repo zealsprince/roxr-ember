@@ -125,6 +125,12 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // loud it repaints the gas in its own colour.
     var near_root = 0.0;
     for (var e = 0u; e < params.count; e++) {
+        // A jet that lays nothing, a dead branch or a finished burst, gives
+        // the gas nothing either.
+        if (params.origins[e].w <= 0.0) {
+            continue;
+        }
+
         // A bar gives off gas along its whole lit height, its segments
         // hotter than the gaps between them, so the smoke over it carries
         // their light up as it rolls.

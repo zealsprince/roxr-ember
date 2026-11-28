@@ -20,9 +20,6 @@
 // trails go dark; down, every wisp keeps a faint glow.
 const FLAME_FLOOR: f32 = 0.06;
 
-// How close to the eye the gas fades out, from gone to full, in sides.
-const NEAR: vec2<f32> = vec2<f32>(0.4, 0.62);
-
 // Enough for the box's diagonal at the shortest step.
 const MAX_STEPS: u32 = u32(3.47 * FADED / CELL) + 1u;
 
@@ -127,6 +124,10 @@ fn surface(n: vec3<f32>, dir: vec3<f32>, beside: vec3<f32>) -> vec3<f32> {
     return body + vent + lit + rim;
 }
 
+// Where the gas starts fading out towards the faces of a volume that
+// repeats, in sides from its centre.
+const SEAM: f32 = 0.44;
+
 // Glowing gas along a ray over `span`, front to back, adding to `light_sum`
 // what reaches the eye and taking from `through` what it absorbs.
 fn glow_march(origin: vec3<f32>, dir: vec3<f32>, span: vec2<f32>, jitter: f32, light_sum: ptr<function, vec3<f32>>, through: ptr<function, f32>) {
@@ -140,11 +141,20 @@ fn glow_march(origin: vec3<f32>, dir: vec3<f32>, span: vec2<f32>, jitter: f32, l
         if (t >= span.y || *through < 0.004) {
             break;
         }
-        let p = origin + dir * t;
+        // Inside a volume that repeats, the gas is read at the copy in the
+        // cube, and fades out towards its faces so where the copies meet
+        // never shows as a cut.
+        let unwrapped = origin + dir * t;
+        let p = wrapped(unwrapped);
+        var seam = 1.0;
+        if (params.space.x > 0.0) {
+            seam = 1.0 - smoothstep(SEAM, 0.5, max(abs(p.x), max(abs(p.y), abs(p.z))));
+        }
         // Gas close to the eye fades out: there the grid's cells are wider
         // than a hand and a jet aimed at the camera would fill the frame
         // with a flat smear. The particles stay sharp there.
-        let s = smoke_at(smoke, filtered, p) * vec4<f32>(vec2<f32>(smoothstep(NEAR.x, NEAR.y, distance(p, params.eye.xyz))), 1.0, 1.0);
+        let near = smoothstep(params.space.z, params.space.w, distance(unwrapped, params.eye.xyz)) * seam;
+        let s = smoke_at(smoke, filtered, p) * vec4<f32>(vec2<f32>(near), 1.0, 1.0);
         if (s.x + s.y < 1e-4) {
             continue;
         }
@@ -414,6 +424,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     var behind = mix(params.back[0].rgb, params.back[1].rgb, uv.y);
     var hit = sphere(origin, dir);
     var span = cube(origin, dir);
+    if (params.space.x > 0.0) {
+        span = vec2<f32>(0.0, params.space.y);
+    }
     var bars = vec3<f32>(0.0);
     if (params.bars.w > 0.0) {
         bars = meter(origin, dir);

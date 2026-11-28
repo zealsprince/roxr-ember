@@ -73,6 +73,26 @@ const INK_HUES: [f32; STOPS] = [
     30.0, 20.0, 10.0, 355.0, 330.0, 290.0, 265.0, 250.0, 230.0, 210.0, 190.0, 175.0,
 ];
 
+/// The loom is neon tubing in every colour, laid across its width from red
+/// for the bass round the wheel to magenta for the highs, so the band reads
+/// as a spectrum edge to edge.
+const LOOM_HUES: [f32; STOPS] = [
+    25.0, 50.0, 75.0, 105.0, 140.0, 175.0, 200.0, 230.0, 260.0, 290.0, 320.0, 350.0,
+];
+/// The circuit is a lit board: red and amber traces for the bass, gold and
+/// green through the middle, cyan and electric blue for the highs.
+const CIRCUIT_HUES: [f32; STOPS] = [
+    30.0, 45.0, 65.0, 85.0, 110.0, 135.0, 150.0, 165.0, 185.0, 200.0, 225.0, 250.0,
+];
+/// The fibres are copper and silver: warm metal for the bass, cool blue
+/// glass for the highs, both pale, see [`FIBRE_CHROMA`].
+const FIBRE_HUES: [f32; STOPS] = [
+    60.0, 65.0, 70.0, 75.0, 80.0, 90.0, 200.0, 215.0, 230.0, 245.0, 255.0, 265.0,
+];
+/// How much of the chroma sRGB holds the fibres' own colours take. Down,
+/// they go to silver and pale gold; at 1, as vivid as the other modes'.
+const FIBRE_CHROMA: f32 = 0.6;
+
 /// The ground the ink lies on with no theme to take one from: a deep slate,
 /// dark enough that the lit plumes read as smoke, blue enough that it isn't
 /// a hole in the window.
@@ -256,10 +276,18 @@ impl Look {
             Mode::Rings => RING_HUES,
             Mode::Head => HEAD_HUES,
             Mode::Ink => INK_HUES,
+            Mode::Loom => LOOM_HUES,
+            Mode::Circuit => CIRCUIT_HUES,
+            Mode::Fibres => FIBRE_HUES,
+        };
+        let chroma = if mode == Mode::Fibres {
+            FIBRE_CHROMA
+        } else {
+            1.0
         };
         let jets = hues.map(|degrees| {
             let h = degrees.to_radians();
-            lch_to_rgb(JET_LIGHTNESS, max_chroma(JET_LIGHTNESS, h), h)
+            lch_to_rgb(JET_LIGHTNESS, chroma * max_chroma(JET_LIGHTNESS, h), h)
         });
         let back = match mode {
             Mode::Ink => [INK_GROUND * 0.8, INK_GROUND],

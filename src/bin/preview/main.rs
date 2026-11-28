@@ -46,7 +46,7 @@ const USAGE: &str = "usage: roxr-ember-preview [FILE] [--mute] [--no-audio-devic
        roxr-ember-preview FILE --row SECONDS
 LOOK:  [--cover IMAGE | --no-cover] [--palette #ACCENT,#HIGHLIGHT[,#BACKGROUND][@SECONDS]]... [--colours cover|palette|own]
        [--mode MODE] [--no-beat] [--no-spectrum] [--reduce peak|mean] [--set KEY=VALUE[@SECONDS]]...
-MODE:  jets|row|vortex|ribbons|rings|head|ink
+MODE:  jets|row|vortex|rings|head|ribbons|loom|circuit|fibres|ink
 KEY:   mode, colours (cover, palette, own), ground (theme, dark), wild (0 to 100),
        trail_colour (note, band), trail_length (0 to 100), pulse (0 to 100),
        sparks (0 to 100), camera_drift (true or false)
@@ -342,7 +342,7 @@ fn run() -> Result<(), String> {
     };
 
     eprintln!(
-        "click or drag with the left button to play with the gas, drag with the middle or right to turn the camera, scroll to zoom, space pauses the audio, R resets the smoke, M or 1 to 7 change the mode, Escape quits"
+        "click or drag with the left button to play with the gas, drag with the middle or right to turn the camera, scroll to zoom, space pauses the audio, R resets the smoke, M or the digits change the mode, Escape quits"
     );
     window::run(track, clock, setup)
 }

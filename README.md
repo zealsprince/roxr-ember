@@ -1,6 +1,6 @@
 # roxr-ember
 
-Ember is a renderer for [rox](https://github.com/zealsprince/rox), a desktop music player. A renderer is a separate program that rox runs to draw a render target, a picture on one of rox's Canvas panels, in time with the music. Ember's picture is a hole in space throwing jets of glowing gas out in every direction, the gas behind it bent round its rim. The jets make a spectrum around it: the bass jets on one side, the highs on the other, each following its own part of the music's spectrum and as long and bright as that part is loud, breaking into curls and ribbons as they go. A kick makes the bass jets flare, and the kit's hats and snares flare the highs. The colours come from the playing track's cover, from rox's theme, or from Ember's own spectrum. It has six other scenes, listed under Modes.
+Ember is a renderer for [rox](https://github.com/zealsprince/rox), a desktop music player. A renderer is a separate program that rox runs to draw a render target, a picture on one of rox's Canvas panels, in time with the music. Ember's picture is a hole in space throwing jets of glowing gas out in every direction, the gas behind it bent round its rim. The jets make a spectrum around it: the bass jets on one side, the highs on the other, each following its own part of the music's spectrum and as long and bright as that part is loud, breaking into curls and ribbons as they go. A kick makes the bass jets flare, and the kit's hats and snares flare the highs. The colours come from the playing track's cover, from rox's theme, or from Ember's own spectrum. It has nine other scenes, listed under Modes.
 
 ## Requirements
 
@@ -16,7 +16,7 @@ With Nix:
 nix build
 ```
 
-The package is `result/share/roxr-ember/`: `plugin.json` and the `roxr-ember` binary it names. The binary has the Vulkan loader's folder as its runpath, so it finds the loader on NixOS too.
+The package is `result/share/roxr-ember/`: `plugin.json`, the `roxr-ember` binary it names and the screenshots under `previews/` that rox shows on Ember's card. The binary has the Vulkan loader's folder as its runpath, so it finds the loader on NixOS too.
 
 With Cargo:
 
@@ -74,7 +74,7 @@ Ember's manifest asks rox for the music's spectrum: how loud each frequency is, 
 | 8 | 3,762 to 9,196 Hz |
 | 9 | 7,331 to 16,000 Hz |
 
-The row's and the vortex's twelve jets split 150 Hz to 16 kHz ten ways instead, the ribbons' and the ink's six four ways, and the head's eight strands six ways. The two lowest jets follow how much of their slice sounds, so a kick still moves them under a bass note held at the top. The ones above follow the loudest note in their slice, so a melody walks up the sphere. Each jet is read against its own range over the last few seconds as well as its level, so on a loud master a kick still swings the bass jets, and a slice that only catches a faint overtone doesn't flash. Ember also finds beats of its own in the spectrum: a kick in the sub-bass flares the bass jets, and a hit on the kit's top, 4 to 16 kHz, flares the highest jets. Neither fires on quiet music.
+The row's and the vortex's twelve jets split 150 Hz to 16 kHz ten ways instead, as do the loom's twelve strands, the circuit's heads, four to a slice, and the fibres' twelve bursts. The ribbons' and the ink's six split it four ways, and the head's eight strands six ways. The two lowest jets follow how much of their slice sounds, so a kick still moves them under a bass note held at the top. The ones above follow the loudest note in their slice, so a melody walks up the sphere. Each jet is read against its own range over the last few seconds as well as its level, so on a loud master a kick still swings the bass jets, and a slice that only catches a faint overtone doesn't flash. Ember also finds beats of its own in the spectrum: a kick in the sub-bass flares the bass jets, and a hit on the kit's top, 4 to 16 kHz, flares the highest jets. Neither fires on quiet music.
 
 Without the spectrum, from a rox that doesn't lend it or with `EMBER_NO_SPECTRUM=1`, the jets follow three bands of rox's signal pool instead, and the log says so in one line.
 
@@ -105,7 +105,9 @@ Ember answers the pointer while it's over the picture. rox sends it only then, a
 | Scroll | Moves the camera in and out, within limits each scene sets |
 | Middle or right click | Puts the camera back where scroll found it |
 
-On a Renderer panel the right button opens the panel's menu, so there it's the middle button that turns the camera. In Head the camera still follows the head and a drag turns it round the head. In Row and Vortex the view's fit to the pane stays, and scroll moves in and out from it. A sparks setting of 0 leaves a click's sparks out too.
+On a Renderer panel the right button opens the panel's menu, so there it's the middle button that turns the camera. In Head the camera still follows the head and a drag turns it round the head, and in Loom round the loom. In Row and Vortex the view's fit to the pane stays, and scroll moves in and out from it. A sparks setting of 0 leaves a click's sparks out too.
+
+Some scenes take the left button their own way. In Circuit the camera is inside the field: a middle or right drag looks round, scroll narrows or widens the view, a left click throws a star of branches from where it lands and a left drag turns the heads under the pointer to run the way it moves. In Loom a click folds the loom towards where it lands and a drag towards the way it moves. In Fibres a click bursts a spray of fibres where it lands.
 
 ## Colours
 
@@ -125,6 +127,9 @@ Ember's own colours, from the bass to the highs:
 | `ribbons` | Fire to ice the long way round: orange and red through magenta and violet to blue and azure |
 | `rings` | One ring a colour, round the wheel from the south pole to the north: blue, violet, red, the bass's orange at the equator, gold and green |
 | `head` | Fire trailing verdigris: orange and gold through green and teal to cyan |
+| `loom` | Neon tubing round the whole wheel, red for the bass to magenta for the highs, so the loom's width reads as a spectrum |
+| `circuit` | A lit board: red and amber for the bass, gold and green through the middle, cyan and electric blue for the highs |
+| `fibres` | Copper and silver: pale warm metal for the bass, pale blue glass for the highs |
 | `ink` | Dyes: vermilion and crimson, violet and ultramarine, teal and viridian |
 
 With Trail Colour by note, each jet hears where the loudest note in its slice of the spectrum sits, from the bottom of the slice to the top, and the gas leaving it walks the look from the jet's own colour towards its neighbours', two jets' worth either way, turned a little round the colour wheel on top. A note in the middle of a slice is the jet's own colour. The walk stays in whatever the colours come from: Ember's own spectrum, the cover's colours or the theme's.
@@ -146,9 +151,12 @@ The Scene setting picks the scene:
 | `jets` (the default) | Jets out of a hole in every direction, seen from a slow tumble |
 | `row` | A meter along the floor of the picture, bass on the left to highs on the right: each band's bar lit to its loudness and giving off gas along its lit height, seen from the front |
 | `vortex` | A whirlpool: the row's bands round its rim, their gas wound in and swallowed down a funnel in the middle, seen from above at a slant |
-| `ribbons` | Six heads, a band each, drawing cords of light through still air, seen from low over the middle |
 | `rings` | A dim orb wound in rings of colour, one a band of the spectrum, seen from above its equator |
 | `head` | One bright head wandering the volume with a trail behind it, followed by the camera |
+| `ribbons` | Six heads, a band each, drawing brush strokes of light across the frame through still air, seen from low over the middle |
+| `loom` | A flat band of twelve parallel strands, the spectrum across its width, folding through sharp angles as one body, seen from round it |
+| `circuit` | A field of straight tracks turning in 45 degree steps, seen from inside as the camera glides through it |
+| `fibres` | Fine curled fibres bursting out on hits and combed by a slow flow, filling the frame, seen from close in |
 | `ink` | Lit plumes of ink billowing and folding, on the theme's own background |
 
 In `jets` the sphere is a hole. Light passing it bends, so the gas behind it is seen pushed out round its rim and wrapped into a ring there, and dim arms of gas spiral down its throat. A photon ring circles the rim in the colours of the jets nearest it, brighter on a kick and in a loud passage. The hole draws in the gas between the jets, which spirals round it slowly and vanishes at its skin, and dust drifts in from the edges, twinkling on the highs.
@@ -157,11 +165,17 @@ In `row` each of the twelve bands is a bar of glowing segments that climbs with 
 
 In `vortex` the twelve bands sit round the rim of a whirlpool, the bass at the back left and the highs at the back right, so the spectrum reads left to right across the front as the row does. Each throws its gas round the rim and in, a loud band running further round before it winds in. The spin is fastest at the middle, where a drain swallows what reaches it down a funnel, and debris streaks in after it. A kick spins it up.
 
-In `ribbons` each of six heads hears a slice of the spectrum and wanders the volume on a path of its own, laying a cord of its gas behind it, the head the cord's bright tip. A loud band speeds its head. A note high in the slice turns the head upward and a low one down, so a melody draws its own shape in the cord's height, and with Trail Colour by note in its colour along its length. A kick flicks every cord out sideways. A slow wind turns the whole volume, carrying the cords round in arcs.
+In `ribbons` each of six heads hears a slice of the spectrum and wanders a wide, shallow stretch of the volume on a path of its own, laying a brush stroke of fine strands behind it, the head the stroke's bright tip. The strands drift towards and away from each other and brighten and dim along the stroke, and the old stroke frays into wisps. A loud band speeds its head; a quiet one's glides slower on the same wide curves, dimmer. A note high in the slice turns the head upward and a low one down, so a melody draws its own shape in the stroke's height, and with Trail Colour by note in its colour along its length. A kick flicks every cord out sideways. A slow wind turns the whole volume, carrying the strokes round in arcs.
 
 In `rings` the same six bands each throw their two ribbons from opposite sides of the orb at one latitude, so each band winds into a ring of its own colour with dark between. The bands take turns north and south of the equator, the bass nearest it and the highs towards the poles. The orb holds the gas at its skin to its spin, so the rings wind round it and spiral out slowly, a loud band further. A kick throws a ring of gas straight out from the equator.
 
 In `head` the head's eight strands each hear a slice of the spectrum, the bass straight back and the highs splayed wider, so the trail's colour follows the music. The level and the bass swell the head and speed it up, eased over seconds, and a kick bursts it open. It never retraces its path.
+
+In `loom` twelve strands lie side by side in a flat band, the bass on one edge and the highs on the other, each as bright and as thick as its slice is loud, so the band's width is a spectrum. One lead runs the band through the middle of the volume, and it only ever folds across its width, so every strand turns at once and they stay parallel, in sharp steps of 45 degrees with a chamfer cut across each right angle. A change of note in the loudest slice folds it, up one way and down the other, as far as a right angle off its line and back, so a melody draws steps. A hard kick twists the band a quarter turn about its length, so its next folds go another way, a hit in one slice lifts that strand off the band and lays it back, and a kick sends a pulse of light down the whole loom. The camera circles it.
+
+In `circuit` forty-eight heads, four to a slice of the spectrum, run through the volume laying buses of fine parallel tracks that turn only in steps of 45 degrees, cut by chamfers like a circuit board's. A head runs level until a change of note in its slice: up turns it to climb and down to dive, and the next note levels it again, so a rising melody draws a staircase going up and a falling one a staircase going down, each head of a slice mirroring the next. A head with no note to turn on swings round a right angle every few seconds. Loudness sets a head's speed and its bus's brightness, the newest stretch of each bus burns, a kick sends a pulse back down every track and throws short branches off the loudest heads, and a new section of the music turns the whole lattice a little, so the old tracks lie at an angle to the new. The camera glides through the field looking down on it, which repeats every way so the glide never meets an edge, and the far tracks fade into the dark.
+
+In `fibres` twelve points, one a slice of the spectrum, each throw a spray of fine curled fibres when their slice is hit, the low slices near the middle and the high ones further out; a kick bursts the bass. A spray's fibres grow out from it fast and slow to a stop, in the colour of the note that set it off, and are left lying in the volume, combed by a slow, smooth flow whose way turns slowly and swings round at a new section of the music. The highs make the fibres glint along their length. With nothing to burst on, each point sprouts a soft spray every few seconds.
 
 In `ink` six plumes come in from a ring, the upper ones one way round and the lower ones the other, so they shear past one another and roll. A band's hits throw its plume. The ink is lit from the upper left and shadowed by the ink in front of it, and lies on the theme's background, pale or dark, whichever colours it takes. Without a theme it's on a dark slate.
 
@@ -173,7 +187,7 @@ The preview runs Ember in a window of its own, driven by an audio file it plays 
 cargo run --release --features preview --bin roxr-ember-preview -- [FILE]
 ```
 
-It reads MP3, FLAC, WAV, Ogg Vorbis and AAC in MP4, and themes itself from the file's embedded cover. It works out the signals and the spectrum the way rox's renderer guide says rox does: the same FFT, window, bins and decibel range. The pointer does what it does under rox, Space pauses the audio, R resets the gas, M steps to the next mode, 1 to 7 pick one, and Escape quits. A change of mode keeps the gas, which fades out on the new mode's terms.
+It reads MP3, FLAC, WAV, Ogg Vorbis and AAC in MP4, and themes itself from the file's embedded cover. It works out the signals and the spectrum the way rox's renderer guide says rox does: the same FFT, window, bins and decibel range. The pointer does what it does under rox, Space pauses the audio, R resets the gas, M steps to the next mode, 1 to 9 pick one and 0 the tenth, and Escape quits. A change of mode keeps the gas, which fades out on the new mode's terms.
 
 | Option | Does |
 |---|---|
@@ -183,7 +197,7 @@ It reads MP3, FLAC, WAV, Ogg Vorbis and AAC in MP4, and themes itself from the f
 | `--no-cover` | Draws as if the track had no cover |
 | `--palette ACCENT,HIGHLIGHT[,BACKGROUND][@SECONDS]` | Stands in for rox's theme with these colours, as `#rrggbb`: dark, or light when the background is, which is also the colour round the target. In a render, with `@SECONDS`, the theme changes to it that many seconds after `--start`. Repeat it for more than one change |
 | `--colours cover\|palette\|own` | Where colours come from, as the Colours setting |
-| `--mode jets\|row\|vortex\|ribbons\|rings\|head\|ink` | The scene, as the Scene setting |
+| `--mode jets\|row\|vortex\|rings\|head\|ribbons\|loom\|circuit\|fibres\|ink` | The scene, as the Scene setting |
 | `--set KEY=VALUE` | A setting as rox sends it, by its key: `mode`, `colours`, `ground` as `theme` or `dark`, `wild`, `trail_length` and `pulse` from 0 to 100, `trail_colour` as `note` or `band`, `sparks` from 0 to 100, `camera_drift` as `true` or `false`. Repeat it for more than one |
 | `--no-beat` | Leaves Ember's own beat out, so flares come from the onset alone |
 | `--no-spectrum` | Leaves the spectrum out, so the jets follow the three bands as with a rox that doesn't lend it |
@@ -211,7 +225,7 @@ Under rox, Ember reads these from rox's environment. rox hands a renderer only a
 | Variable | Does |
 |---|---|
 | `EMBER_COLOURS=cover\|palette\|own` | Where the jets' colours come from, over the Colours setting |
-| `EMBER_MODE=jets\|row\|vortex\|ribbons\|rings\|head\|ink` | The scene, over the Scene setting |
+| `EMBER_MODE=jets\|row\|vortex\|rings\|head\|ribbons\|loom\|circuit\|fibres\|ink` | The scene, over the Scene setting |
 | `EMBER_NO_TEXTURE=1` | Draws into rox's shared memory even when rox lends a GPU texture |
 | `EMBER_NO_SPECTRUM=1` | Leaves rox's spectrum alone, so the jets follow the three bands, for comparing the two |
 | `EMBER_FREEZE=<seconds>` | Holds the scene still from that many seconds on. With nothing playing and ten seconds or more, the frame is usually the same on every run, so the two ways of drawing can be compared pixel for pixel. Sooner, it still holds gas coloured while rox's theme eased in, which lands at a slightly different moment each run |
@@ -221,7 +235,7 @@ Every ten seconds Ember writes a line to rox's log with its frame rate, its GPU 
 
 ## How it works
 
-The gas is a fluid simulation on a 3D grid around the sphere, stepped on the GPU on Ember's own 60 Hz clock: the jets push it out, curl noise and vorticity confinement fold it, and nothing pulls it any one way. Four million particles ride the gas, each keeping the colour its jet gave it as it left, which with Trail Colour by note is the note of that moment, laid in order along a few lines across each jet's root, so the flow draws them out into thin sheets that fold and roll. The lines never hold one shape: each turns, wanders, breathes in length and bends towards a ring on a clock of its jet's own that runs faster the louder the jet, the note bends them further, and a rise or a hit gathers them into strands and throws them across the jet as well as along it. In Row they also run up through each bar's lit body. Each frame adds up how densely they lie on every pixel, and that density is what glows: bright where a sheet folds or is seen edge on, faint where it's seen face on. Sparks are a few hundred more a hit in a buffer of their own, thrown along their jets and curling with the gas, and the scenes with a hole have motes, dust in a third buffer that drifts in and is swallowed. A drain draws the gas into the hole: the pressure solve feeds it from all round, so gas runs in from across the volume. The grid is ray-marched beneath them as a thin haze, and a blurred copy of the density fills the gaps with a soft veil. Each step reads rox's spectrum once, from a block of shared memory rox writes on its own clock, and holds the last write when rox hasn't made a new one. rox lends Ember a block of shared memory for frames and, on Linux, a GPU texture, both at the largest size the target can reach. When the texture can be used, the draw's last pass writes straight into its top-left corner at the target's size and rox shows that corner with no copy through the CPU. Otherwise Ember reads each frame back from the GPU into the shared memory, at the frame's own size. When the target is resized the draw makes its images again at the new size; the simulation's grid and particles don't depend on the size and carry on as they were. The protocol is rox's renderer guide, `docs/03-implementation/11-renderers.md` in the rox repository. Ember implements it on its own and uses none of rox's code. Its own code opens no files and no network connections.
+The gas is a fluid simulation on a 3D grid around the sphere, stepped on the GPU on Ember's own 60 Hz clock: the jets push it out, curl noise and vorticity confinement fold it, and nothing pulls it any one way. Four million particles ride the gas, each keeping the colour its jet gave it as it left, which with Trail Colour by note is the note of that moment, laid in order along a few lines across each jet's root, so the flow draws them out into thin sheets that fold and roll. The lines never hold one shape: each turns, wanders, breathes in length and bends towards a ring on a clock of its jet's own that runs faster the louder the jet, the note bends them further, and a rise or a hit gathers them into strands and throws them across the jet as well as along it. In Row they also run up through each bar's lit body. Ribbons, Loom and Circuit lay their particles instead as fine lines along the stretch each head moved that step, side by side across its way, so the lines join step to step at any speed, and Fibres lays them along curved arcs out of each burst, its seed picking every fibre's way and curl. In Circuit and Loom those particles never move; in Ribbons and Fibres they ride the gas and the comb. Each frame adds up how densely they lie on every pixel, and that density is what glows: bright where a sheet folds or is seen edge on, faint where it's seen face on. Sparks are a few hundred more a hit in a buffer of their own, thrown along their jets and curling with the gas, and the scenes with a hole have motes, dust in a third buffer that drifts in and is swallowed. A drain draws the gas into the hole: the pressure solve feeds it from all round, so gas runs in from across the volume. The grid is ray-marched beneath them as a thin haze, and a blurred copy of the density fills the gaps with a soft veil. Each step reads rox's spectrum once, from a block of shared memory rox writes on its own clock, and holds the last write when rox hasn't made a new one. rox lends Ember a block of shared memory for frames and, on Linux, a GPU texture, both at the largest size the target can reach. When the texture can be used, the draw's last pass writes straight into its top-left corner at the target's size and rox shows that corner with no copy through the CPU. Otherwise Ember reads each frame back from the GPU into the shared memory, at the frame's own size. When the target is resized the draw makes its images again at the new size; the simulation's grid and particles don't depend on the size and carry on as they were. The protocol is rox's renderer guide, `docs/03-implementation/11-renderers.md` in the rox repository. Ember implements it on its own and uses none of rox's code. Its own code opens no files and no network connections.
 
 ## Licence
 

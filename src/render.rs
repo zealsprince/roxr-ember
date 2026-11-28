@@ -17,7 +17,7 @@ use crate::camera::Camera;
 use crate::drive::Drive;
 use crate::fields::{Fields, MOTES, N, PARTICLES, SPARKS, SPHERE_RADIUS};
 use crate::gpu::Gpu;
-use crate::mode::{MAX_JETS, Mode, Moment};
+use crate::mode::{MAX_EMITTERS, Mode, Moment};
 use crate::readback::Output;
 use crate::sim::{Emitter, Focus};
 use crate::theme::{EXPOSURE, Look};
@@ -190,6 +190,16 @@ const HOVER_REACH: f32 = 0.07;
 /// How long a mote's streak is, in seconds of its motion. Up, the dust draws
 /// lines and round the hole they read as hair; down, specks.
 const MOTE_STREAK: f32 = 0.004;
+/// How near the eye the gas fades out, from gone to full, in sides: far
+/// enough that a jet aimed at the camera doesn't smear the frame with the
+/// grid's cells, which close up are wider than a hand.
+const NEAR: (f32, f32) = (0.4, 0.62);
+/// How far from the eye inside the volume a pixel's width is measured, for
+/// the shortest streak, in sides: about where the near traces lie.
+const INSIDE_PIXEL_AT: f32 = 0.5;
+/// How far apart the copies of the circuit's field lie, in sides: the
+/// volume's own side halved, `circuit.rs`'s `FOLD`.
+const CIRCUIT_REPEAT: f32 = crate::circuit::FOLD;
 
 /// How a particle's hot root is found: by the sphere's skin, by the
 /// nearest jet, fading in from the nearest jet, or not at all.
@@ -248,6 +258,22 @@ struct Style {
     /// prints, 0 for not at all; and a multiple of the bloom, which on
     /// paper is the pigment bleeding into it.
     print: Print,
+    /// Seen from inside a volume that repeats: how far apart the copies
+    /// lie, in sides, each particle drawn at its copy nearest the eye, 0 for
+    /// none; and how far the eye sees, in sides, past which everything has
+    /// faded out, 0 for no limit.
+    repeat: f32,
+    sight: f32,
+    /// How near the eye the gas fades out, from gone to full, in sides.
+    near: (f32, f32),
+    /// Where the fade towards the faces starts and where it's full, in
+    /// sides by the mode's norm.
+    fade: (f32, f32),
+    /// How much the highs make the particles shimmer, 0 for not at all.
+    shimmer: f32,
+    /// How much brighter the newest particles are, and for how long, in
+    /// seconds: the bright tip of a line still being laid.
+    tip: (f32, f32),
 }
 
 /// How a glowing scene prints on a light ground. See [`Style::print`].
@@ -294,6 +320,12 @@ impl Style {
             bars: false,
             lens: 0.0,
             print: Print::SHARED,
+            repeat: 0.0,
+            sight: 0.0,
+            near: NEAR,
+            fade: FADE,
+            shimmer: 0.0,
+            tip: (0.0, 0.1),
         };
 
         match mode {
@@ -329,7 +361,7 @@ impl Style {
             // instead of burning white where they cross.
             Mode::Ribbons => Style {
                 roots: Roots::Jets,
-                particles: 0.3,
+                particles: 0.6,
                 shoulder: 0.9,
                 white: 0.5,
                 bloom: 1.0,
@@ -396,6 +428,77 @@ impl Style {
                 },
                 ..shared
             },
+            // Neon tubing: each strand's end white-hot, the strands heavy
+            // enough that one alone reads as a line, the shoulder keeping
+            // the band's colours told apart where its folds pile up, and the
+            // knee sinking the faint scatter between them.
+            Mode::Loom => Style {
+                roots: Roots::Jets,
+                // The camera sits close round the loom, inside the shared
+                // near fade, which hid the glow round its lead.
+                near: (0.05, 0.15),
+                particles: 2.2,
+                shoulder: 1.0,
+                knee: 1.0,
+                white: 0.35,
+                bloom: 1.2,
+                // On paper, ruled lines of dye, the lead's end the deepest.
+                print: Print {
+                    ink: 2.4,
+                    bleed: 0.35,
+                    ..Print::SHARED
+                },
+                ..shared
+            },
+            // Thin bright traces in the dark, seen from among them: the
+            // field round the eye repeats, the far traces fade into it, and
+            // a trace still being laid burns at its head. On paper, fine
+            // ruled lines.
+            Mode::Circuit => Style {
+                roots: Roots::None,
+                // The cube's traces folded into a repeat half its side, so
+                // the field is eight times as dense as the heads alone lay
+                // it; the eye sees just short of where a copy would show.
+                repeat: CIRCUIT_REPEAT,
+                sight: 0.48 * CIRCUIT_REPEAT,
+                near: (0.0, 0.05),
+                fade: (2.0, 3.0),
+                particles: 5.0,
+                shoulder: 1.1,
+                knee: 0.9,
+                white: 0.45,
+                bloom: 1.3,
+                vignette: 0.45,
+                tip: (2.5, 0.12),
+                print: Print {
+                    ink: 2.4,
+                    bleed: 0.15,
+                    ..Print::SHARED
+                },
+                ..shared
+            },
+            // Fine hairs: high contrast and little bloom, so a fibre stays a
+            // line and doesn't melt into a glow; the knee sinks the loose
+            // scatter so only threads show, a fibre's growing end burns,
+            // and the highs make them glint along their length.
+            Mode::Fibres => Style {
+                roots: Roots::None,
+                particles: 1.1,
+                knee: 1.2,
+                shoulder: 1.2,
+                white: 0.6,
+                bloom: 0.45,
+                veil: 0.5,
+                vignette: 0.3,
+                shimmer: 0.3,
+                tip: (1.5, 0.1),
+                print: Print {
+                    ink: 2.2,
+                    bleed: 0.25,
+                    ..Print::SHARED
+                },
+                ..shared
+            },
             // No glow at all: the ground may be pale, and bloom on a pale
             // ground is a fog. A lighter vignette, so it stays a ground.
             Mode::Ink => Style {
@@ -432,8 +535,8 @@ struct Params {
     particle: [f32; 4],
     resolve: [f32; 4],
     fade: [f32; 4],
-    emitters: [[f32; 4]; MAX_JETS],
-    colours: [[f32; 4]; MAX_JETS],
+    emitters: [[f32; 4]; MAX_EMITTERS],
+    colours: [[f32; 4]; MAX_EMITTERS],
     back: [[f32; 4]; 2],
     scene: [f32; 4],
     focus: [f32; 4],
@@ -450,6 +553,8 @@ struct Params {
     motes: [f32; 4],
     bars: [f32; 4],
     hand: [f32; 4],
+    space: [f32; 4],
+    extra: [f32; 4],
 }
 
 /// A 2D image a pass writes and later passes sample.
@@ -915,11 +1020,11 @@ impl Render {
     }
 
     /// The jets the vents and their light are drawn from. Holds until the
-    /// next call; past the twelfth they're dropped.
+    /// next call; past [`MAX_EMITTERS`] they're dropped.
     pub fn set_emitters(&mut self, emitters: &[Emitter]) {
         self.emitters.clear();
         self.emitters
-            .extend(emitters.iter().take(MAX_JETS).copied());
+            .extend(emitters.iter().take(MAX_EMITTERS).copied());
     }
 
     /// Draws the mode's scene: its sphere, if it has one, and the shape
@@ -1377,8 +1482,8 @@ impl Render {
         // moving slowly when nothing plays.
         let spin = drive.phase * 0.6 + self.clock * 0.12;
 
-        let mut emitters = [[0.0; 4]; MAX_JETS];
-        let mut colours = [[0.0; 4]; MAX_JETS];
+        let mut emitters = [[0.0; 4]; MAX_EMITTERS];
+        let mut colours = [[0.0; 4]; MAX_EMITTERS];
         for (i, emitter) in self.emitters.iter().enumerate() {
             emitters[i] = emitter.origin.extend(emitter.energy.min(2.0)).to_array();
             colours[i] = emitter.colour.extend(0.0).to_array();
@@ -1388,7 +1493,12 @@ impl Render {
         // with the height and the lines per pixel fall with its square.
         let height = self.targets.output.height as f32;
         let lines = (height / 1080.0).clamp(0.25, 2.0);
-        let pixel = 2.0 * (camera.fov() * 0.5).tan() * camera.eye.length() / height;
+        let reach = if camera.inside() {
+            INSIDE_PIXEL_AT
+        } else {
+            camera.eye.length()
+        };
+        let pixel = 2.0 * (camera.fov() * 0.5).tan() * reach / height;
 
         let style = self.style;
         let flash_bloom = if style.lit { 0.0 } else { FLASH_BLOOM };
@@ -1457,7 +1567,7 @@ impl Render {
                 WHITE_GAIN * style.white,
                 VEIL * style.veil,
             ],
-            fade: [self.fade, FADE.0, FADE.1, 0.0],
+            fade: [self.fade, style.fade.0, style.fade.1, 0.0],
             emitters,
             colours,
             back: self.look.back.map(|c| c.extend(0.0).to_array()),
@@ -1525,6 +1635,8 @@ impl Render {
                 self.touch.hover,
                 HOVER_REACH,
             ],
+            space: [style.repeat, style.sight, style.near.0, style.near.1],
+            extra: [style.shimmer * high, style.tip.0, style.tip.1, 0.0],
         }
     }
 }
@@ -1747,10 +1859,15 @@ mod tests {
                 .filter(|p| p[..3].iter().all(|&c| c == 255))
                 .count();
             let total = (width * height) as usize;
-            assert!(
-                lit > total / 50,
-                "{mode:?}: only {lit} of {total} pixels lit"
-            );
+            // The circuit draws its field from its particles alone, and seen
+            // from inside it a known field of gas round the middle is mostly
+            // past how far its eye sees.
+            if mode != Mode::Circuit {
+                assert!(
+                    lit > total / 50,
+                    "{mode:?}: only {lit} of {total} pixels lit"
+                );
+            }
             assert!(
                 white < total / 50,
                 "{mode:?}: {white} of {total} clip to white"

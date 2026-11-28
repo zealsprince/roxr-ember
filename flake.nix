@@ -37,9 +37,10 @@
       # so the binary's own runpath is searched. macOS goes through Metal.
       runtimeLibs = pkgs: lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.vulkan-loader ];
 
-      # The package is the folder rox installs: share/roxr-ember holds plugin.json
-      # and the binary it names, the same layout scripts/package.sh makes in
-      # dist/roxr-ember. Copying that folder into rox's plugins folder installs it.
+      # The package is the folder rox installs: share/roxr-ember holds plugin.json,
+      # the binary it names and the screenshots its manifest lists, the same
+      # layout scripts/package.sh makes in dist/roxr-ember. Copying that folder
+      # into rox's plugins folder installs it.
       mkEmber =
         pkgs:
         pkgs.rustPlatform.buildRustPackage {
@@ -51,6 +52,7 @@
               ./Cargo.toml
               ./Cargo.lock
               ./plugin.json
+              ./previews
               ./src
               ./examples
             ];
@@ -73,6 +75,7 @@
             mkdir -p $out/share/roxr-ember
             mv $out/bin/roxr-ember $out/share/roxr-ember/roxr-ember
             install -Dm644 plugin.json $out/share/roxr-ember/plugin.json
+            install -Dm644 -t $out/share/roxr-ember/previews previews/*
             ln -s ../share/roxr-ember/roxr-ember $out/bin/roxr-ember
           '';
 

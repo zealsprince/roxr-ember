@@ -5,13 +5,16 @@
 
 pub mod beat;
 pub mod camera;
+pub mod circuit;
 pub mod cover;
 pub mod drive;
+pub mod fibres;
 pub mod fields;
 pub mod frames;
 pub mod gpu;
 pub mod hand;
 pub mod head;
+pub mod loom;
 pub mod mode;
 pub mod readback;
 pub mod render;

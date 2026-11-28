@@ -9,15 +9,25 @@
 //! Each jet also has a place along the spectrum, 0 the bottom and 1 the
 //! top, which sets the band it answers (through [`crate::drive::Drive::energy`])
 //! and the colour it takes from the look. A mode hears the spectrum in
-//! [`Mode::jets`] slices, and may throw more jets than that: the ribbons
-//! and the rings throw two a slice, one on each side of the orb.
+//! [`Mode::jets`] slices, and may throw more jets than that: the rings throw
+//! two a slice, one on each side of the orb, and the circuit two heads a
+//! slice and their branches.
+//!
+//! The loom, the circuit and the fibres move on rules of their own
+//! (`loom.rs`, `circuit.rs`, `fibres.rs`), which the sim steps and hands here
+//! as the moment's tips.
 
 use std::f32::consts::{PI, TAU};
 
 use glam::Vec3;
 
-/// At most this many jets, the size of the uniforms' arrays.
+/// At most this many slices of the spectrum a mode hears, the size of the
+/// drive's arrays.
 pub const MAX_JETS: usize = 12;
+
+/// At most this many jets a mode throws, the size of the uniforms' arrays
+/// (`64` in the shaders). The circuit's heads and branches fill it.
+pub const MAX_EMITTERS: usize = 64;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
@@ -41,6 +51,15 @@ pub enum Mode {
     /// One bright head on a slow path through the volume, its strands
     /// trailing behind it.
     Head,
+    /// A flat loom of twelve parallel strands, a band each side by side,
+    /// folding through sharp angles as one body, seen from round it.
+    Loom,
+    /// Many heads laying thin straight traces that turn in fixed steps, a
+    /// field of them seen from inside as the eye glides through.
+    Circuit,
+    /// Fine fibres bursting out of points on hits and drifting, combed by a
+    /// slow flow, seen from close in.
+    Fibres,
     /// Lit, opaque plumes that billow and fold like ink in water.
     Ink,
 }
@@ -72,6 +91,11 @@ pub struct Moment {
     /// The ribbons' heads, the same.
     pub strands: [Vec3; RIBBONS],
     pub strand_headings: [Vec3; RIBBONS],
+    /// The loom's strands, the circuit's heads or the fibres' bursts: where
+    /// each jet is, which way it points and its place along the spectrum.
+    pub tips: [Vec3; MAX_EMITTERS],
+    pub tip_headings: [Vec3; MAX_EMITTERS],
+    pub tip_at: [f32; MAX_EMITTERS],
 }
 
 /// How many heads draw the ribbons, a band of the spectrum each.
@@ -88,6 +112,9 @@ impl Default for Moment {
             heading: Vec3::X,
             strands: [Vec3::ZERO; RIBBONS],
             strand_headings: [Vec3::X; RIBBONS],
+            tips: [Vec3::ZERO; MAX_EMITTERS],
+            tip_headings: [Vec3::X; MAX_EMITTERS],
+            tip_at: std::array::from_fn(|i| ((i % MAX_JETS) as f32 + 0.5) / MAX_JETS as f32),
         }
     }
 }
@@ -117,6 +144,16 @@ pub enum View {
     /// rim fills the width, and steeper in a tall one so it fills the
     /// height.
     Funnel,
+    /// From inside the volume, gliding forward through it and looking a
+    /// little down, the field round the eye repeating so the glide never
+    /// meets an edge.
+    Inside,
+    /// A slow orbit close in and low, so a field filling the volume runs
+    /// off every edge of the frame.
+    Near,
+    /// Round a point that follows a compact body, close enough that it
+    /// fills the middle of the frame with dark round it.
+    Around,
 }
 
 /// The orb's radius in the rings, in sides: bigger than the jets' dark
@@ -125,7 +162,7 @@ const ORB_RADIUS: f32 = 0.1;
 
 /// How far behind its head a cord leaves, in sides, so the head reads as
 /// the cord's bright tip.
-const RIBBON_ROOT: f32 = 0.006;
+pub const RIBBON_ROOT: f32 = 0.006;
 
 /// How far a flare tips a cord off straight back, in radians. Up, a kick
 /// whips every cord out sideways in a flick; down, it only brightens them.
@@ -233,13 +270,18 @@ const INK_REACH: f32 = 0.27;
 const INK_SKEW: f32 = 1.1;
 
 impl Mode {
-    pub const ALL: [Mode; 7] = [
+    /// In the order the Scene setting offers them: the bodies, the lines
+    /// and the fields, then the ink, which lies on the theme's own ground.
+    pub const ALL: [Mode; 10] = [
         Mode::Jets,
         Mode::Row,
         Mode::Vortex,
-        Mode::Ribbons,
         Mode::Rings,
         Mode::Head,
+        Mode::Ribbons,
+        Mode::Loom,
+        Mode::Circuit,
+        Mode::Fibres,
         Mode::Ink,
     ];
 
@@ -251,6 +293,9 @@ impl Mode {
             Mode::Ribbons => "ribbons",
             Mode::Rings => "rings",
             Mode::Head => "head",
+            Mode::Loom => "loom",
+            Mode::Circuit => "circuit",
+            Mode::Fibres => "fibres",
             Mode::Ink => "ink",
         }
     }
@@ -293,14 +338,18 @@ impl Mode {
             Mode::Head => 8,
             // Six plumes: more and they crowd into one cloud.
             Mode::Ink => 6,
+            // The whole twelve: the loom's width is the spectrum, the
+            // circuit's heads pair off on them and each fibre burst is one.
+            Mode::Loom | Mode::Circuit | Mode::Fibres => 12,
         }
     }
 
     /// How many jets the mode throws: one a slice, but two for the rings,
-    /// one on each side of the orb.
+    /// one on each side of the orb, and the circuit's heads and branches.
     pub fn emitters(self) -> usize {
         match self {
             Mode::Rings => 2 * self.jets(),
+            Mode::Circuit => crate::circuit::SLOTS,
             _ => self.jets(),
         }
     }
@@ -310,7 +359,14 @@ impl Mode {
         match self {
             Mode::Jets => radius,
             Mode::Rings => ORB_RADIUS,
-            Mode::Row | Mode::Vortex | Mode::Ribbons | Mode::Head | Mode::Ink => 0.0,
+            Mode::Row
+            | Mode::Vortex
+            | Mode::Ribbons
+            | Mode::Head
+            | Mode::Ink
+            | Mode::Loom
+            | Mode::Circuit
+            | Mode::Fibres => 0.0,
         }
     }
 
@@ -343,6 +399,9 @@ impl Mode {
             Mode::Ribbons => View::Wide,
             Mode::Rings => View::Orbit,
             Mode::Head => View::Follow,
+            Mode::Loom => View::Around,
+            Mode::Circuit => View::Inside,
+            Mode::Fibres => View::Near,
         }
     }
 
@@ -375,6 +434,7 @@ impl Mode {
                 Mode::Rings => ring_place(i, slices, moment),
                 Mode::Head => head_place(i, slices, moment),
                 Mode::Ink => ink_place(i, slices, moment),
+                Mode::Loom | Mode::Circuit | Mode::Fibres => tip_place(i, moment),
             })
             .collect()
     }
@@ -442,7 +502,9 @@ impl Mode {
                 origin: place.origin + Vec3::Y * (ROW_BAR * energy.clamp(0.0, 1.0)),
                 ..place
             },
-            Mode::Jets | Mode::Ink => place,
+            // The loom, the circuit and the fibres bend on their own rules
+            // before they're placed.
+            Mode::Jets | Mode::Ink | Mode::Loom | Mode::Circuit | Mode::Fibres => place,
         }
     }
 }
@@ -506,6 +568,16 @@ fn ribbon_place(i: usize, slices: usize, moment: &Moment) -> Place {
         origin: moment.strands[k] + back * RIBBON_ROOT,
         direction: back,
         at: (i as f32 + 0.5) / slices as f32,
+    }
+}
+
+/// Where the moment's tip `i` is, pointing as it heads.
+fn tip_place(i: usize, moment: &Moment) -> Place {
+    let i = i.min(MAX_EMITTERS - 1);
+    Place {
+        origin: moment.tips[i],
+        direction: moment.tip_headings[i].normalize_or(Vec3::X),
+        at: moment.tip_at[i],
     }
 }
 
@@ -630,7 +702,7 @@ mod tests {
         for mode in Mode::ALL {
             let places = mode.places(&moment(mode));
             assert_eq!(places.len(), mode.emitters());
-            assert!(places.len() <= MAX_JETS);
+            assert!(places.len() <= MAX_EMITTERS);
             assert!(mode.jets() <= mode.emitters());
             for place in places {
                 // The draw's fade starts at 0.37 by the mode's norm: a root
@@ -788,6 +860,9 @@ mod tests {
             assert_eq!(Mode::from_name(mode.name()), Some(mode));
         }
         assert_eq!(Mode::from_name("bars"), None);
-        assert_eq!(Mode::names(), "jets|row|vortex|ribbons|rings|head|ink");
+        assert_eq!(
+            Mode::names(),
+            "jets|row|vortex|rings|head|ribbons|loom|circuit|fibres|ink"
+        );
     }
 }
