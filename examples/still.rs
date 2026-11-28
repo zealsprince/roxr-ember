@@ -23,6 +23,7 @@ fn script(frame: u32, phase: f32) -> (Drive, Option<&'static str>) {
         mid: 0.4,
         high: 0.3,
         level: 0.6,
+        open: 1.0,
         phase,
         ..Drive::default()
     };

@@ -440,6 +440,23 @@ const FLOOR_FALL: f32 = 0.5;
 /// held note isn't blown up into the scene's whole range.
 const SPAN: f32 = 0.15;
 
+/// How fast the music's loudness follows the level, rising then falling, to
+/// 1/e in seconds. The fall is slow enough that the gap between two kicks
+/// isn't a quiet passage, quick enough that a break reads at once.
+const LOUD_EASE: (f32, f32) = (0.05, 0.8);
+
+/// The loudness, the level as rox sends it on its -66 to -12 dB scale, at
+/// which the scene opens fully at the middle of Sensitivity, and how far
+/// under that it's shut: the adaptation lifts nothing there and no hit
+/// fires. 0.86 is about -20 dB in the loudest bin, which a mastered track's
+/// drop reaches and its quiet passages don't; a track peaking at -20 dBFS
+/// opens about three quarters of the way, one at -35 dBFS not at all. Each
+/// step of Sensitivity away from its middle moves both by
+/// [`SENSITIVITY_STEP`].
+const OPEN_AT: f32 = 0.86;
+const OPEN_SPAN: f32 = 0.4;
+const SENSITIVITY_STEP: f32 = 0.006;
+
 /// How fast a jet eases toward its slice's reading, rising then falling, in
 /// seconds. The spectrum is each FFT as it is, with no Response on it, so
 /// this is the only smoothing a jet gets: about what the pool's default
@@ -498,16 +515,16 @@ struct Range {
 }
 
 impl Range {
-    /// `value` with [`ADAPT`] of it replaced by its place in the range,
-    /// after the range takes it in.
-    fn adapt(&mut self, value: f32, dt: f32) -> f32 {
-        self.adapt_over(value, SPAN, dt)
+    /// `value` with `share` of [`ADAPT`] of it replaced by its place in the
+    /// range, after the range takes it in.
+    fn adapt(&mut self, value: f32, share: f32, dt: f32) -> f32 {
+        self.adapt_over(value, SPAN, share, dt)
     }
 
     /// The same, spread over at least `narrowest`.
-    fn adapt_over(&mut self, value: f32, narrowest: f32, dt: f32) -> f32 {
+    fn adapt_over(&mut self, value: f32, narrowest: f32, share: f32, dt: f32) -> f32 {
         let place = self.place(value, narrowest, dt);
-        value + (place - value) * ADAPT
+        value + (place - value) * ADAPT * share
     }
 
     /// Takes `value` in and returns its place in the range, 0..1, spread
@@ -619,6 +636,11 @@ pub struct Mapper {
     kit_beat: Beat,
     sub_range: Range,
     kit_range: Range,
+
+    /// The music's loudness, eased, and the Sensitivity setting, 0..100,
+    /// which together say how far the scene opens.
+    loud: f32,
+    sensitivity: f32,
 }
 
 impl Default for Mapper {
@@ -664,6 +686,8 @@ impl Default for Mapper {
             kit_beat: Beat::with(beat::Tuning::KIT),
             sub_range: Range::default(),
             kit_range: Range::default(),
+            loud: 0.0,
+            sensitivity: 50.0,
         }
     }
 }
@@ -697,6 +721,23 @@ impl Mapper {
             self.jets = vec![(Range::default(), Eased::default()); count];
             self.notes = vec![0.0; count];
         }
+    }
+
+    /// How loud the music has to be for the scene to open fully: the
+    /// Sensitivity setting, 0..100, 50 as designed.
+    pub fn set_sensitivity(&mut self, sensitivity: f32) {
+        self.sensitivity = if sensitivity.is_finite() {
+            sensitivity.clamp(0.0, 100.0)
+        } else {
+            50.0
+        };
+    }
+
+    /// How far the music's loudness opens the scene, 0..1: none in silence
+    /// or on a quiet master, all of it on a loud one.
+    fn opening(&self) -> f32 {
+        let full = OPEN_AT - SENSITIVITY_STEP * (self.sensitivity - 50.0);
+        smoothstep((full - OPEN_SPAN, full), self.loud)
     }
 
     /// How each jet's slice becomes one value: its loudest bin or its mean.
@@ -896,6 +937,28 @@ impl Mapper {
             _ => read.level,
         };
 
+        // How loud the music really is. Each input's place in its own range
+        // lifts it only as far as that opens the scene, so a quiet master
+        // stays quiet instead of swinging as hard as a loud one.
+        let clean_level = if raw_level.is_finite() {
+            raw_level.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let tau = if clean_level > self.loud {
+            LOUD_EASE.0
+        } else {
+            LOUD_EASE.1
+        };
+        self.loud += (clean_level - self.loud) * (1.0 - (-dt / tau).exp());
+        // A pool with no level and no spectrum says nothing of loudness, so
+        // the scene isn't held shut for want of it.
+        let open = if has(Kind::Level) || row.is_some() {
+            self.opening()
+        } else {
+            1.0
+        };
+
         let mut adapted = [read.low, read.mid, read.high, raw_level];
         for (value, range) in adapted.iter_mut().zip(&mut self.ranges) {
             let clean = if value.is_finite() {
@@ -903,7 +966,7 @@ impl Mapper {
             } else {
                 0.0
             };
-            *value = range.adapt(clean, dt);
+            *value = range.adapt(clean, open, dt);
         }
         let [low, mid, high, level] = adapted;
 
@@ -912,7 +975,7 @@ impl Mapper {
         self.last_pulse = read.pulse;
 
         let (jets, own, kit) = match &row {
-            Some(row) => self.spectrum_step(row, raw_level, onset, dt),
+            Some(row) => self.spectrum_step(row, raw_level, open, onset, dt),
             None => {
                 let own = self.beat.step(
                     Reading {
@@ -955,13 +1018,19 @@ impl Mapper {
             beat: own > 0.0 || onset,
         };
 
+        // A hit lands only as far as the music is loud: rox's onset fires on
+        // a jump of the band whatever its level, and on a quiet master every
+        // kick flared the scene as hard as on a loud one.
+        let hits = open * open;
+
         let mut drive = Drive {
             low: self.low.toward(low, LOW_EASE, dt),
             mid: self.mid.toward(mid, MID_EASE, dt),
             high: self.high.toward(high, HIGH_EASE, dt),
             level: self.level.toward(level, LEVEL_EASE, dt),
-            pulse: read.pulse.max(own),
-            high_pulse: kit,
+            pulse: read.pulse.max(own) * hits,
+            high_pulse: kit * hits,
+            open,
             jets,
             playing,
             heard,
@@ -1012,6 +1081,7 @@ impl Mapper {
         &mut self,
         row: &[f32; LOG_BINS],
         level: f32,
+        open: f32,
         onset: bool,
         dt: f32,
     ) -> (Option<Jets>, f32, f32) {
@@ -1032,7 +1102,8 @@ impl Mapper {
         }
 
         // Each jet adapts to its own range as far as its slice is present
-        // in the music: its ceiling against the loudest slice's.
+        // in the music, its ceiling against the loudest slice's, and as far
+        // as the music is loud enough to open the scene.
         let loudest = self
             .jets
             .iter()
@@ -1040,7 +1111,7 @@ impl Mapper {
             .fold(0.0, f32::max);
         for (i, (range, eased)) in self.jets.iter_mut().enumerate() {
             let present = smoothstep(PRESENCE, range.ceiling - loudest);
-            let adapted = raw[i] + (places[i] - raw[i]) * ADAPT * present;
+            let adapted = raw[i] + (places[i] - raw[i]) * ADAPT * present * open;
             jets.energy[i] = eased.toward(adapted, JET_EASE, dt);
         }
 
@@ -1055,7 +1126,7 @@ impl Mapper {
         }
 
         let sub = self.sub.read(row, Reduce::Mean);
-        let sub_place = self.sub_range.adapt_over(sub, JET_SPAN, dt);
+        let sub_place = self.sub_range.adapt_over(sub, JET_SPAN, 1.0, dt);
         let own = self.sub_beat.step(
             Reading {
                 low: sub,
@@ -1067,7 +1138,7 @@ impl Mapper {
         );
 
         let kit = self.kit.read(row, Reduce::Mean);
-        let kit_place = self.kit_range.adapt_over(kit, JET_SPAN, dt);
+        let kit_place = self.kit_range.adapt_over(kit, JET_SPAN, 1.0, dt);
         let hit = self.kit_beat.step(
             Reading {
                 low: kit,
@@ -1270,6 +1341,16 @@ impl Wire {
         (inbox.mapper.beats(), inbox.mapper.high_beats())
     }
 
+    /// How loud the music has to be for the scene to open fully, 0..100.
+    pub fn set_sensitivity(&self, sensitivity: f32) {
+        self.shared
+            .0
+            .lock()
+            .unwrap()
+            .mapper
+            .set_sensitivity(sensitivity);
+    }
+
     /// The jets the mode throws, for the spectrum's slices.
     pub fn set_jets(&self, count: usize) {
         self.shared.0.lock().unwrap().mapper.set_jets(count);
@@ -1429,7 +1510,14 @@ mod tests {
     fn an_empty_pool_leaves_drive_at_rest() {
         let mut inbox = mapped(&[r#"{"pool":[]}"#, r#"{"signals":[],"time":0.0}"#]);
 
-        assert_eq!(inbox.mapper.take(DT), Drive::default());
+        // A pool that says nothing of loudness doesn't hold the scene shut.
+        assert_eq!(
+            inbox.mapper.take(DT),
+            Drive {
+                open: 1.0,
+                ..Drive::default()
+            }
+        );
     }
 
     #[test]
@@ -1491,6 +1579,48 @@ mod tests {
             low = feed(0.3);
         }
         assert!(low < 0.25, "a second into the quiet {low}");
+    }
+
+    #[test]
+    fn a_quiet_master_stays_quiet_and_its_kicks_dont_flare() {
+        // The same kick pattern at two loudnesses, with rox's onset firing
+        // on every kick at both, as it does: it reads a jump, not a level.
+        let run = |offset: f32, sensitivity: f32| {
+            let mut inbox = mapped(&[
+                r#"{"pool":[{"id":1,"name":"Bass","kind":"band","low":30,"high":120},{"id":2,"name":"Level","kind":"level"},{"id":3,"name":"Kick","kind":"onset","low":30,"high":120}]}"#,
+            ]);
+            inbox.mapper.set_sensitivity(sensitivity);
+            let (mut top, mut pulse) = (0.0f32, 0.0f32);
+            for frame in 0..60 * 12 {
+                let beat = (frame % 30) as f32 / 30.0;
+                let low = (1.0 - 0.25 * beat - offset).max(0.0);
+                let onset = if frame % 30 == 0 { 1.0 } else { 0.0 };
+                let line = format!(
+                    r#"{{"signals":[{low},{},{onset}],"time":1.0,"playing":true}}"#,
+                    low.min(1.0)
+                );
+                inbox.take(line.as_bytes());
+                let drive = inbox.mapper.take(DT);
+                if frame > 60 * 8 {
+                    top = top.max(drive.low);
+                    pulse = pulse.max(drive.pulse);
+                }
+            }
+            (top, pulse)
+        };
+
+        let (loud, loud_pulse) = run(0.0, 50.0);
+        let (quiet, quiet_pulse) = run(0.55, 50.0);
+        assert!(loud > 0.8 && loud_pulse > 0.9, "{loud} {loud_pulse}");
+        assert!(quiet < 0.5, "a quiet master's bass still reaches {quiet}");
+        assert!(quiet_pulse < 0.15, "its kicks still flare at {quiet_pulse}");
+
+        // Sensitivity up opens the same quiet master again.
+        let (opened, opened_pulse) = run(0.55, 100.0);
+        assert!(
+            opened > quiet + 0.1 && opened_pulse > 0.3,
+            "{opened} {opened_pulse}"
+        );
     }
 
     #[test]

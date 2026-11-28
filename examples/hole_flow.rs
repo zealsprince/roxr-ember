@@ -49,6 +49,7 @@ fn drive(step: u32, jets: usize) -> Drive {
         mid: 0.5 + 0.5 * (t * 0.9).cos(),
         high: 0.5 + 0.5 * (t * 2.1).sin(),
         level: 0.7,
+        open: 1.0,
         pulse: if step.is_multiple_of(29) { 1.0 } else { 0.0 },
         high_pulse: if step.is_multiple_of(17) { 0.8 } else { 0.0 },
         jets: Some(Jets {

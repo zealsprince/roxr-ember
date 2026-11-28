@@ -161,6 +161,12 @@ struct Params {
     // For lines: xyz the side line as it lay a step ago, so lines side by
     // side turn a corner without a gap; 0 for the same as now.
     bends: array<vec4<f32>, 64>,
+    // x how still each jet's gas is, 0 its band sounding to 1 silent a while
+    // at the Stillness set; y how bright its gas leaves against its energy;
+    // z how much of its motion stillness takes and w how much of its
+    // dimming, the same for every jet: none once the music stops, when the
+    // gas settles on its own.
+    extras: array<vec4<f32>, 64>,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -321,6 +327,18 @@ fn wave(age: f32) -> f32 {
 // How wide a wave's band of gas is, in seconds of its age. Up, a kick lights
 // a long stretch of each trail at once; down, a thin ring runs down it.
 const WAVE_WIDTH: f32 = 0.12;
+
+// A particle's colour carries the jet that threw it in the three lowest
+// bits of each half: Oklab's a and b as halves lose under a percent of
+// their value, and the jet, 0 to 63, costs no field of its own.
+fn with_jet(ab: vec2<f32>, e: u32) -> u32 {
+    let bits = pack2x16float(ab) & 0xfff8fff8u;
+    return bits | (e & 7u) | ((e >> 3u) & 7u) << 16u;
+}
+
+fn jet_of(colour: u32) -> u32 {
+    return (colour & 7u) | ((colour >> 16u) & 7u) << 3u;
+}
 
 // A particle's age in seconds, from its place in the ring.
 fn age_of(i: u32) -> f32 {

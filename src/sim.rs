@@ -39,12 +39,51 @@ const CURL_N: u32 = 64;
 /// quiet passages dim every jet further; zero, the bands alone set them.
 const LEVEL_SHARE: f32 = 0.35;
 
-/// How loud a jet is at the top of its breath once nothing has played for a
-/// while, in place of the tuning's idle. Up, the resting jets reach further
-/// and glow brighter; down, the scene sinks towards the dark sphere alone.
-/// Music, however quiet, goes back to the tuning's idle, so this never
-/// flattens a quiet passage.
-const REST_ENERGY: f32 = 0.55;
+/// How far the orb's and the head's own glow sinks once the music stops.
+/// The jets themselves stop throwing gas; up, the orb and the head go dark
+/// with them; zero, they burn on as in a quiet passage.
+const REST_DIM: f32 = 0.7;
+
+/// How much of its fading the gas in flight is spared once the music stops,
+/// so a paused scene settles over several seconds instead of two.
+const REST_LINGER: f32 = 0.55;
+
+/// How loud a jet has to be, as its energy, for it to take a full share of
+/// the gas that leaves each step. Quieter, it throws less, and silence none:
+/// the scene thins with the music instead of every jet sharing the same
+/// stream out. A loud passage holds its jets over this, so it's drawn as
+/// densely as it always was. Up, a medium passage thins too; down, only
+/// near silence does.
+const EMIT_FULL: f32 = 0.45;
+
+/// How fast a jet's activity follows its band, rising then falling, to 1/e
+/// in seconds, and the activity under which its gas counts as wholly still
+/// and over which it doesn't at all. The fall is about a beat, so the gap
+/// between two kicks doesn't still the bass.
+const ACTIVITY_EASE: (f32, f32) = (0.03, 0.5);
+const STILL_FROM: (f32, f32) = (0.06, 0.3);
+
+/// The row's bars emit all the time while music plays, and each particle
+/// keeps the brightness and the colour its bar had as it left, so a hit
+/// rises as a lit patch through dark smoke. In order: a quiet bar's stream
+/// against a loud one's; how fast a silent bar's smoke leaves against a
+/// loud one's, as a share of its energy; how bright that smoke is against a
+/// hit's; the power the band's loudness is raised to for its light, so
+/// only a hit lights up and a held middling level stays dim; and how much
+/// of its colour a silent bar's smoke keeps. Up on the third, the quiet
+/// smoke glows instead of hanging dark; up on the fourth, fewer patches.
+const ROW_THIN: f32 = 0.4;
+const ROW_BODY: f32 = 0.25;
+const ROW_DARK: f32 = 0.22;
+const ROW_CURVE: f32 = 2.2;
+const ROW_GREY: f32 = 0.35;
+
+/// How far a jet's root wanders off its place at Emitter Drift's default,
+/// in sides, and how far its direction tips, in radians; a gust or a flare
+/// carries it further by [`DRIFT_HIT`] as a share.
+const DRIFT: f32 = 0.008;
+const DRIFT_TILT: f32 = 0.05;
+const DRIFT_HIT: f32 = 1.5;
 
 /// How long silence takes to count as rest, and music to end it, to 1/e in
 /// seconds. Up, the jets swell slowly once the music stops; down, they jump.
@@ -442,8 +481,10 @@ pub fn tuning_for(mode: Mode, base: Tuning) -> Tuning {
             jet_depth: 0.05,
             band_speed: 0.5,
             // Up, more smoke billows off the bars and hangs in the top of
-            // the frame; down, the columns stay thin and clear.
-            jet_smoke: 0.6,
+            // the frame; down, the columns stay thin and clear. The bars
+            // smoke all the time, so this is under what a bar that smoked
+            // only when loud took.
+            jet_smoke: 0.4,
             density_decay: 0.28,
             cooling: 0.5,
             particle_decay: 0.22,
@@ -928,6 +969,15 @@ pub struct Emitter {
     pub energy: f32,
     /// Its colour, linear sRGB.
     pub colour: Vec3,
+    /// How bright the gas it throws is against its energy, from how light
+    /// its colour is in the look.
+    pub glow: f32,
+    /// How much of its colour's chroma the gas it throws takes, 1 for all
+    /// of it.
+    pub tint: f32,
+    /// How still its band has been, 0 sounding and 1 silent a while, at the
+    /// Stillness set.
+    pub still: f32,
 }
 
 /// The step's uniform, `Params` in `sim_common.wgsl`, in cells and cells a
@@ -1042,6 +1092,11 @@ struct Params {
     trails: [[f32; 4]; MAX_EMITTERS],
     sides: [[f32; 4]; MAX_EMITTERS],
     bends: [[f32; 4]; MAX_EMITTERS],
+    /// x how still each jet's gas is, as `still` in `sim_particles.wgsl`;
+    /// y how bright it leaves against its energy; z how much of its motion
+    /// stillness takes and w how much of its dimming, the same for every
+    /// jet.
+    extras: [[f32; 4]; MAX_EMITTERS],
 }
 
 /// The stages in the order a step runs them, for the timings.
@@ -1135,6 +1190,12 @@ pub struct Sim {
     persistence: f32,
     beat: f32,
     sparks: f32,
+    /// How hard a quiet band stills its gas, 0 for not at all, and how far
+    /// the jets' roots wander, 1 for Emitter Drift's default.
+    stillness: f32,
+    drift: f32,
+    /// Each jet's band, eased, which its stillness reads.
+    activity: [f32; MAX_EMITTERS],
     /// The level eased to the phrase, and its longer mean.
     swell: f32,
     swell_mean: f32,
@@ -1338,6 +1399,9 @@ impl Sim {
             persistence: 1.0,
             beat: 0.0,
             sparks: 0.0,
+            stillness: 0.0,
+            drift: 0.0,
+            activity: [0.0; MAX_EMITTERS],
             swell: 0.0,
             swell_mean: 0.0,
             waves: [(0.0, 0.0); WAVES],
@@ -1436,6 +1500,27 @@ impl Sim {
         };
     }
 
+    /// How hard a band that isn't being hit stills its own gas, slowing it,
+    /// fading its colour and letting it die sooner: 0 for not at all, 1 as
+    /// designed, 2 at most.
+    pub fn set_stillness(&mut self, amount: f32) {
+        self.stillness = if amount.is_finite() {
+            amount.clamp(0.0, 2.0)
+        } else {
+            0.0
+        };
+    }
+
+    /// How far the jets' roots wander as they throw: 0 for not at all, 1
+    /// for Emitter Drift's default, 5 at most.
+    pub fn set_emitter_drift(&mut self, amount: f32) {
+        self.drift = if amount.is_finite() {
+            amount.clamp(0.0, 5.0)
+        } else {
+            0.0
+        };
+    }
+
     /// What the pointer's hand does on the next step. With no pointer it's
     /// [`Touch::default`] and touches nothing.
     pub fn touch(&mut self, touch: Touch) {
@@ -1503,6 +1588,22 @@ impl Sim {
     /// The steps a particle lives at most.
     pub fn lifetime(&self) -> u32 {
         self.tuning.lifetime
+    }
+
+    /// How much of what the jets throw while music plays they still throw:
+    /// 1 while it plays, easing to none a couple of seconds after it stops,
+    /// and none from then on, so a paused scene stops throwing outright
+    /// instead of trailing off for ever.
+    fn going(&self) -> f32 {
+        1.0 - smoothstep(0.0, 0.9, self.rest)
+    }
+
+    /// How much of its usual fading the gas does: all of it while music
+    /// plays, and once it stops, less, so what was in flight drifts on and
+    /// settles for a while before the scene goes dark. Up on the share, a
+    /// pause goes dark sooner.
+    fn lingering(&self) -> f32 {
+        1.0 - REST_LINGER * self.rest
     }
 
     /// How far the phrase sits above or below the music round it, -1..1.
@@ -1947,10 +2048,11 @@ impl Sim {
             .take(MAX_EMITTERS)
             .enumerate()
         {
-            // With nothing playing each jet breathes on its own slow clock,
-            // dim but never still. The music lifts it from there.
+            // Under quiet music each jet breathes on its own slow clock, dim
+            // but alive, as far as the music opens the scene: in silence or
+            // stopped it throws nothing, and the gas in flight plays out.
             let breath = 0.65 + 0.35 * (clock * tuning.breath + i as f32 * 2.4).sin();
-            let idle = (tuning.idle + (REST_ENERGY - tuning.idle) * self.rest) * breath;
+            let idle = tuning.idle * breath * drive.open * self.going();
             // The level scales every jet, so a quiet passage reads quiet
             // whatever its bands do in their own ranges.
             let mut band = drive.energy(place.at) * (1.0 - LEVEL_SHARE + LEVEL_SHARE * drive.level);
@@ -1959,7 +2061,31 @@ impl Sim {
                 *eased += (band - *eased) * (1.0 - (-dt / LINE_EASE).exp());
                 band = *eased;
             }
-            let energy = idle + (1.0 - idle) * band;
+            // A bar of the row never stops while music plays, its smoke
+            // dark when its band is quiet and lit when it's hit.
+            let (energy, light, tint) = if self.mode == Mode::Row {
+                let body = (ROW_BODY + (1.0 - ROW_BODY) * band) * self.going();
+                let lit = ROW_DARK + (1.0 - ROW_DARK) * band.powf(ROW_CURVE);
+                (
+                    body,
+                    lit / body.max(1e-3),
+                    ROW_GREY + (1.0 - ROW_GREY) * band.sqrt(),
+                )
+            } else {
+                (idle + (1.0 - idle) * band, 1.0, 1.0)
+            };
+
+            // A band that isn't being hit stills the gas it threw.
+            let activity = &mut self.activity[i];
+            let rise = if band > *activity {
+                ACTIVITY_EASE.0
+            } else {
+                ACTIVITY_EASE.1
+            };
+            *activity += (band - *activity) * (1.0 - (-dt / rise).exp());
+            let still = (1.0 - smoothstep(STILL_FROM.0, STILL_FROM.1, *activity))
+                * self.stillness
+                * still_share(self.mode);
 
             // A flare lights the jets low on the spectrum, fading out above
             // its reach, and a kit flare the jets at the top, fading out
@@ -1971,7 +2097,7 @@ impl Sim {
                 place.at,
             );
             let flare = (self.flare * reach).max(self.high_flare * high_reach);
-            let place = self.mode.steer(place, &moment, band, flare);
+            let mut place = self.mode.steer(place, &moment, band, flare);
 
             // The jet's seeding moves on: a rise in its band kicks a gust,
             // its note bends its seed lines, and its clock runs with it.
@@ -1986,6 +2112,23 @@ impl Sim {
                 + SHAPE_CLOCK.2 * shape.gust.max(flare.min(1.0));
             shape.clock =
                 (shape.clock + f64::from(rate * dt)).rem_euclid(1e4 * std::f64::consts::TAU);
+
+            // The root wanders off its place on the jet's own clock, which
+            // runs faster the louder it is, and further on a gust or a flare.
+            let wander = self.drift * drift_share(self.mode);
+            if wander > 0.0 {
+                let (first, second) = across(place.direction);
+                let k = shape.clock as f32;
+                let f = i as f32;
+                let x = (k * 0.9 + f * 2.1).sin() + 0.5 * (k * 2.3 + f * 0.7).sin();
+                let y = (k * 0.7 + f * 1.3).cos() + 0.5 * (k * 1.9 + f * 3.1).sin();
+                // The two sines reach 1.5 together, so a wander at its
+                // widest is the drift's whole reach.
+                let reach = wander * (1.0 + DRIFT_HIT * shape.gust.max(flare.min(1.0))) / 1.5;
+                let off = first * x + second * y;
+                place.origin += off * DRIFT * reach;
+                place.direction = (place.direction + off * DRIFT_TILT * reach).normalize();
+            }
             let weight = band * band + 1e-4;
             placed += place.at * weight;
             weights += weight;
@@ -2005,6 +2148,9 @@ impl Sim {
                 direction: place.direction,
                 energy: (energy + flare) * gain,
                 colour,
+                glow: self.look.glow(place.at) * light,
+                tint,
+                still,
             });
         }
 
@@ -2196,16 +2342,19 @@ impl Sim {
                 centre: Vec3::ZERO,
                 radius: self.radius(),
                 colour,
-                strength: ORB_IDLE
-                    + (REST_ENERGY - ORB_IDLE) * self.rest
+                strength: ORB_IDLE * (1.0 - REST_DIM * self.rest)
                     + ORB_LEVEL * drive.level
                     + ORB_FLARE * flare,
             }),
+            // The head's core keeps an ember in quiet music and sinks
+            // further once it stops.
             Mode::Head => Some(Focus {
                 centre: self.head.position,
                 radius: HEAD_CORE * (1.0 + HEAD_SWELL * self.head.strength + HEAD_FLARE * flare),
                 colour,
-                strength: HEAD_IDLE + (1.0 - HEAD_IDLE) * self.head.strength + flare,
+                strength: HEAD_IDLE * (0.5 + 0.5 * drive.open) * (1.0 - REST_DIM * self.rest)
+                    + (1.0 - HEAD_IDLE) * self.head.strength
+                    + flare,
             }),
             // The loom draws no body: the camera only circles where it is.
             Mode::Loom => Some(Focus {
@@ -2259,6 +2408,8 @@ impl Sim {
         let mut trails = [[0.0; 4]; MAX_EMITTERS];
         let mut sides = [[0.0; 4]; MAX_EMITTERS];
         let mut bends = [[0.0; 4]; MAX_EMITTERS];
+        let mut extras = [[0.0; 4]; MAX_EMITTERS];
+        let row = self.mode == Mode::Row;
         let shares: Vec<f32> = self
             .emitters
             .iter()
@@ -2269,11 +2420,27 @@ impl Sim {
                     Some(share) => share,
                     // A jet that lays nothing takes no particles.
                     None if e.energy <= 0.0 => 0.0,
+                    // A bar thins with its band but never stops while music
+                    // plays.
+                    None if row => (ROW_THIN + (1.0 - ROW_THIN) * e.energy.min(1.0)) * self.going(),
                     None => share(e.energy) + GUST_SHARE * shape.gust * share(e.energy.min(1.0)),
                 },
             )
             .collect();
         let total: f32 = shares.iter().sum();
+
+        // The shares are of the particles a step can respawn. Lines and
+        // fibres lay as much as they moved, all of it; jets throw all of it
+        // only when they're loud enough between them, and less, down to
+        // none, as the music quietens, the rest left dead.
+        let full = if self.seeds.iter().any(|s| s.share.is_some()) {
+            total
+        } else if row {
+            self.emitters.len() as f32
+        } else {
+            self.emitters.len() as f32 * share(EMIT_FULL)
+        };
+        let room = total.max(full);
         for (i, emitter) in self.emitters.iter().enumerate() {
             let band = emitter.energy.min(1.0);
             let flare = (emitter.energy - band).max(0.0);
@@ -2283,7 +2450,18 @@ impl Sim {
 
             origins[i] = (emitter.origin * cells).extend(emitter.energy).to_array();
             directions[i] = emitter.direction.extend(speed * cells).to_array();
-            colours[i] = [lab.y, lab.z, flare, shares[i] / total.max(1e-6)];
+            colours[i] = [
+                lab.y * emitter.tint,
+                lab.z * emitter.tint,
+                flare,
+                shares[i] / room.max(1e-6),
+            ];
+            extras[i] = [
+                emitter.still,
+                emitter.glow,
+                still_motion(self.mode),
+                1.0 - self.rest,
+            ];
             shapes[i] = [shape.note, shape.gust, shape.clock as f32, 0.0];
             if let Some(seed) = self.seeds.get(i) {
                 trails[i] = seed.trail;
@@ -2342,9 +2520,9 @@ impl Sim {
             jet_heat: t.jet_heat,
             jet_smoke: t.jet_smoke,
             expansion: t.expansion,
-            cooling: t.cooling / self.persistence,
+            cooling: t.cooling / self.persistence * self.lingering(),
 
-            density_decay: t.density_decay / self.persistence,
+            density_decay: t.density_decay / self.persistence * self.lingering(),
             fade_from: t.fade.0 * cells,
             fade_to: t.fade.1 * cells,
             fade_decay: t.fade_decay,
@@ -2376,7 +2554,7 @@ impl Sim {
             particle_drag: t.particle_drag,
             particle_turbulence: t.particle_turbulence * (1.0 + drive.high + self.kick),
             particle_scale: t.particle_scale,
-            particle_decay: t.particle_decay / self.persistence,
+            particle_decay: t.particle_decay / self.persistence * self.lingering(),
 
             lifetime: t.lifetime,
             particles: PARTICLES,
@@ -2441,8 +2619,50 @@ impl Sim {
             trails,
             sides,
             bends,
+            extras,
         }
     }
+}
+
+/// How much of Stillness a scene takes. The loom's and the circuit's lines
+/// lie where they're laid, so a quiet band only lets them fade sooner, and
+/// at half the strength, since their old lines are the scene's shape.
+fn still_share(mode: Mode) -> f32 {
+    match mode {
+        Mode::Loom | Mode::Circuit => 0.5,
+        _ => 1.0,
+    }
+}
+
+/// How much of its motion a still particle loses at full stillness, by
+/// scene. The row's smoke has to keep rising to read as smoke off the bars,
+/// and laid lines don't move at all.
+fn still_motion(mode: Mode) -> f32 {
+    match mode {
+        Mode::Row | Mode::Ribbons | Mode::Loom | Mode::Circuit | Mode::Fibres => 0.0,
+        _ => 1.0,
+    }
+}
+
+/// How far a scene's roots wander under Emitter Drift. The lines the
+/// ribbons, the loom and the circuit lay and the fibres' sprays are drawn
+/// from where their heads are, so a root off its head would kink the line;
+/// the ink's wide plumes take more to read at all.
+fn drift_share(mode: Mode) -> f32 {
+    match mode {
+        Mode::Ribbons | Mode::Loom | Mode::Circuit | Mode::Fibres => 0.0,
+        Mode::Head => 0.5,
+        Mode::Rings => 0.6,
+        Mode::Ink => 1.5,
+        Mode::Jets | Mode::Row | Mode::Vortex => 1.0,
+    }
+}
+
+/// Two unit vectors across `axis`.
+fn across(axis: Vec3) -> (Vec3, Vec3) {
+    let side = if axis.x.abs() > 0.9 { Vec3::Z } else { Vec3::X };
+    let first = axis.cross(side).normalize_or(Vec3::Y);
+    (first, axis.cross(first))
 }
 
 /// How many fine strands a ribbon's brush lays side by side, how far either
@@ -2505,9 +2725,10 @@ const LAYING_MOST: f32 = 20.0;
 const LINE_EASE: f32 = 0.08;
 
 /// A jet's share of the new particles by its energy: loud jets take far
-/// more, so they fill in bright while a quiet one keeps a few faint sheets.
+/// more, so they fill in bright while a quiet one keeps a few faint sheets,
+/// and a silent one none.
 fn share(energy: f32) -> f32 {
-    0.02 + energy * energy
+    0.02 * (energy / 0.1).min(1.0) + energy * energy
 }
 
 fn smoothstep(from: f32, to: f32, x: f32) -> f32 {
@@ -2703,13 +2924,15 @@ pub fn read_volume(gpu: &Gpu, volume: &Volume) -> Vec<[f32; 4]> {
 }
 
 /// A particle as the readback gives it: where it is, its energy, its
-/// velocity in sides a second.
+/// velocity in sides a second, its colour, and the jet that threw it, which
+/// rides in the colour's lowest bits (`with_jet`, `sim_common.wgsl`).
 #[derive(Clone, Copy, Debug)]
 pub struct Particle {
     pub position: Vec3,
     pub energy: f32,
     pub velocity: Vec3,
     pub colour: Vec2,
+    pub jet: u32,
 }
 
 /// Reads every particle back to the CPU. Waits for the GPU.
@@ -2742,6 +2965,7 @@ pub fn read_particles(gpu: &Gpu, fields: &Fields) -> Vec<Particle> {
                     from_half((w[7] & 0xffff) as u16),
                     from_half((w[7] >> 16) as u16),
                 ),
+                jet: (w[7] & 7) | ((w[7] >> 16) & 7) << 3,
             }
         })
         .collect()
@@ -2992,7 +3216,15 @@ mod tests {
         let Some(gpu) = gpu() else { return };
         let mut fields = Fields::new(&gpu);
         let mut sim = Sim::new(&gpu);
-        sim.step(&mut fields, &Drive::default(), 1.0 / 60.0);
+        let drive = Drive {
+            level: 0.8,
+            low: 0.8,
+            mid: 0.8,
+            high: 0.8,
+            open: 1.0,
+            ..Drive::default()
+        };
+        sim.step(&mut fields, &drive, 1.0 / 60.0);
 
         let particles = read_particles(&gpu, &fields);
         let born: Vec<Vec3> = particles
@@ -3019,40 +3251,131 @@ mod tests {
         assert!(next < 0.1 * apart, "{next} against {apart}");
     }
 
+    /// How many particles the last step threw, and how many it could have.
+    fn born(sim: &Sim, fields: &Fields, gpu: &Gpu) -> (usize, usize) {
+        let particles = read_particles(gpu, fields);
+        let slice: Vec<&Particle> = particles
+            .iter()
+            .skip(sim.frame as usize % sim.lifetime() as usize)
+            .step_by(sim.lifetime() as usize)
+            .collect();
+        (slice.iter().filter(|p| p.energy > 0.0).count(), slice.len())
+    }
+
+    fn music(level: f32, open: f32, playing: bool) -> Drive {
+        Drive {
+            low: level,
+            mid: level,
+            high: level,
+            level,
+            open,
+            playing: Some(playing),
+            ..Drive::default()
+        }
+    }
+
     #[test]
-    fn silence_lifts_the_jets_but_a_quiet_passage_doesnt() {
+    fn the_gas_thrown_follows_the_loudness_and_stops_with_the_music() {
         let Some(gpu) = gpu() else { return };
-        let mean = |drive: &Drive| {
+        let run = |mode: Mode, drive: &Drive| {
             let mut fields = Fields::new(&gpu);
-            let mut sim = Sim::new(&gpu);
-            let mut sum = 0.0;
-            for i in 0..240 {
+            let mut sim = Sim::with_mode(&gpu, mode);
+            for _ in 0..240 {
                 sim.step(&mut fields, drive, 1.0 / 60.0);
-                if i >= 180 {
-                    sum += sim.emitters().iter().map(|e| e.energy).sum::<f32>()
-                        / sim.emitters().len() as f32;
-                }
             }
-            sum / 60.0
+            let (born, room) = born(&sim, &fields, &gpu);
+            born as f32 / room as f32
         };
 
-        let silent = mean(&Drive::default());
-        let quiet = mean(&Drive {
-            low: 0.02,
-            mid: 0.02,
-            high: 0.02,
-            level: 0.05,
-            ..Drive::default()
-        });
-        eprintln!("mean jet energy silent {silent:.3}, quiet {quiet:.3}");
-
-        // A quiet passage sits on the tuning's idle and its own bands alone.
-        let idle = Tuning::default().idle;
-        assert!(quiet < idle + 0.05, "a quiet passage at {quiet}");
-        assert!(
-            silent > 1.6 * quiet,
-            "silence {silent} against quiet {quiet}"
+        let loud = run(Mode::Jets, &music(0.9, 1.0, true));
+        let quiet = run(Mode::Jets, &music(0.1, 0.2, true));
+        let silent = run(Mode::Jets, &music(0.0, 0.0, true));
+        // rox's bands fall to nothing once it stops, as the wire takes them.
+        let paused = run(Mode::Jets, &music(0.0, 0.0, false));
+        eprintln!(
+            "jets throw loud {loud:.2}, quiet {quiet:.2}, silent {silent:.2}, paused {paused:.2}"
         );
+        assert!(
+            loud > 0.95,
+            "a loud passage throws its whole stream: {loud}"
+        );
+        assert!(
+            quiet > 0.0 && quiet < 0.3 * loud,
+            "a quiet one a little: {quiet}"
+        );
+        assert_eq!(silent, 0.0, "silence throws nothing");
+        assert_eq!(paused, 0.0, "nor does a pause");
+
+        // The row's bars smoke all the time while music plays, thinner when
+        // quiet, and stop with it.
+        let row_quiet = run(Mode::Row, &music(0.0, 0.0, true));
+        let row_loud = run(Mode::Row, &music(0.9, 1.0, true));
+        let row_paused = run(Mode::Row, &music(0.0, 0.0, false));
+        eprintln!(
+            "the row throws quiet {row_quiet:.2}, loud {row_loud:.2}, paused {row_paused:.2}"
+        );
+        assert!(row_quiet > 0.3 && row_quiet < row_loud, "{row_quiet}");
+        assert!(row_loud > 0.9, "{row_loud}");
+        assert_eq!(row_paused, 0.0);
+    }
+
+    #[test]
+    fn each_particle_knows_its_jet_and_a_still_band_lets_its_gas_go() {
+        let Some(gpu) = gpu() else { return };
+        let settle = |stillness: f32| {
+            let mut fields = Fields::new(&gpu);
+            let mut sim = Sim::with_mode(&gpu, Mode::Jets);
+            sim.set_stillness(stillness);
+            for _ in 0..120 {
+                sim.step(&mut fields, &music(0.9, 1.0, true), 1.0 / 60.0);
+            }
+
+            // Every live particle names a jet there is, and sits nearer that
+            // jet's root than most others' when it's just been thrown.
+            let particles = read_particles(&gpu, &fields);
+            let count = sim.emitters().len() as u32;
+            assert!(
+                particles
+                    .iter()
+                    .filter(|p| p.energy > 0.0)
+                    .all(|p| p.jet < count)
+            );
+            let newest: Vec<&Particle> = particles
+                .iter()
+                .skip(sim.frame as usize % sim.lifetime() as usize)
+                .step_by(sim.lifetime() as usize)
+                .filter(|p| p.energy > 0.0)
+                .collect();
+            let nearest = newest
+                .iter()
+                .filter(|p| {
+                    let own = p.position.distance(sim.emitters()[p.jet as usize].origin);
+                    sim.emitters()
+                        .iter()
+                        .all(|e| own <= p.position.distance(e.origin) + 0.02)
+                })
+                .count();
+            assert!(
+                nearest * 10 > newest.len() * 9,
+                "{nearest} of {}",
+                newest.len()
+            );
+
+            // The music goes quiet but plays on: the gas already thrown
+            // dims faster the more Stillness says.
+            for _ in 0..90 {
+                sim.step(&mut fields, &music(0.0, 0.3, true), 1.0 / 60.0);
+            }
+            read_particles(&gpu, &fields)
+                .iter()
+                .map(|p| p.energy)
+                .sum::<f32>()
+        };
+
+        let held = settle(0.0);
+        let stilled = settle(1.0);
+        eprintln!("gas left after a lull: {held:.0} with no stillness, {stilled:.0} with it");
+        assert!(stilled < 0.8 * held, "{stilled} against {held}");
     }
 
     #[test]

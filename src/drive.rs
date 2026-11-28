@@ -22,6 +22,11 @@ pub struct Drive {
     pub mid: f32,
     pub high: f32,
     pub level: f32,
+    /// How far the music's loudness opens the scene, 0..1: shut in silence
+    /// and on a quiet master, open on a loud one, as Sensitivity sets it.
+    /// It caps how far each band's own range lifts it, and how much gas
+    /// leaves the jets.
+    pub open: f32,
     /// The highest onset or trigger since the last step, 0..1.
     pub pulse: f32,
     /// A hit on the top of the kit this step, 0..1, from Ember's own beat on

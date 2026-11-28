@@ -167,6 +167,13 @@ pub fn values(settings: &Settings) -> Values {
     };
     values.insert("mode".into(), scene.into());
     values.insert("colours".into(), settings.colours.name().into());
+    values.insert("colour_range".into(), settings.range.name().into());
+    values.insert("sensitivity".into(), f64::from(settings.sensitivity).into());
+    values.insert("stillness".into(), f64::from(settings.stillness).into());
+    values.insert(
+        "emitter_drift".into(),
+        f64::from(settings.emitter_drift).into(),
+    );
     values.insert("ground".into(), settings.ground.name().into());
     values.insert("wild".into(), f64::from(settings.wild).into());
     values.insert("trail_colour".into(), settings.trail.name().into());
@@ -231,6 +238,8 @@ impl Scene {
         let mut sim = sim;
         chosen.now().steer(&mut sim, &mut theme);
         render.set_depth(chosen.now().depth.strength());
+        let mut mapper = mapper;
+        mapper.set_sensitivity(chosen.now().sensitivity);
         theme.step(roxr_ember::theme::EASE);
 
         Scene {
@@ -284,6 +293,7 @@ impl Scene {
         }
         self.camera.set_drift(now.drift);
         self.render.set_depth(now.depth.strength());
+        self.mapper.set_sensitivity(now.sensitivity);
         now.steer(&mut self.sim, &mut self.theme);
     }
 

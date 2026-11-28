@@ -485,6 +485,15 @@ impl Style {
             Mode::Row => Style {
                 roots: Roots::Open,
                 bars: true,
+                // The bars never stop smoking, so the gas's own glow and the
+                // veil would fill the frame with a coloured fog; dimmed, the
+                // smoke reads as strands, dark but where a hit lit it. Up,
+                // the frame fogs over; down, the smoke is strands alone.
+                emission: 0.45,
+                veil: 0.45,
+                // A lower knee, so the dark smoke off a quiet bar still shows
+                // its strands instead of sinking whole into the dark.
+                knee: 0.3,
                 ..shared
             },
             // The debris streaks as it spirals in, so the whirl reads even
@@ -817,6 +826,9 @@ fn default_emitters() -> Vec<Emitter> {
             direction: place.direction,
             energy: 0.3,
             colour: Look::DEFAULT.jet(place.at),
+            glow: 1.0,
+            tint: 1.0,
+            still: 0.0,
         })
         .collect()
 }

@@ -149,7 +149,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let cell = fract((p.y - params.seed.y) / max(params.seed.z, 1.0));
             lit = SEGMENT_GAP + (1.0 - SEGMENT_GAP) * smoothstep(0.1, 0.35, cell) * (1.0 - smoothstep(0.65, 0.9, cell));
         }
-        heat = max(heat, params.jet_heat * energy * w * lit);
+        heat = max(heat, params.jet_heat * energy * params.extras[e].y * w * lit);
         density = max(density, params.jet_smoke * min(0.25 + energy, 1.5) * w);
         colour = mix(colour, params.colours[e].xy, min(w * (0.3 + 2.0 * energy), 1.0));
         v += dir * max(speed - dot(v, dir), 0.0);

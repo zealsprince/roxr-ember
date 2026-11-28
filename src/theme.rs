@@ -8,12 +8,15 @@
 //! its heat, so a pale or dark cover can't flatten the fire.
 //!
 //! Ember's own look is a spectrum by frequency, warm for the bass through
-//! green to blue and violet for the highs. A cover's look is its dominant
-//! colours, ordered round the hue wheel and laid along the spectrum in
-//! sectors, so the jets wear the cover's palette with neighbours close in
-//! hue. A cover with little colour, grey or near black, leans back to the
-//! own spectrum instead of drawing grey jets, and a cover of one colour
-//! fans out a little either side of it so the jets stay told apart.
+//! green to blue and violet for the highs. A cover's look, by default, is
+//! the cover as it is: its colours laid along the spectrum each as far as
+//! it covers the cover, at its own chroma, a light colour throwing brighter
+//! gas than a dark one, its greys as greys. A small vivid accent gets a
+//! narrow stretch, never a third of the scene, and a cover with no colour
+//! draws in its own greys to white. The Colour Range setting's Wide puts
+//! back the look it replaced: the dominant hues pushed vivid, an equal
+//! sector each, a grey cover leaning back to the own spectrum and one
+//! colour fanned out either side of itself.
 //!
 //! Colours are linear sRGB throughout, as the shaders want them.
 
@@ -153,6 +156,34 @@ impl Colours {
     }
 }
 
+/// How far the colours range from what they come from: the Colour Range
+/// setting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ColourRange {
+    /// The cover's or the theme's own colours, as much of each as there is,
+    /// at their own chroma and lightness, and its greys as greys.
+    #[default]
+    Faithful,
+    /// Their hues pushed vivid and spread across the spectrum, a grey cover
+    /// in Ember's own, as Ember drew before the setting.
+    Wide,
+}
+
+impl ColourRange {
+    pub fn name(self) -> &'static str {
+        match self {
+            ColourRange::Faithful => "faithful",
+            ColourRange::Wide => "wide",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<ColourRange> {
+        [ColourRange::Faithful, ColourRange::Wide]
+            .into_iter()
+            .find(|r| r.name() == name)
+    }
+}
+
 /// What the scene lies on: the Ground setting.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Ground {
@@ -210,6 +241,19 @@ impl TrailColour {
 pub struct Look {
     /// The jets' colours along the spectrum, bottom first.
     pub jets: [Vec3; STOPS],
+    /// How bright the gas each stop throws is against its energy: 1 for
+    /// every own look, more for a light colour of a cover and less for a
+    /// dark one, so a cover's lightness reaches the scene as well as its hue.
+    pub glow: [f32; STOPS],
+    /// How far round the hue wheel a note at the edge of a jet's slice turns
+    /// its gas's colour, in radians, on top of the walk along the look.
+    pub turn: f32,
+    /// Whether a note's walk from one of the look's colours to the next
+    /// goes straight across in Oklab, through grey where they're far apart,
+    /// instead of keeping its chroma round the wheel: a faithful look's, so
+    /// a walk from a cover's blue to its orange never passes a pink the
+    /// cover doesn't have.
+    pub straight: bool,
     pub back: [Vec3; 2],
     /// The paper a glowing scene prints on under a light theme, linear: the
     /// colour around the target, which the post pass lays down as it is.
@@ -228,6 +272,9 @@ pub struct Look {
 impl Look {
     pub const DEFAULT: Look = Look {
         jets: SPECTRUM,
+        glow: [1.0; STOPS],
+        turn: NOTE_TURN,
+        straight: false,
         back: BACK,
         ground: Vec3::ONE,
         paper: 0.0,
@@ -246,16 +293,32 @@ impl Look {
         Look::on(mode, hues, palette, Ground::Theme)
     }
 
-    /// The look for these hues and this theme in `mode`: its own spectrum
-    /// with the hues mixed in, on `ground`. Following a light theme, the
-    /// glowing modes print on its colour; kept dark, they keep a charcoal
-    /// box. The ink lies on the theme's own colour, pale or dark, unless the
-    /// ground is kept dark.
+    /// The look for these hues and this theme in `mode` with the colour
+    /// range Wide: its own spectrum with the hues mixed in, on `ground`.
     pub fn on(mode: Mode, hues: Option<&Hues>, palette: Option<&Palette>, ground: Ground) -> Look {
+        Look::ranged(mode, hues, palette, ground, ColourRange::Wide)
+    }
+
+    /// The look for these hues and this theme in `mode`, on `ground`, with
+    /// the hues taken as `range` says: faithful to them, or the own spectrum
+    /// with them mixed in. Following a light theme, the glowing modes print
+    /// on its colour; kept dark, they keep a charcoal box. The ink lies on
+    /// the theme's own colour, pale or dark, unless the ground is kept dark.
+    pub fn ranged(
+        mode: Mode,
+        hues: Option<&Hues>,
+        palette: Option<&Palette>,
+        ground: Ground,
+        range: ColourRange,
+    ) -> Look {
         let own = Look::own(mode);
-        let mut look = match hues {
-            Some(hues) => own.mix(&Look::from_hues(hues), hues.strength),
-            None => own,
+        let mut look = match (hues, range) {
+            (Some(hues), ColourRange::Faithful) => Look {
+                back: own.back,
+                ..Look::faithful(hues)
+            },
+            (Some(hues), ColourRange::Wide) => own.mix(&Look::from_hues(hues), hues.strength),
+            (None, _) => own,
         };
 
         match (mode, palette, ground) {
@@ -313,6 +376,17 @@ impl Look {
         }
     }
 
+    /// How bright the gas a jet at `at` along the spectrum throws is, against
+    /// its energy, eased between the stops.
+    pub fn glow(&self, at: f32) -> f32 {
+        let at = if at.is_finite() { at } else { 0.0 };
+        let x = (at.clamp(0.0, 1.0) * STOPS as f32 - 0.5).clamp(0.0, (STOPS - 1) as f32);
+        let below = x.floor() as usize;
+        let above = (below + 1).min(STOPS - 1);
+        let t = x - below as f32;
+        self.glow[below] * (1.0 - t) + self.glow[above] * t
+    }
+
     /// The colour of a jet at `at` along the spectrum, 0..1.
     pub fn jet(&self, at: f32) -> Vec3 {
         let at = if at.is_finite() {
@@ -326,7 +400,7 @@ impl Look {
     /// The colour of gas a jet at `at` threw on a note `note` across its
     /// slice, -1 its bottom, 0 its middle and 1 its top: the look walked
     /// `walk` along the spectrum each way, smoothly between its stops, then
-    /// turned round the hue wheel by [`NOTE_TURN`] each way. So a melody
+    /// turned round the hue wheel by the look's turn each way. So a melody
     /// inside one jet's slice moves through the look's own neighbouring
     /// colours and a little past them, and a note in the middle of the slice
     /// is the jet's colour exactly.
@@ -337,7 +411,7 @@ impl Look {
 
         let note = note.clamp(-1.0, 1.0);
         let walked = Lch::of(self.smooth(at + note * walk));
-        let h = walked.h + note * NOTE_TURN;
+        let h = walked.h + note * self.turn;
         fit(lch_lab(walked.l, walked.c, h))
     }
 
@@ -347,7 +421,22 @@ impl Look {
         let x = (at.clamp(0.0, 1.0) * STOPS as f32 - 0.5).clamp(0.0, (STOPS - 1) as f32);
         let below = x.floor() as usize;
         let above = (below + 1).min(STOPS - 1);
-        mix_colour(self.jets[below], self.jets[above], x - below as f32)
+        let t = x - below as f32;
+        if self.straight {
+            // Two of a cover's colours far apart on the wheel don't blend:
+            // the walk takes the nearer, so it never shows a hue between
+            // them the cover doesn't hold.
+            let (a, b) = (Lch::of(self.jets[below]), Lch::of(self.jets[above]));
+            if a.c > CHROMA.0 && b.c > CHROMA.0 && hue_distance(a.h, b.h) > 2.0 * SAME_HUE {
+                return if t < 0.5 {
+                    self.jets[below]
+                } else {
+                    self.jets[above]
+                };
+            }
+            return fit(oklab(self.jets[below]).lerp(oklab(self.jets[above]), t));
+        }
+        mix_colour(self.jets[below], self.jets[above], t)
     }
 
     /// The hues laid along the spectrum in sectors, each a vivid colour of
@@ -365,6 +454,83 @@ impl Look {
         }
     }
 
+    /// A look faithful to the parts of `hues`: each laid along the spectrum
+    /// as far as it covers the cover, a vivid accent no further than a
+    /// stop, at its own chroma lifted a little and with gas as bright as it
+    /// is light. The colours run round the hue wheel from one end of the
+    /// cover's range to the other, then its greys from dark to light, so a
+    /// note's walk along the look never leaves the cover's own colours. A
+    /// cover of one colour varies by lightness and chroma along it, a
+    /// little in hue, and a cover with none is a grade of its own greys.
+    fn faithful(hues: &Hues) -> Look {
+        let (colours, greys) = sorted_parts(hues.parts());
+        if colours.is_empty() && greys.is_empty() {
+            return Look::DEFAULT;
+        }
+
+        let runs = stops_for(&colours, &greys);
+        let one_hue = colours.len() == 1;
+        let (lightest, darkest) = greys.iter().fold((0.0f32, 1.0f32), |(hi, lo), p| {
+            (hi.max(p.colour.l), lo.min(p.colour.l))
+        });
+        let grey_glow = (
+            GREY_GLOW.0 + GREY_SPAN * darkest,
+            GREY_GLOW.1 + GREY_SPAN * lightest,
+        );
+        let grey_stops: usize = runs[colours.len()..].iter().sum();
+
+        let mut jets = [Vec3::ZERO; STOPS];
+        let mut glow = [1.0; STOPS];
+        let mut stop = 0;
+        let mut grey_stop = 0;
+        for (k, part) in colours.iter().chain(&greys).enumerate() {
+            let run = runs[k];
+            for j in 0..run {
+                // Where along its own run this stop is, -1..1.
+                let t = if run > 1 {
+                    2.0 * j as f32 / (run - 1) as f32 - 1.0
+                } else {
+                    0.0
+                };
+                let c = part.colour;
+
+                if k < colours.len() {
+                    let (spread, lift) = if one_hue {
+                        ONE_HUE_SPREAD
+                    } else {
+                        MANY_HUE_SPREAD
+                    };
+                    let h = c.h + spread.0 * t;
+                    let most = max_chroma(JET_LIGHTNESS, h);
+                    let chroma = (c.c * FAITHFUL_CHROMA * (1.0 + spread.1 * t)).min(most);
+                    jets[stop] = lch_to_rgb(JET_LIGHTNESS, chroma, h);
+                    glow[stop] = lit_glow(c.l) * (1.0 + lift * t);
+                } else {
+                    // Greys grade from the darkest the cover holds to its
+                    // lightest, keeping whatever faint tint each has.
+                    let rank = if grey_stops > 1 {
+                        grey_stop as f32 / (grey_stops - 1) as f32
+                    } else {
+                        0.5
+                    };
+                    let lightness = GREY_LIGHTNESS.0 + (GREY_LIGHTNESS.1 - GREY_LIGHTNESS.0) * rank;
+                    jets[stop] = lch_to_rgb(lightness, c.c.min(GREY_TINT), c.h);
+                    glow[stop] = grey_glow.0 + (grey_glow.1 - grey_glow.0) * rank;
+                    grey_stop += 1;
+                }
+                stop += 1;
+            }
+        }
+
+        Look {
+            jets,
+            glow,
+            turn: FAITHFUL_TURN,
+            straight: true,
+            ..Look::DEFAULT
+        }
+    }
+
     /// `self` at `t` 0 and `other` at 1. Each colour moves in Oklab with
     /// its colourfulness carried across, so going from orange to blue
     /// doesn't pass through grey.
@@ -374,6 +540,13 @@ impl Look {
 
         Look {
             jets: std::array::from_fn(|i| m(self.jets[i], other.jets[i])),
+            glow: std::array::from_fn(|i| self.glow[i] + (other.glow[i] - self.glow[i]) * t),
+            turn: self.turn + (other.turn - self.turn) * t,
+            straight: if t < 0.5 {
+                self.straight
+            } else {
+                other.straight
+            },
             ..self.mix_ground(other, t)
         }
     }
@@ -386,6 +559,9 @@ impl Look {
 
         Look {
             jets: self.jets,
+            glow: self.glow,
+            turn: self.turn,
+            straight: self.straight,
             back: [
                 m(self.back[0], other.back[0]),
                 m(self.back[1], other.back[1]),
@@ -395,6 +571,159 @@ impl Look {
             flush: self.flush + (other.flush - self.flush) * t,
         }
     }
+}
+
+/// How much of a faithful look's chroma it takes from the cover's: covers
+/// are printed matter and read a little dull as light. Up, every cover
+/// glows like neon; at 1, a pastel cover stays exactly as pale.
+const FAITHFUL_CHROMA: f32 = 1.25;
+
+/// How bright a faithful look's gas is for a colour as light as the cover's
+/// darkest and its lightest, against its energy. A cover's dark colours
+/// throw dimmer gas, but never so dim that it stops reading as light. Up on
+/// the first, a dark moody cover lights up as a pale one does; down, it
+/// sinks into the ground.
+const GLOW: (f32, f32) = (0.7, 1.15);
+
+/// How a faithful look's greys grade: the gas's brightness at the darkest
+/// and the lightest stop, each lifted by [`GREY_SPAN`] of how light the
+/// cover's darkest and lightest grey are; their colours' lightness from the
+/// bass to the highs; and the most chroma a grey keeps of its tint. A black
+/// and white cover runs from dim smoke at the bass to white at the top.
+const GREY_GLOW: (f32, f32) = (0.55, 0.85);
+const GREY_SPAN: f32 = 0.3;
+const GREY_LIGHTNESS: (f32, f32) = (0.45, 0.8);
+const GREY_TINT: f32 = 0.025;
+
+/// How far a colour's run of stops spreads round the wheel either way, in
+/// radians, how much its chroma and its gas's brightness vary along it, as
+/// shares either way: for a cover of one colour, which has nothing else to
+/// tell its bands apart, and for one of several.
+const ONE_HUE_SPREAD: ((f32, f32), f32) = ((0.12, 0.25), 0.22);
+const MANY_HUE_SPREAD: ((f32, f32), f32) = ((0.04, 0.1), 0.08);
+
+/// A faithful look's turn on a note, in radians: about the width of a
+/// colour's own run, so a melody stays in the cover's colours.
+const FAITHFUL_TURN: f32 = 0.08;
+
+/// The least of a cover a colour has to cover to be laid along the
+/// spectrum, unless it's vivid enough to count as an accent. A speck of a
+/// dull colour is part of what it sits on.
+const SPECK: f32 = 0.02;
+
+/// The lightness under which a grey beside a cover's colours counts as the
+/// ground they sit on, and how much of its area it keeps. Up on the share, a
+/// dark sleeve's black takes more of the scene as dark smoke.
+const BLACK_GROUND: (f32, f32) = (0.2, 0.15);
+const ACCENT_CHROMA: f32 = 0.09;
+
+/// The gas's brightness for a colour of lightness `l`.
+fn lit_glow(l: f32) -> f32 {
+    GLOW.0 + (GLOW.1 - GLOW.0) * smoothstep((0.15, 0.85), l)
+}
+
+/// A cover's parts as its colours, merged where two are one hue and ordered
+/// round the wheel from one end of its range to the other, and its greys,
+/// merged where two are about as light and ordered dark to light. Specks
+/// are left out, a vivid accent kept.
+fn sorted_parts(parts: &[Part]) -> (Vec<Part>, Vec<Part>) {
+    let merge = |into: &mut Vec<Part>, part: Part, same: &dyn Fn(&Lch, &Lch) -> bool| {
+        if let Some(near) = into.iter_mut().find(|p| same(&p.colour, &part.colour)) {
+            let total = near.area + part.area;
+            let lab = (lch_lab(near.colour.l, near.colour.c, near.colour.h) * near.area
+                + lch_lab(part.colour.l, part.colour.c, part.colour.h) * part.area)
+                / total.max(1e-6);
+            *near = Part {
+                colour: lab_to_lch(lab),
+                area: total,
+            };
+        } else {
+            into.push(part);
+        }
+    };
+
+    let mut colours = Vec::new();
+    let mut greys = Vec::new();
+    for &part in parts {
+        if part.colour.c >= CHROMA.0 {
+            merge(&mut colours, part, &|a, b| {
+                hue_distance(a.h, b.h) < SAME_HUE
+            });
+        } else {
+            merge(&mut greys, part, &|a, b| (a.l - b.l).abs() < 0.12);
+        }
+    }
+    colours.retain(|p| p.area >= SPECK || p.colour.c >= ACCENT_CHROMA);
+    greys.retain(|p| p.area >= SPECK);
+
+    // Beside colours, a near-black is the ground they sit on, not one of
+    // them: a neon sign on black drew mostly dark grey smoke.
+    if !colours.is_empty() {
+        for grey in greys.iter_mut().filter(|p| p.colour.l < BLACK_GROUND.0) {
+            grey.area *= BLACK_GROUND.1;
+        }
+    }
+
+    colours.sort_by(|a, b| {
+        a.colour
+            .h
+            .rem_euclid(TAU)
+            .total_cmp(&b.colour.h.rem_euclid(TAU))
+    });
+    if colours.len() > 1 {
+        let gap = (0..colours.len())
+            .max_by(|&a, &b| {
+                let after = |i: usize| {
+                    (colours[(i + 1) % colours.len()].colour.h - colours[i].colour.h)
+                        .rem_euclid(TAU)
+                };
+                after(a).total_cmp(&after(b))
+            })
+            .unwrap_or(0);
+        let len = colours.len();
+        colours.rotate_left((gap + 1) % len);
+    }
+    greys.sort_by(|a, b| a.colour.l.total_cmp(&b.colour.l));
+    (colours, greys)
+}
+
+/// How many of the look's stops each part takes, colours then greys: as
+/// many as its share of the cover, at least one, by the largest remainder,
+/// so a vivid accent covering a twentieth of the cover takes one stop and a
+/// field covering half of it six. Past [`STOPS`] parts the smallest go.
+fn stops_for(colours: &[Part], greys: &[Part]) -> Vec<usize> {
+    let parts: Vec<&Part> = colours.iter().chain(greys).collect();
+    let total: f32 = parts.iter().map(|p| p.area).sum::<f32>().max(1e-6);
+    let wanted: Vec<f32> = parts
+        .iter()
+        .map(|p| p.area / total * STOPS as f32)
+        .collect();
+
+    let mut runs: Vec<usize> = wanted.iter().map(|w| (w.floor() as usize).max(1)).collect();
+    // Too many: the smallest share whose run is over its due gives a stop
+    // back, then the smallest of all, until the stops are all spoken for.
+    while runs.iter().sum::<usize>() > STOPS {
+        let over = (0..runs.len())
+            .filter(|&i| runs[i] > 1)
+            .min_by(|&a, &b| (wanted[a] - runs[a] as f32).total_cmp(&(wanted[b] - runs[b] as f32)));
+        match over {
+            Some(i) => runs[i] -= 1,
+            None => {
+                let smallest = (0..runs.len())
+                    .filter(|&i| runs[i] > 0)
+                    .min_by(|&a, &b| wanted[a].total_cmp(&wanted[b]))
+                    .unwrap_or(0);
+                runs[smallest] = 0;
+            }
+        }
+    }
+    while runs.iter().sum::<usize>() < STOPS {
+        let short = (0..runs.len())
+            .max_by(|&a, &b| (wanted[a] - runs[a] as f32).total_cmp(&(wanted[b] - runs[b] as f32)))
+            .unwrap_or(0);
+        runs[short] += 1;
+    }
+    runs
 }
 
 /// How far round the hue wheel the notes at the ends of a jet's slice turn
@@ -554,20 +883,42 @@ fn inverse_film(out: f32, scale: f32) -> f32 {
 
 /// The theme's hues: its accent and highlight, and the cover's colours
 /// when song theming gives it them.
+///
+/// A theme has no areas, so its parts weigh by what they are: the cover's
+/// two colours under song theming the most, the accent next, the mark over
+/// it least.
 pub fn palette_hues(palette: &Palette) -> Option<Hues> {
-    let colours: Vec<Lch> = [
-        palette.art_primary,
-        palette.art_secondary,
-        Some(palette.accent),
-        Some(palette.highlight),
+    let weighed: Vec<(Lch, f32)> = [
+        (palette.art_primary, 0.35),
+        (palette.art_secondary, 0.25),
+        (Some(palette.accent), 0.25),
+        (Some(palette.highlight), 0.15),
     ]
     .into_iter()
-    .flatten()
-    .map(Lch::of)
+    .filter_map(|(colour, weight)| Some((Lch::of(colour?), weight)))
     .collect();
+    let total: f32 = weighed.iter().map(|w| w.1).sum();
+    let parts: Vec<Part> = weighed
+        .iter()
+        .map(|&(colour, weight)| Part {
+            colour,
+            area: weight / total,
+        })
+        .collect();
 
-    hues_of(colours)
+    let colours = weighed.into_iter().map(|w| w.0).collect();
+    Some(hues_of(colours).unwrap_or(GREY).with_parts(&parts))
 }
+
+/// Hues with no colour to take, which leave a Wide look in the own spectrum.
+const GREY: Hues = Hues {
+    colours: [Part::NONE.colour; MAX_HUES],
+    count: 0,
+    strength: 0.0,
+    parts: [Part::NONE; CLUSTERS],
+    parted: 0,
+    taken: false,
+};
 
 // ── The cover's hues ──
 
@@ -596,11 +947,50 @@ pub struct Hues {
     pub colours: [Lch; MAX_HUES],
     pub count: usize,
     pub strength: f32,
+    /// The colours the cover is made of, greys too, each with how much of
+    /// the cover it takes, 0..1, heaviest first: what a faithful look lays
+    /// along the spectrum.
+    pub parts: [Part; CLUSTERS],
+    pub parted: usize,
+    /// Whether the Wide look found colour enough to take at all. A cover it
+    /// didn't leaves the Cover setting to the theme there, as it always did.
+    pub taken: bool,
+}
+
+/// One colour of a cover and how much of it it covers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Part {
+    pub colour: Lch,
+    pub area: f32,
+}
+
+impl Part {
+    const NONE: Part = Part {
+        colour: Lch {
+            l: 0.5,
+            c: 0.0,
+            h: 0.0,
+        },
+        area: 0.0,
+    };
 }
 
 impl Hues {
     pub fn iter(&self) -> impl Iterator<Item = &Lch> {
         self.colours[..self.count].iter()
+    }
+
+    /// The parts the cover is made of.
+    pub fn parts(&self) -> &[Part] {
+        &self.parts[..self.parted]
+    }
+
+    fn with_parts(mut self, parts: &[Part]) -> Hues {
+        let n = parts.len().min(CLUSTERS);
+        self.parts = [Part::NONE; CLUSTERS];
+        self.parts[..n].copy_from_slice(&parts[..n]);
+        self.parted = n;
+        self
     }
 }
 
@@ -627,6 +1017,13 @@ const CLUSTERS: usize = 8;
 /// grey sleeve still counts for more than its share of the area, and down
 /// when it's near black, where noise is all the colour there is.
 pub fn cover_hues(rgba: &[u8]) -> Option<Hues> {
+    let parts = parts_of(rgba)?;
+    Some(wide_hues(rgba).unwrap_or(GREY).with_parts(&parts))
+}
+
+/// The hues the Wide look takes from a cover: its dominant colours by a
+/// k-means weighted by chroma. `None` when it holds next to no light colour.
+fn wide_hues(rgba: &[u8]) -> Option<Hues> {
     let samples = samples(rgba);
     let total: f32 = samples.iter().map(|s| s.1).sum();
     if samples.len() < 64 || total < 16.0 {
@@ -646,15 +1043,51 @@ pub fn cover_hues(rgba: &[u8]) -> Option<Hues> {
     // Ember's own.
     let vivid = colours.iter().map(|c| c.c).fold(0.0, f32::max);
     hues_of(colours).or(Some(Hues {
-        colours: [Lch {
-            l: 0.5,
-            c: 0.0,
-            h: 0.0,
-        }; MAX_HUES],
-        count: 0,
         strength: smoothstep(CHROMA, vivid),
+        taken: true,
+        ..GREY
     }))
 }
+
+/// The colours a cover is made of, by how much of it each covers: a
+/// k-means over every opaque pixel weighted by area alone, so a field of
+/// grey counts as much as a field of red. A near-black pixel weighs a
+/// little less, since a dark ground is what a cover's colours sit on rather
+/// than one of them. `None` when nearly all of it is transparent.
+fn parts_of(rgba: &[u8]) -> Option<Vec<Part>> {
+    let side = (rgba.len() / 4).isqrt();
+    let mut samples = Vec::with_capacity(side * side / 4);
+    for y in (0..side).step_by(2) {
+        for x in (0..side).step_by(2) {
+            let at = (y * side + x) * 4;
+            let [r, g, b, a] = [rgba[at], rgba[at + 1], rgba[at + 2], rgba[at + 3]];
+            if a < 128 {
+                continue;
+            }
+            let lab = oklab(Vec3::new(to_linear(r), to_linear(g), to_linear(b)));
+            let weight = 0.4 + 0.6 * smoothstep((0.08, 0.3), lab.x);
+            samples.push((lab, weight));
+        }
+    }
+    if samples.len() < 64 {
+        return None;
+    }
+
+    let total: f32 = samples.iter().map(|s| s.1).sum();
+    let parts = kmeans(&samples, PARTS)
+        .into_iter()
+        .map(|(lab, weight)| Part {
+            colour: lab_to_lch(lab),
+            area: weight / total,
+        })
+        .collect();
+    Some(parts)
+}
+
+/// How many colours a cover is reduced to for a faithful look. Its seeding
+/// takes each farthest colour in turn, so a small accent unlike the rest
+/// gets a centre of its own.
+const PARTS: usize = 8;
 
 /// Hues from colours, heaviest first: the coloured ones, one per hue, in
 /// order round the wheel starting after its widest gap, so the sectors run
@@ -705,6 +1138,8 @@ fn hues_of(colours: Vec<Lch>) -> Option<Hues> {
         colours,
         count: kept.len(),
         strength,
+        taken: true,
+        ..GREY
     })
 }
 
@@ -923,6 +1358,7 @@ pub const GROUND_EASE: f32 = 0.35;
 #[derive(Clone, Debug)]
 pub struct Theme {
     colours: Colours,
+    range: ColourRange,
     ground: Ground,
     mode: Mode,
     from: Look,
@@ -946,6 +1382,7 @@ impl Theme {
     pub fn new(colours: Colours) -> Theme {
         Theme {
             colours,
+            range: ColourRange::default(),
             ground: Ground::default(),
             mode: Mode::default(),
             from: Look::DEFAULT,
@@ -962,6 +1399,13 @@ impl Theme {
     /// theme's does.
     pub fn set_ground(&mut self, ground: Ground) {
         self.ground = ground;
+        self.retarget();
+    }
+
+    /// How far the colours range changed: the new look eases in over the
+    /// look's usual second.
+    pub fn set_range(&mut self, range: ColourRange) {
+        self.range = range;
         self.retarget();
     }
 
@@ -997,13 +1441,16 @@ impl Theme {
         match self.colours {
             Colours::Own => None,
             Colours::Palette => palette(),
-            Colours::Cover => self.cover.or_else(palette),
+            Colours::Cover => match self.range {
+                ColourRange::Faithful => self.cover.or_else(palette),
+                ColourRange::Wide => self.cover.filter(|h| h.taken).or_else(palette),
+            },
         }
     }
 
     fn retarget(&mut self) {
         let hues = self.hues();
-        let mut target = Look::on(self.mode, hues.as_ref(), None, self.ground);
+        let mut target = Look::ranged(self.mode, hues.as_ref(), None, self.ground, self.range);
         // The ground is the theme's whatever the hues come from: Ember's own
         // colours are its jets', not the window they sit in.
         if let Some(palette) = &self.palette {
@@ -1020,7 +1467,9 @@ impl Theme {
         // A change mid-ease starts from wherever the scene is now, each half
         // on its own clock.
         let now = self.now();
-        if target.jets != self.to.jets {
+        if (target.jets, target.glow, target.turn, target.straight)
+            != (self.to.jets, self.to.glow, self.to.turn, self.to.straight)
+        {
             self.from = now;
             self.at = 0.0;
         }
@@ -1063,6 +1512,9 @@ impl Theme {
 
         Look {
             jets: colours.jets,
+            glow: colours.glow,
+            turn: colours.turn,
+            straight: colours.straight,
             ..ground
         }
     }
@@ -1504,11 +1956,274 @@ mod tests {
         assert_eq!(look.back[1], INK_GROUND);
     }
 
+    /// A 256 square cover painted by `paint` from x and y, 0..1.
+    fn painted(paint: impl Fn(f32, f32) -> [u8; 3]) -> Vec<u8> {
+        let mut pixels = Vec::with_capacity(256 * 256 * 4);
+        for y in 0..256 {
+            for x in 0..256 {
+                let [r, g, b] = paint((x as f32 + 0.5) / 256.0, (y as f32 + 0.5) / 256.0);
+                pixels.extend_from_slice(&[r, g, b, 255]);
+            }
+        }
+        pixels
+    }
+
+    fn faithful(pixels: &[u8]) -> Look {
+        Look::ranged(
+            Mode::Jets,
+            cover_hues(pixels).as_ref(),
+            None,
+            Ground::Theme,
+            ColourRange::Faithful,
+        )
+    }
+
+    /// Every colour the look's gas can take: each stop, and the notes at
+    /// either edge of every jet's slice and between.
+    fn gas(look: &Look) -> Vec<Lch> {
+        let mut all = Vec::new();
+        for k in 0..=48 {
+            let at = k as f32 / 48.0;
+            for note in [-1.0, -0.5, 0.0, 0.5, 1.0] {
+                all.push(Lch::of(look.note(at, note, 2.0 / 9.0)));
+            }
+        }
+        all
+    }
+
+    /// The owner's ivy: teal leaves on deep purple, a thin gold ring.
+    fn ivy(x: f32, y: f32) -> [u8; 3] {
+        let ring = (x - 0.5).hypot(y - 0.5);
+        if (0.3..0.312).contains(&ring) {
+            [214, 168, 70]
+        } else if ((x * 9.0).sin() * (y * 7.0).cos()).abs() > 0.7 {
+            [24, 122, 112]
+        } else {
+            [44, 16, 66]
+        }
+    }
+
+    #[test]
+    fn a_purple_and_teal_cover_draws_no_red_and_its_gold_ring_stays_an_accent() {
+        let pixels = painted(ivy);
+        let look = faithful(&pixels);
+
+        // Red, pink and magenta sit from about 330 to 40 degrees in Oklch;
+        // the cover's purple sits near 305, its teal near 185.
+        for c in gas(&look).into_iter().filter(|c| c.c > 0.03) {
+            let degrees = c.h.to_degrees().rem_euclid(360.0);
+            assert!(
+                !(degrees > 330.0 || degrees < 40.0),
+                "a red at {degrees:.0}: {c:?}"
+            );
+        }
+
+        // The ring covers a few percent of the cover and takes one stop.
+        let hues = cover_hues(&pixels).unwrap();
+        let gold = hues
+            .parts()
+            .iter()
+            .filter(|p| hue_distance(p.colour.h, 1.45) < 0.3 && p.colour.c > 0.08)
+            .map(|p| p.area)
+            .sum::<f32>();
+        let golden = look
+            .jets
+            .iter()
+            .filter(|&&c| hue_distance(hue(c), 1.45) < 0.3)
+            .count();
+        assert!(gold < 0.08, "the ring covers {gold}");
+        assert!(golden >= 1, "the accent shows");
+        let share = golden as f32 / STOPS as f32;
+        assert!(
+            share <= (1.0 / STOPS as f32).max(1.5 * gold) + 1e-6,
+            "{golden} stops for {gold}"
+        );
+
+        // The purple, the most of the cover, takes the most of the spectrum.
+        let purple = look
+            .jets
+            .iter()
+            .filter(|&&c| hue_distance(hue(c), 305f32.to_radians()) < 0.4)
+            .count();
+        assert!(purple >= STOPS / 2, "{purple} purple stops");
+    }
+
+    #[test]
+    fn a_black_and_white_cover_draws_in_its_greys_and_no_hue() {
+        // A white sleeve with a black ring and black type, and the two
+        // plain ones.
+        let bw = painted(|x, y| {
+            let ring = (x - 0.5).hypot(y - 0.42);
+            if (0.12..0.24).contains(&ring) || (y > 0.8 && y < 0.82 && x > 0.2 && x < 0.7) {
+                [8, 8, 8]
+            } else {
+                [246, 246, 246]
+            }
+        });
+        for pixels in [bw, solid([0, 0, 0, 255]), solid([255, 255, 255, 255])] {
+            let look = faithful(&pixels);
+            for c in gas(&look) {
+                assert!(c.c < 0.03, "{c:?}");
+            }
+
+            // Brightness does the work hue did: the highs brighter than the
+            // bass, step by step.
+            for pair in look.glow.windows(2) {
+                assert!(pair[1] >= pair[0], "{:?}", look.glow);
+            }
+            assert!(
+                look.glow[STOPS - 1] - look.glow[0] > 0.25,
+                "{:?}",
+                look.glow
+            );
+        }
+    }
+
+    #[test]
+    fn one_hue_varies_by_lightness_and_chroma_and_stays_its_hue() {
+        let pixels = painted(|x, _| {
+            let k = (x * 6.0).floor();
+            [
+                (18.0 + 30.0 * k) as u8,
+                (40.0 + 30.0 * k) as u8,
+                (90.0 + 25.0 * k) as u8,
+            ]
+        });
+        let look = faithful(&pixels);
+        let middle = hue(look.jet(0.5));
+        for c in gas(&look) {
+            assert!(hue_distance(c.h, middle) < 0.35, "{c:?} against {middle}");
+        }
+
+        let chroma: Vec<f32> = look.jets.iter().map(|&c| Lch::of(c).c).collect();
+        let spread = |v: &[f32]| {
+            v.iter().copied().fold(f32::MIN, f32::max) - v.iter().copied().fold(f32::MAX, f32::min)
+        };
+        assert!(spread(&look.glow) > 0.15, "{:?}", look.glow);
+        assert!(spread(&chroma) > 0.01, "{chroma:?}");
+    }
+
+    #[test]
+    fn two_opposite_hues_keep_to_themselves() {
+        // Blue on one half, orange on the other: nothing green or purple
+        // between them.
+        let pixels = painted(|x, _| {
+            if x < 0.5 {
+                [20, 60, 160]
+            } else {
+                [230, 110, 20]
+            }
+        });
+        let look = faithful(&pixels);
+        let (blue, orange) = (
+            hue(Vec3::new(0.007, 0.045, 0.35)),
+            hue(Vec3::new(0.79, 0.16, 0.007)),
+        );
+        for c in gas(&look).into_iter().filter(|c| c.c > 0.03) {
+            let near = hue_distance(c.h, blue).min(hue_distance(c.h, orange));
+            assert!(near < 0.5, "{c:?}");
+        }
+    }
+
+    #[test]
+    fn a_muted_cover_draws_muted_and_a_dark_one_dimmer_but_still_lit() {
+        let pastel = faithful(&painted(|x, _| {
+            if x < 0.5 {
+                [248, 222, 228]
+            } else {
+                [206, 238, 220]
+            }
+        }));
+        let neon = faithful(&painted(|x, _| {
+            if x < 0.5 {
+                [255, 30, 200]
+            } else {
+                [20, 240, 255]
+            }
+        }));
+        let moody = faithful(&painted(
+            |x, _| if x < 0.6 { [30, 52, 34] } else { [52, 38, 26] },
+        ));
+        let mean = |f: &dyn Fn(usize) -> f32| (0..STOPS).map(f).sum::<f32>() / STOPS as f32;
+
+        let chroma = |look: &Look| mean(&|i| Lch::of(look.jets[i]).c);
+        assert!(
+            chroma(&pastel) < 0.5 * chroma(&neon),
+            "{} against {}",
+            chroma(&pastel),
+            chroma(&neon)
+        );
+
+        let glow = |look: &Look| mean(&|i| look.glow[i]);
+        assert!(
+            glow(&moody) < glow(&pastel),
+            "{} against {}",
+            glow(&moody),
+            glow(&pastel)
+        );
+        assert!(glow(&moody) >= GLOW.0, "{}", glow(&moody));
+    }
+
+    #[test]
+    fn neon_on_black_stays_neon() {
+        // Thin magenta and cyan lines on a black sleeve.
+        let pixels = painted(|x, y| match ((y - 0.3 * x) * 12.0).rem_euclid(1.0) {
+            v if v < 0.08 => [255, 30, 200],
+            v if (0.5..0.58).contains(&v) => [20, 240, 255],
+            _ => [6, 4, 12],
+        });
+        let look = faithful(&pixels);
+        let coloured = look.jets.iter().filter(|&&c| Lch::of(c).c > 0.05).count();
+        assert!(coloured * 3 >= STOPS * 2, "{coloured} coloured stops");
+    }
+
+    #[test]
+    fn a_skin_photo_keeps_its_warm_tones_and_its_greys() {
+        let pixels = painted(|x, y| {
+            let face = ((x - 0.5) / 0.2).powi(2) + ((y - 0.48) / 0.27).powi(2);
+            if face < 1.0 {
+                [224, 172, 140]
+            } else {
+                [124, 120, 116]
+            }
+        });
+        let look = faithful(&pixels);
+        let warm = look.jets.iter().filter(|&&c| Lch::of(c).c > 0.03).count();
+        let grey = STOPS - warm;
+        assert!(warm >= 2 && grey >= 4, "{warm} warm, {grey} grey");
+        for c in gas(&look).into_iter().filter(|c| c.c > 0.03) {
+            let degrees = c.h.to_degrees().rem_euclid(360.0);
+            assert!((20.0..90.0).contains(&degrees), "skin went to {degrees:.0}");
+        }
+    }
+
+    #[test]
+    fn wide_puts_back_the_look_before_faithful() {
+        let pixels = painted(ivy);
+        let hues = cover_hues(&pixels);
+        let wide = Look::ranged(
+            Mode::Jets,
+            hues.as_ref(),
+            None,
+            Ground::Theme,
+            ColourRange::Wide,
+        );
+        assert_eq!(wide, Look::new(hues.as_ref(), None));
+        assert_eq!(wide.glow, [1.0; STOPS]);
+        assert_eq!(wide.turn, NOTE_TURN);
+    }
+
     #[test]
     fn a_change_of_look_eases_over_a_second() {
         let mut theme = Theme::default();
         theme.cover(cover_hues(&solid([30, 70, 220, 255])));
-        let blue = Look::new(theme.cover.as_ref(), None);
+        let blue = Look::ranged(
+            Mode::Jets,
+            theme.cover.as_ref(),
+            None,
+            Ground::Theme,
+            ColourRange::Faithful,
+        );
 
         let start = theme.step(1.0 / 60.0);
         assert!((start.jets[0] - SPECTRUM[0]).abs().max_element() < 0.02);

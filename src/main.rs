@@ -312,6 +312,7 @@ impl Ember {
             depth
         });
         self.settings.steer(&mut self.sim, &mut self.theme);
+        self.wire.set_sensitivity(self.settings.sensitivity);
         if calm {
             self.sim.set_sparks(0.0);
             self.sim.set_beat(self.settings.beat() * CALM_BEAT);
@@ -770,8 +771,8 @@ struct Tally {
     draw: f64,
     particles: f64,
     sampled: u32,
-    /// Lowest and highest low, mid, high and level.
-    ranges: [(f32, f32); 4],
+    /// Lowest and highest low, mid, high, level and how far the scene opened.
+    ranges: [(f32, f32); 5],
     /// Lowest and highest of each jet's energy, with the spectrum.
     jets: Option<(usize, [(f32, f32); MAX_JETS])>,
     /// Flares the sim fired, on the low jets and on the high ones.
@@ -795,7 +796,7 @@ impl Tally {
             draw: 0.0,
             particles: 0.0,
             sampled: 0,
-            ranges: [(1.0, 0.0); 4],
+            ranges: [(1.0, 0.0); 5],
             jets: None,
             bursts: (0, 0),
             beats: (None, (0, 0)),
@@ -837,7 +838,7 @@ impl Tally {
         for (range, value) in
             self.ranges
                 .iter_mut()
-                .zip([drive.low, drive.mid, drive.high, drive.level])
+                .zip([drive.low, drive.mid, drive.high, drive.level, drive.open])
         {
             *range = (range.0.min(value), range.1.max(value));
         }
@@ -895,7 +896,7 @@ impl Tally {
             .map_or(String::new(), |p| format!(", pointer {p}"));
 
         log::info!(
-            "{} frames in {:.1} s ({:.1} a second) {} at {}x{}, sim {:.2} ms, draw {:.2} ms (particles {:.2}), gpu wait {:.2} ms, readback {:.2} ms, low {} mid {} high {} level {}, flares {} ({} on Ember's beat), high flares {} ({} on the kit){heard}{pointers}",
+            "{} frames in {:.1} s ({:.1} a second) {} at {}x{}, sim {:.2} ms, draw {:.2} ms (particles {:.2}), gpu wait {:.2} ms, readback {:.2} ms, low {} mid {} high {} level {} open {}, flares {} ({} on Ember's beat), high flares {} ({} on the kit){heard}{pointers}",
             self.frames,
             spent.as_secs_f64(),
             f64::from(self.frames) / spent.as_secs_f64(),
@@ -915,6 +916,7 @@ impl Tally {
             range(self.ranges[1]),
             range(self.ranges[2]),
             range(self.ranges[3]),
+            range(self.ranges[4]),
             self.bursts.0,
             beats.0,
             self.bursts.1,

@@ -399,6 +399,7 @@ fn drive(step: u32, kicks: bool) -> Drive {
         mid: 0.6,
         high: 0.4,
         level: 0.7,
+        open: 1.0,
         pulse,
         jets: Some(Jets {
             count: BANDS.len(),

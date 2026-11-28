@@ -112,10 +112,13 @@ fn arc(s: f32, reach: f32, bend: f32) -> vec2<f32> {
 
 // Where along the frame's slice a particle is, how its jet is picked, and
 // where within the jet's share it falls, 0..1.
+//
+// The shares may add up to less than the whole slice, when the music is too
+// quiet to throw it all: a particle past them is left dead, x -1.
 fn pick(i: u32) -> vec2<f32> {
     let slice = (params.particles + params.lifetime - 1u) / params.lifetime;
     let u = (f32(i / params.lifetime) + 0.5) / f32(slice);
-    var e = params.count - 1u;
+    var e = params.count;
     var start = 0.0;
     for (var k = 0u; k < params.count; k++) {
         let share = params.colours[k].w;
@@ -124,6 +127,14 @@ fn pick(i: u32) -> vec2<f32> {
             break;
         }
         start += share;
+    }
+    // Shares that make the whole slice may round short of its last
+    // particle, which the last jet takes as it always did.
+    if (e == params.count) {
+        if (start < 0.999) {
+            return vec2<f32>(-1.0, 0.0);
+        }
+        e = params.count - 1u;
     }
     let local = clamp((u - start) / max(params.colours[e].w, 1e-6), 0.0, 0.9999);
     return vec2<f32>(f32(e), local);
@@ -136,12 +147,24 @@ fn spawn(i: u32) -> Particle {
         return q;
     }
 
-    let n = f32(params.n);
-
     // Where this particle stands in its frame's slice: the slice is laid
     // in order over the jets by their shares, and within a jet over its
     // lines, so neighbouring indices land next to each other.
     let picked = pick(i);
+    if (picked.x < 0.0) {
+        return q;
+    }
+    var p = seeded(i, picked);
+    let e = u32(picked.x);
+    p.energy *= params.extras[e].y;
+    p.colour = with_jet(unpack2x16float(p.colour), e);
+    return p;
+}
+
+fn seeded(i: u32, picked: vec2<f32>) -> Particle {
+    var q: Particle;
+    q.energy = 0.0;
+    let n = f32(params.n);
     let e = u32(picked.x);
     var local = picked.y;
 
@@ -396,6 +419,15 @@ fn outside_dies(p: Particle) -> Particle {
     return q;
 }
 
+// What a band that isn't being hit does to the gas it threw, at full
+// stillness: the share of its speed it loses, then how fast its colour fades
+// towards grey and how much faster it dims, each a rate a second. Up on the
+// first, a quiet band's smoke hangs where it is; up on the last, it's gone
+// before it reaches the edge.
+const STILL_SLOW: f32 = 0.6;
+const STILL_GREY: f32 = 0.6;
+const STILL_DECAY: f32 = 0.5;
+
 // How far the gas and the flow have carried a particle laid `along` the way
 // through this step's stretch since its moment in the step went by: the
 // particles a step earlier were carried that far by the time this step's
@@ -486,11 +518,23 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
 
+    // A band that isn't being hit stills the gas it threw: it slows, its
+    // colour fades towards grey and it dies sooner, so the next hit lands
+    // on a calmer picture.
+    let thrower = jet_of(q.colour);
+    let still = select(0.0, params.extras[thrower].x, thrower < params.count);
+    var pace = 1.0;
+    if (still > 0.0) {
+        pace = 1.0 - STILL_SLOW * min(still, 1.0) * params.extras[thrower].z;
+        let ab = unpack2x16float(q.colour) * exp(-STILL_GREY * still * dt);
+        q.colour = with_jet(ab, thrower);
+    }
+
     // The fine curls, drifting, finer than the grid can hold. Sampled where
     // the particle is, so neighbours get the same push and stay together.
     let drift = params.time * 0.4;
     let fine = textureSampleLevel(curl_noise, repeat, q.position / (8.0 * params.particle_scale) + vec3<f32>(0.13, 0.29, 0.07) * drift, 0.0).xyz;
-    var position = q.position + (v + fine * params.particle_turbulence) * dt;
+    var position = q.position + (v * pace + fine * params.particle_turbulence) * dt;
     if (params.flow.w > 0.0 || any(params.flow.xyz != vec3<f32>(0.0))) {
         position += flow_at(q.position) * dt;
     }
@@ -527,6 +571,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (params.flow_shape.z < 1.0) {
         rate = params.particle_decay + params.fade_decay * params.flow_shape.z * faded(position * n);
     }
+    rate += STILL_DECAY * still * select(0.0, params.extras[thrower].w, thrower < params.count);
     var energy = q.energy * exp(-rate * dt);
 
     // Gone once it's dim, leaves the cube, or anything isn't finite. A laid

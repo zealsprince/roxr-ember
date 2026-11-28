@@ -41,7 +41,7 @@ use audio::{Clock, Player, Track};
 use scene::{DT, Scene, Setup};
 
 const USAGE: &str = "usage: roxr-ember-preview [FILE] [--mute] [--no-audio-device] [LOOK]
-       roxr-ember-preview [FILE] --frames N --out DIR [--size WxH] [--resize WxH@SECONDS]... [--pointer GESTURE]... [--start SECONDS] [--every K] [LOOK]
+       roxr-ember-preview [FILE] --frames N --out DIR [--size WxH] [--resize WxH@SECONDS]... [--pointer GESTURE]... [--pause FROM-TO]... [--start SECONDS] [--every K] [LOOK]
        roxr-ember-preview FILE --bursts
        roxr-ember-preview FILE --bursts [--start SECONDS] [--frames N] [--mode MODE]
        roxr-ember-preview FILE --sections
@@ -49,10 +49,10 @@ const USAGE: &str = "usage: roxr-ember-preview [FILE] [--mute] [--no-audio-devic
 LOOK:  [--cover IMAGE | --no-cover] [--palette #ACCENT,#HIGHLIGHT[,#BACKGROUND][@SECONDS]]... [--colours cover|palette|own]
        [--mode MODE] [--no-beat] [--no-spectrum] [--reduce peak|mean] [--set KEY=VALUE[@SECONDS]]...
 MODE:  jets|row|vortex|rings|head|ribbons|loom|circuit|fibres|ink
-KEY:   mode (auto or a MODE), colours (cover, palette, own), ground (theme, dark),
-       wild (0 to 100), trail_colour (note, band), trail_length (0 to 100),
-       pulse (0 to 100), sparks (0 to 100), camera_drift (true or false),
-       depth_of_field (off, soft, strong)
+KEY:   mode (auto or a MODE), colours (cover, palette, own), colour_range (faithful, wide),
+       ground (theme, dark), wild (0 to 100), sensitivity (0 to 100), stillness (0 to 100),
+       trail_colour (note, band), trail_length (0 to 100), pulse (0 to 100), sparks (0 to 100),
+       emitter_drift (0 to 100), camera_drift (true or false), depth_of_field (off, soft, strong)
 GESTURE: hover@S=X,Y  click@S=X,Y  stir@S=X,Y,X2,Y2,SECONDS  orbit@S=X,Y,X2,Y2,SECONDS
        scroll@S=LINES  reset@S  leave@S";
 
@@ -89,6 +89,10 @@ struct Options {
     log_every: u32,
     /// Pointer gestures from `--pointer`, for a render.
     pointer: gesture::Script,
+    /// Spans of a render, in its seconds from `--start`, that the music is
+    /// paused for, as rox pausing playback: the track picks up after each
+    /// where it stopped.
+    pauses: Vec<(f64, f64)>,
 }
 
 fn options() -> Result<Options, String> {
@@ -117,6 +121,7 @@ fn options() -> Result<Options, String> {
         palettes: Vec::new(),
         log_every: 60,
         pointer: gesture::Script::default(),
+        pauses: Vec::new(),
     };
 
     let mut args = std::env::args().skip(1);
@@ -171,6 +176,13 @@ fn options() -> Result<Options, String> {
             }
             "--set" => options.sets.push(set(&value("--set")?)?),
             "--pointer" => options.pointer.add(&value("--pointer")?)?,
+            "--pause" => {
+                let text = value("--pause")?;
+                let (from, to) = text
+                    .split_once('-')
+                    .ok_or("--pause is FROM-TO in seconds")?;
+                options.pauses.push((number(from)?, number(to)?));
+            }
             "-h" | "--help" => return Err(USAGE.into()),
             flag if flag.starts_with("--") => return Err(format!("no option {flag}\n{USAGE}")),
             file => options.file = Some(PathBuf::from(file)),
@@ -183,11 +195,14 @@ fn options() -> Result<Options, String> {
             "--size and --resize run from 16x16 to 3840x2160, as a render target's does".into(),
         );
     }
-    if !(options.resizes.is_empty() && options.palettes.is_empty() && options.pointer.is_empty())
+    if !(options.resizes.is_empty()
+        && options.palettes.is_empty()
+        && options.pointer.is_empty()
+        && options.pauses.is_empty())
         && options.frames.is_none()
     {
         return Err(format!(
-            "--resize, --pointer and a timed --palette go with --frames\n{USAGE}"
+            "--resize, --pointer, --pause and a timed --palette go with --frames\n{USAGE}"
         ));
     }
     options.resizes.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -395,10 +410,24 @@ fn cover(
                 .iter()
                 .map(|c| format!("{:.0}", c.h.to_degrees().rem_euclid(360.0)))
                 .collect();
+            let parts: Vec<String> = hues
+                .parts()
+                .iter()
+                .map(|p| {
+                    format!(
+                        "{:.0}% L {:.2} C {:.3} at {:.0}",
+                        p.area * 100.0,
+                        p.colour.l,
+                        p.colour.c,
+                        p.colour.h.to_degrees().rem_euclid(360.0)
+                    )
+                })
+                .collect();
             eprintln!(
-                "colours from {from}: hues [{}] degrees, strength {:.2}",
+                "colours from {from}: hues [{}] degrees, strength {:.2}; parts {}",
                 degrees.join(" "),
-                hues.strength
+                hues.strength,
+                parts.join(", ")
             );
         }
         None => eprintln!("{from} has no colour to take"),
@@ -461,9 +490,19 @@ fn headless(
         .filter_map(|(at, values)| Some((at.as_ref()?, values)))
         .peekable();
 
+    // Seconds the music has spent paused so far, which the track's own
+    // position doesn't move through.
+    let mut held = 0.0;
     for step in 0..warm + frames {
-        let at = first + f64::from(step) * f64::from(DT);
-        let into = at - options.start;
+        let into = first + f64::from(step) * f64::from(DT) - options.start;
+        let paused = options
+            .pauses
+            .iter()
+            .any(|&(from, to)| (from..to).contains(&into));
+        if paused {
+            held += f64::from(DT);
+        }
+        let at = first + f64::from(step) * f64::from(DT) - held;
         while let Some((_, size)) = resizes.next_if(|(when, _)| *when <= into) {
             scene.resize(size.0, size.1);
             (width, height) = *size;
@@ -487,7 +526,7 @@ fn headless(
             pointer = script.step(into, f64::from(DT));
         }
         let changes = scene.changes.len();
-        let drive = scene.step(track, Some(at), &pointer);
+        let drive = scene.step(track, (!paused).then_some(at), &pointer);
         if let Some((when, mode, cause)) = scene.changes.get(changes) {
             eprintln!(
                 "{into:6.1} s: auto at {when:.2} s into the track ({cause:?}), now {}",
@@ -539,8 +578,14 @@ fn headless(
                 format!(", jets {}, notes {}", energy.join(" "), notes.join(" "))
             });
             eprintln!(
-                "{at:6.1} s: low {:.2} mid {:.2} high {:.2} level {:.2} pulse {:.2}{jets}",
-                drive.low, drive.mid, drive.high, drive.level, drive.pulse
+                "{at:6.1} s: low {:.2} mid {:.2} high {:.2} level {:.2} pulse {:.2} loud {:.2} open {:.2}{jets}",
+                drive.low,
+                drive.mid,
+                drive.high,
+                drive.level,
+                drive.pulse,
+                drive.heard.loudness,
+                drive.open
             );
         }
     }

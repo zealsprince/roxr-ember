@@ -65,6 +65,17 @@
           "apply": "line"
         },
         {
+          "key": "colour_range",
+          "type": "enum",
+          "title": "Colour Range",
+          "choices": [
+            { "value": "faithful", "label": "Faithful" },
+            { "value": "wide", "label": "Wide" }
+          ],
+          "default": "faithful",
+          "apply": "line"
+        },
+        {
           "key": "ground",
           "type": "enum",
           "title": "Ground",
@@ -79,6 +90,26 @@
           "key": "wild",
           "type": "number",
           "title": "Calm to Wild",
+          "min": 0,
+          "max": 100,
+          "step": 10,
+          "default": 50,
+          "apply": "line"
+        },
+        {
+          "key": "sensitivity",
+          "type": "number",
+          "title": "Sensitivity",
+          "min": 0,
+          "max": 100,
+          "step": 10,
+          "default": 50,
+          "apply": "line"
+        },
+        {
+          "key": "stillness",
+          "type": "number",
+          "title": "Stillness",
           "min": 0,
           "max": 100,
           "step": 10,
@@ -124,6 +155,16 @@
           "max": 100,
           "step": 10,
           "default": 30,
+          "apply": "line"
+        },
+        {
+          "key": "emitter_drift",
+          "type": "number",
+          "title": "Emitter Drift",
+          "min": 0,
+          "max": 100,
+          "step": 10,
+          "default": 20,
           "apply": "line"
         },
         {

@@ -7,10 +7,11 @@
 //! with Auto choosing the scenes for five times as long, twenty minutes at
 //! the least. `hash` runs every mode through
 //! the same scripted drive and prints a hash of its gas, its velocity and
-//! its particles, so a change can be shown to leave a mode alone. `hash new`
-//! runs it again with the settings a sim doesn't start with on: trails by
-//! note, the beat pulse at its middle and sparks. Images go to the directory in
-//! `EMBER_DUMP`, or `target/dump`.
+//! its particles, colours and jets included, so a change can be shown to
+//! leave a mode alone. `hash new` runs it again with the settings a sim
+//! doesn't start with on: trails by note, the beat pulse at its middle,
+//! sparks, and stillness and emitter drift at their defaults. Images go to
+//! the directory in `EMBER_DUMP`, or `target/dump`.
 //!
 //! In a smoke slice red is heat, green density and blue the colour's
 //! chroma, each as the square root of its share of full so thin smoke
@@ -98,6 +99,7 @@ fn hash(gpu: &Gpu, new: bool) {
             mid: 0.5 + 0.5 * (t * 0.9).cos(),
             high: 0.5 + 0.5 * (t * 2.1).sin(),
             level: 0.7,
+            open: 1.0,
             pulse: if step.is_multiple_of(29) { 1.0 } else { 0.0 },
             high_pulse: if step.is_multiple_of(17) { 0.8 } else { 0.0 },
             jets: Some(roxr_ember::drive::Jets {
@@ -115,7 +117,9 @@ fn hash(gpu: &Gpu, new: bool) {
         println!("the jets on their cut tuning");
     }
     if new {
-        println!("trails by note, the beat pulse at its middle, sparks on");
+        println!(
+            "trails by note, the beat pulse at its middle, sparks on, stillness and emitter drift at their defaults"
+        );
     }
     for mode in Mode::ALL {
         let mut sums = Vec::new();
@@ -126,6 +130,8 @@ fn hash(gpu: &Gpu, new: bool) {
                 sim.set_trail_colour(roxr_ember::theme::TrailColour::Note);
                 sim.set_beat(1.0);
                 sim.set_sparks(1.0);
+                sim.set_stillness(1.0);
+                sim.set_emitter_drift(1.0);
             }
             for step in 0..600 {
                 let mut drive = script(step);
@@ -145,6 +151,8 @@ fn hash(gpu: &Gpu, new: bool) {
                 p.position.to_array().map(f32::to_bits).hash(&mut hash);
                 p.velocity.to_array().map(f32::to_bits).hash(&mut hash);
                 p.energy.to_bits().hash(&mut hash);
+                p.colour.to_array().map(f32::to_bits).hash(&mut hash);
+                p.jet.hash(&mut hash);
             }
             sums.push(hash.finish());
         }
@@ -199,6 +207,7 @@ fn dump(gpu: &Gpu, out: &Path) {
         mid: 0.5,
         high: 0.3,
         level: 0.6,
+        open: 1.0,
         ..Default::default()
     };
     for _ in 0..300 {
@@ -213,6 +222,7 @@ fn dump(gpu: &Gpu, out: &Path) {
         mid: 0.4,
         high: 0.5,
         level: 0.7,
+        open: 1.0,
         ..Default::default()
     };
     for i in 0..180u32 {
@@ -424,6 +434,7 @@ fn time(gpu: &Gpu, mode: Mode) {
         mid: 0.6,
         high: 0.6,
         level: 0.7,
+        open: 1.0,
         pulse: if i.is_multiple_of(12) { 1.0 } else { 0.0 },
         phase: i as f32 * dt,
         ..Default::default()
@@ -619,6 +630,7 @@ fn random_drive(i: u32, r: &mut dyn FnMut() -> f32) -> Drive {
         mid: r(),
         high: r(),
         level: r(),
+        open: r(),
         pulse: r(),
         high_pulse: r(),
         jets: Some(roxr_ember::drive::Jets {
@@ -644,6 +656,7 @@ fn stress(gpu: &Gpu, seconds: f32) {
         mid: 1.0,
         high: 1.0,
         level: 1.0,
+        open: 1.0,
         pulse: 1.0,
         phase: 0.0,
         ..Default::default()
@@ -677,6 +690,7 @@ fn stress(gpu: &Gpu, seconds: f32) {
                 mid: r(),
                 high: r(),
                 level: r(),
+                open: r(),
                 pulse: r(),
                 phase: i as f32 * 0.02 * r(),
                 ..Default::default()

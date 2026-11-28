@@ -85,6 +85,11 @@ const PRINT_KNEE: f32 = 0.6;
 // dark on paper instead. Down, more of each jet's body darkens; up, only
 // the hottest roots.
 const PRINT_CORE: f32 = 0.6;
+// How deep grey light prints, against a coloured stroke's soak. Light with
+// no hue has nothing to soak out of the paper, so a black and white cover's
+// gas printed as next to nothing; it prints as a grey ink instead, as deep
+// as it has little colour. Up, a grey scene prints darker; at 0, it's lost.
+const NEUTRAL_INK: f32 = 1.4;
 
 // What `lit`, the linear light the dark would show, prints as on the ground,
 // with `glow` the bloom round it and `body` the share of the sphere's own
@@ -100,7 +105,9 @@ fn print(lit: vec3<f32>, glow: vec3<f32>, body: f32) -> vec3<f32> {
     let hue = mix(lit / max(peak, 1e-4), around, hot);
 
     let soak = (vec3<f32>(1.0) - hue) * strength * params.print.x;
-    let grey = strength * params.print.y + params.print.z * hot * hot;
+    let colourless = min(lit.r, min(lit.g, lit.b)) / max(peak, 1e-4);
+    let neutral = NEUTRAL_INK * colourless * colourless * strength * (1.0 - hot);
+    let grey = strength * params.print.y + params.print.z * hot * hot + neutral;
 
     // The sphere is the ground sunk into the page: its own colour deepened
     // and richer, more so towards its middle, never a black disc.
