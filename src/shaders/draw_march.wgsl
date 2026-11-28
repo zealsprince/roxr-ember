@@ -222,9 +222,15 @@ fn throat(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     let x = clamp(b / params.radius, 0.0, 1.0);
 
     // Round the line of sight: an angle, and arms that wind tighter towards
-    // the middle and turn with the clock and the music's phase.
-    let side = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(dir.y) > 0.9);
-    let a1 = normalize(cross(dir, side));
+    // the middle and turn with the clock and the music's phase. The angle is
+    // measured from the screen's right, which every ray in a frame shares
+    // and which moves only as the camera does. Measured from the world's up,
+    // swapped for its x where a ray ran steep, the arms broke along a
+    // straight seam across the hole whenever the tumble looked down at it.
+    let c0 = params.inverse_view_projection * vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    let c1 = params.inverse_view_projection * vec4<f32>(1.0, 0.0, 0.0, 1.0);
+    let right = c1.xyz / c1.w - c0.xyz / c0.w;
+    let a1 = normalize(right - dir * dot(right, dir));
     let a2 = cross(dir, a1);
     let angle = atan2(dot(m, a2), dot(m, a1));
     let wind = angle + THROAT_WIND * log(max(x, 0.03)) - params.eye.w * THROAT_TURN - 0.3 * params.spin;
@@ -462,12 +468,16 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     // Through a lens the sphere is a hole, ending every ray that passes
     // inside its rim, and a void: nothing on it but the photon ring round
     // its edge, which `photon` adds.
+    // The gas in front of it is marched only to its skin: past that the
+    // grid's sphere is sampled from its shell along each ray, which drew
+    // the shell's gas as wedges converging on the middle of the hole.
+    let skin = hit;
     if (params.lens.x > 0.0) {
         let miss = length(origin + dir * max(-dot(origin, dir), 0.0));
         hit = select(-1.0, -dot(origin, dir), miss < params.radius && -dot(origin, dir) > 0.0);
     }
     if (hit > 0.0) {
-        span.y = min(span.y, hit);
+        span.y = min(span.y, select(hit, skin, params.lens.x > 0.0 && skin > 0.0));
         // The next pixel up's ray, for how fast the threads change.
         let up = params.inverse_view_projection * vec4<f32>(ndc + vec2<f32>(0.0, 2.0 / f32(params.size.y)), 0.0, 1.0);
         let next = normalize(up.xyz / up.w - origin);

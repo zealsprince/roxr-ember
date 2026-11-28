@@ -42,7 +42,8 @@ struct Params {
     resolve: vec4<f32>,
     // The fade's shape: x the norm's power, 2 a sphere and higher a box
     // with rounded corners, y where it starts and z where it's full, in
-    // sides.
+    // sides; w how much of `back` the post pass keeps out of its vignette,
+    // 1 where it's the colour round the target.
     fade: vec4<f32>,
     // xyz where a jet leaves from, in sides, w its energy, a flare over 1.
     emitters: array<vec4<f32>, 64>,

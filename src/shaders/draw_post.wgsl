@@ -46,7 +46,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let centred = (uv - 0.5) * vec2<f32>(sqrt(aspect), 1.0 / sqrt(aspect));
     let vignette = 1.0 - params.post.z * dot(centred, centred);
 
-    var colour = (scene + glow * params.bloom.z) * params.post.x * max(vignette, 0.0);
+    // A ground that is the colour round the target stays out of the
+    // vignette, so the panel's edges meet the window; the light over it is
+    // vignetted as ever.
+    let ground = mix(params.back[0].rgb, params.back[1].rgb, uv.y) * params.fade.w;
+    let lit = scene - ground + glow * params.bloom.z;
+    var colour = (ground + lit * max(vignette, 0.0)) * params.post.x;
     colour = clamp(finite(colour), vec3<f32>(0.0), vec3<f32>(64.0));
 
     // Grain in the encoded values, a little over one step of eight bits, so

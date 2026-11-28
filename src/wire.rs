@@ -68,6 +68,47 @@ struct Line {
     size: Option<Size>,
     /// Every setting the manifest declares, in hello or on a line of its own.
     settings: Option<Values>,
+    /// hello's `host`, where the picture is shown. Read as any JSON value,
+    /// so one that isn't a string can't refuse the whole hello.
+    host: Option<serde_json::Value>,
+}
+
+/// Where rox shows the picture, from hello's `host`: a Renderer panel, a
+/// render target on a canvas, or the backdrop behind every panel. A rox too
+/// old to say, or a value this version doesn't know, is taken as a panel,
+/// the picture drawn as it always was.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Host {
+    #[default]
+    Panel,
+    Target,
+    /// Behind text at partial opacity, fitted with Cover and never sent the
+    /// pointer, so the scene calms itself there.
+    Backdrop,
+}
+
+impl Host {
+    pub fn name(self) -> &'static str {
+        match self {
+            Host::Panel => "panel",
+            Host::Target => "target",
+            Host::Backdrop => "backdrop",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Host> {
+        [Host::Panel, Host::Target, Host::Backdrop]
+            .into_iter()
+            .find(|host| host.name() == name)
+    }
+
+    /// hello's value, missing or unknown as a panel.
+    fn of(value: Option<&serde_json::Value>) -> Host {
+        value
+            .and_then(serde_json::Value::as_str)
+            .and_then(Host::from_name)
+            .unwrap_or_default()
+    }
 }
 
 /// The settings rox sends, by key, each value as the manifest's type has it.
@@ -154,6 +195,20 @@ struct PaletteLine {
 }
 
 impl PaletteLine {
+    /// The colours a scene's ground and look come from, as rox sent them.
+    fn describe(&self) -> String {
+        format!(
+            "{}, background {}, stage {}, accent {}",
+            match self.dark {
+                Some(false) => "light",
+                _ => "dark",
+            },
+            self.background,
+            self.stage.as_deref().unwrap_or("none"),
+            self.accent
+        )
+    }
+
     /// The palette, or `None` when a colour Ember draws with isn't a colour.
     fn palette(&self) -> Option<Palette> {
         let optional = |text: &Option<String>| text.as_deref().and_then(theme::hex);
@@ -183,6 +238,67 @@ pub struct PoolEntry {
     pub low: Option<f32>,
     #[serde(default)]
     pub high: Option<f32>,
+}
+
+/// What the pointer did since it was last told in the log: moves, each
+/// button's presses and releases, scroll each way and leaves. Without it a
+/// log can't say which of the pointer's events rox sent at all.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PointerTally {
+    moves: u32,
+    /// Left, middle, right, back, forward.
+    downs: [u32; 5],
+    ups: [u32; 5],
+    /// Lines scrolled with a positive `dy` and with a negative one.
+    scroll: (f32, f32),
+    leaves: u32,
+}
+
+impl PointerTally {
+    const BUTTONS: [&str; 5] = ["left", "middle", "right", "back", "forward"];
+
+    fn note(&mut self, pointer: &Pointer) {
+        let button = pointer
+            .button
+            .as_deref()
+            .and_then(|b| Self::BUTTONS.iter().position(|name| *name == b));
+        match (pointer.kind.as_str(), button) {
+            ("move", _) => self.moves += 1,
+            ("down", Some(b)) => self.downs[b] += 1,
+            ("up", Some(b)) => self.ups[b] += 1,
+            ("leave", _) => self.leaves += 1,
+            ("scroll", _) => match pointer.dy.filter(|d| d.is_finite()) {
+                Some(dy) if dy > 0.0 => self.scroll.0 += dy,
+                Some(dy) => self.scroll.1 += dy,
+                None => {}
+            },
+            _ => {}
+        }
+    }
+
+    /// One phrase for the log, or None when the pointer did nothing.
+    pub fn describe(&self) -> Option<String> {
+        if *self == PointerTally::default() {
+            return None;
+        }
+
+        let mut parts = vec![format!("{} moves", self.moves)];
+        for (i, name) in Self::BUTTONS.iter().enumerate() {
+            if self.downs[i] + self.ups[i] > 0 {
+                parts.push(format!("{name} {} down {} up", self.downs[i], self.ups[i]));
+            }
+        }
+        if self.scroll != (0.0, 0.0) {
+            parts.push(format!(
+                "scroll {:+.1} and {:+.1} lines",
+                self.scroll.0, self.scroll.1
+            ));
+        }
+        if self.leaves > 0 {
+            parts.push(format!("{} leaves", self.leaves));
+        }
+        Some(parts.join(", "))
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -216,6 +332,8 @@ pub struct Hello {
     /// The target's settings, every one the manifest declares. None from a
     /// rox that doesn't send them.
     pub settings: Option<Values>,
+    /// Where the picture is shown.
+    pub host: Host,
 }
 
 /// The theme's lines since the main loop last looked.
@@ -979,6 +1097,9 @@ struct Inbox {
     settings: Option<Values>,
     paused: bool,
     closed: bool,
+    pointers: PointerTally,
+    /// The last palette line as the log said it, so a repeat isn't said.
+    palette_said: String,
 }
 
 impl Inbox {
@@ -1002,6 +1123,7 @@ impl Inbox {
                 spectrum: line.spectrum,
                 frames: line.frames,
                 settings: line.settings,
+                host: Host::of(line.host.as_ref()),
             });
         } else if let Some(size) = line.size {
             self.size = Some(size);
@@ -1018,6 +1140,14 @@ impl Inbox {
             }
         }
         if let Some(palette) = line.palette {
+            // Each new palette goes to the log once, the stage with it: the
+            // ground a scene lies on comes from these, and a wrong one is
+            // otherwise only seen as a panel that doesn't match its window.
+            let said = palette.describe();
+            if said != self.palette_said {
+                log::info!("palette: {said}");
+                self.palette_said = said;
+            }
             self.themes.palette = Some(palette.palette());
         }
         if let Some(pool) = line.pool {
@@ -1030,6 +1160,7 @@ impl Inbox {
             }
         }
         if let Some(pointer) = line.pointer {
+            self.pointers.note(&pointer);
             self.mapper.pointer(pointer);
         }
         if let Some(paused) = line.pause {
@@ -1157,6 +1288,11 @@ impl Wire {
     /// The newest settings since the last call, if any came.
     pub fn settings(&self) -> Option<Values> {
         self.shared.0.lock().unwrap().settings.take()
+    }
+
+    /// What the pointer did since the last call.
+    pub fn pointers(&self) -> PointerTally {
+        std::mem::take(&mut self.shared.0.lock().unwrap().pointers)
     }
 
     /// Takes `line` as if rox had written it, on this thread and at once,
@@ -1527,6 +1663,56 @@ mod tests {
         assert_eq!((texture.fd, texture.format, texture.usage), (5, 37, 31));
         assert_eq!(texture.view_formats, [43, 37]);
         assert_eq!(texture.allocation_size, 8_847_360);
+    }
+
+    #[test]
+    fn hello_says_where_the_picture_is_shown() {
+        for (host, want) in [
+            (r#""panel""#, Host::Panel),
+            (r#""target""#, Host::Target),
+            (r#""backdrop""#, Host::Backdrop),
+        ] {
+            let line = format!(r#"{{"hello":1,"width":64,"height":32,"handle":0,"host":{host}}}"#);
+            assert_eq!(mapped(&[&line]).hello.unwrap().host, want, "{host}");
+        }
+    }
+
+    #[test]
+    fn a_missing_or_unknown_host_is_a_panel() {
+        // An older rox says nothing; a later one may say a host this
+        // version doesn't know, or something that isn't a name at all, and
+        // the rest of hello still holds.
+        for line in [
+            r#"{"hello":1,"width":64,"height":32,"handle":0}"#,
+            r#"{"hello":1,"width":64,"height":32,"handle":0,"host":"wallpaper"}"#,
+            r#"{"hello":1,"width":64,"height":32,"handle":0,"host":"Backdrop"}"#,
+            r#"{"hello":1,"width":64,"height":32,"handle":0,"host":3}"#,
+            r#"{"hello":1,"width":64,"height":32,"handle":0,"host":null}"#,
+        ] {
+            let hello = mapped(&[line]).hello.expect(line);
+            assert_eq!(hello.host, Host::Panel, "{line}");
+            assert_eq!((hello.width, hello.height), (64, 32), "{line}");
+        }
+        assert_eq!(Hello::default().host, Host::Panel);
+    }
+
+    #[test]
+    fn the_pointer_tally_says_what_came() {
+        let mut inbox = mapped(&[
+            r#"{"pointer":{"kind":"move","x":0.5,"y":0.5}}"#,
+            r#"{"pointer":{"kind":"move","x":0.6,"y":0.5}}"#,
+            r#"{"pointer":{"kind":"down","x":0.6,"y":0.5,"button":"middle"}}"#,
+            r#"{"pointer":{"kind":"up","x":0.6,"y":0.5,"button":"middle"}}"#,
+            r#"{"pointer":{"kind":"scroll","x":0.6,"y":0.5,"dx":0.0,"dy":1.0}}"#,
+            r#"{"pointer":{"kind":"scroll","x":0.6,"y":0.5,"dx":0.0,"dy":-2.0}}"#,
+            r#"{"pointer":{"kind":"leave"}}"#,
+        ]);
+        let tally = std::mem::take(&mut inbox.pointers);
+        assert_eq!(
+            tally.describe().unwrap(),
+            "2 moves, middle 1 down 1 up, scroll +1.0 and -2.0 lines, 1 leaves"
+        );
+        assert_eq!(inbox.pointers.describe(), None);
     }
 
     #[test]

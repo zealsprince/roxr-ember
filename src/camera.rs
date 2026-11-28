@@ -135,16 +135,25 @@ const PITCH_LIMIT: f32 = 1.25;
 const EASE: f32 = 1.1;
 
 /// How much one line of scroll moves the eye in or out, as a share of its
-/// distance, and how long the move takes to settle, to 1/e in seconds. Up
-/// on the first, a wheel's notch is a big step; up on the second, the eye
-/// glides there instead of stepping.
-const ZOOM_STEP: f32 = 0.08;
+/// distance, and how long the move takes to settle, to 1/e in seconds. rox
+/// sends a wheel's notch on Wayland as 3 lines (gpui's `SCROLL_LINES`), so
+/// a notch moves the eye about 9% and the whole range takes seven to nine
+/// notches; at 0.08 a line it took three. Up on the first, a notch is a
+/// bigger step; up on the second, the eye glides there instead of stepping.
+const ZOOM_STEP: f32 = 0.03;
 const ZOOM_EASE: f32 = 0.12;
 
 /// How long the camera takes to glide from one scene's view to the next's,
 /// in seconds, easing out of the old and into the new. Up, a change of
 /// scene is a slow move across the volume; down, it's a cut.
 const VIEW_GLIDE: f32 = 1.6;
+
+/// As a backdrop, how much further back the eye sits, and how fast the idle
+/// motion runs against a panel's. Back, the subject keeps to the middle with
+/// room round it, which is all a backdrop is sure to show of a window of any
+/// shape; slower, it moves less under text. At 1 each is a panel's.
+const CALM_DISTANCE: f32 = 1.15;
+const CALM_PACE: f32 = 0.5;
 
 /// The widest a tall picture's vertical field of view opens, in radians.
 /// Past this the perspective bends the scene at the top and bottom more
@@ -212,6 +221,8 @@ pub struct Camera {
     /// how fast it glides.
     travel: Vec3,
     glide: f32,
+    /// Whether it draws the backdrop: further back and slower.
+    calm: bool,
 }
 
 impl Camera {
@@ -239,6 +250,7 @@ impl Camera {
             zoom_to: 1.0,
             travel: Vec3::new(0.0, 0.03, 0.0),
             glide: GLIDE,
+            calm: false,
         };
         camera.place();
         camera
@@ -275,6 +287,12 @@ impl Camera {
         self.drift = on;
     }
 
+    /// Sits back further and moves slower, for the backdrop, or as a panel
+    /// has it, from the next update on.
+    pub fn set_calm(&mut self, on: bool) {
+        self.calm = on;
+    }
+
     /// The width over height of the picture, from the next update on.
     pub fn set_aspect(&mut self, aspect: f32) {
         if aspect.is_finite() && aspect > 0.0 {
@@ -293,8 +311,9 @@ impl Camera {
     /// press that wanders off the target holds where it got to.
     pub fn update(&mut self, drive: &Drive, dt: f32) {
         if self.drift {
-            self.clock += dt;
-            self.turn = (self.turn + IDLE_TURN * dt) % TAU;
+            let pace = if self.calm { CALM_PACE } else { 1.0 };
+            self.clock += dt * pace;
+            self.turn = (self.turn + IDLE_TURN * dt * pace) % TAU;
         }
 
         // Scroll sends the eye in or out, a click of a camera button with no
@@ -431,7 +450,8 @@ impl Camera {
             View::Near => NEAR_DISTANCE,
             View::Around => AROUND_DISTANCE,
             View::Inside => 0.0,
-        } * self.zoom;
+        } * self.zoom
+            * if self.calm { CALM_DISTANCE } else { 1.0 };
         self.target = self.aim;
         self.eye = self.target + turn * Vec3::new(0.0, 0.0, distance);
         self.blend();

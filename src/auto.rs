@@ -92,6 +92,15 @@ const ENERGY: [(Mode, f32); 10] = [
     (Mode::Vortex, 0.8),
     (Mode::Jets, 0.85),
 ];
+/// As a backdrop, how much longer each scene stays than [`FLOOR`],
+/// [`TRACK_FLOOR`] and [`CEILING`] say, so the picture behind the panels
+/// changes about half as often. And the scenes it never picks there:
+/// Circuit, whose fine tracks flicker under text and whose changes cut to
+/// dark, and Row, whose meter stands along the bottom of the frame, where a
+/// backdrop is least sure to show.
+const CALM_STAY: f32 = 2.0;
+const CALM_SKIPS: [Mode; 2] = [Mode::Circuit, Mode::Row];
+
 /// How far the seed's pick may outweigh the fit, in the same units. Up, the
 /// journey wanders further from the music's mood; zero, it's the nearest
 /// fit every time and repeats one round.
@@ -337,6 +346,8 @@ pub struct Auto {
     measured: f32,
     /// What changed the scene last, for the log.
     last: Option<Cause>,
+    /// Whether it picks for the backdrop: slower, and never a skipped scene.
+    calm: bool,
 }
 
 impl Auto {
@@ -357,7 +368,18 @@ impl Auto {
             tone: [0.0; TONES],
             measured: 0.0,
             last: None,
+            calm: false,
         }
+    }
+
+    /// Picks for the backdrop, gently, or for a panel.
+    pub fn set_calm(&mut self, on: bool) {
+        self.calm = on;
+    }
+
+    /// How much longer than a panel's each scene stays.
+    fn stay(&self) -> f32 {
+        if self.calm { CALM_STAY } else { 1.0 }
     }
 
     pub fn scene(&self) -> Mode {
@@ -433,16 +455,23 @@ impl Auto {
             // The journey starts over with the track, so a song begins the
             // same way whatever played before it.
             self.changes = 0;
-            if self.held >= TRACK_FLOOR {
-                self.wait(Cause::Track);
+            // A change still waiting for a beat from the last track's end
+            // waits for this one to settle instead: in rox one found at a
+            // track's last section landed 2.5 s into the next on the old
+            // track's mood.
+            if self.pending.is_some() || self.held >= TRACK_FLOOR * self.stay() {
+                self.pending = Some(Pending {
+                    cause: Cause::Track,
+                    waited: 0.0,
+                });
             }
         }
         if let Some(cause) = self.sections.hear(&heard.hearing, dt)
-            && self.held >= FLOOR
+            && self.held >= FLOOR * self.stay()
         {
             self.wait(cause);
         }
-        if self.held >= CEILING {
+        if self.held >= CEILING * self.stay() {
             self.wait(Cause::Ceiling);
         }
 
@@ -516,6 +545,7 @@ impl Auto {
         ENERGY
             .iter()
             .filter(|(mode, _)| *mode != self.scene && !self.before.contains(&Some(*mode)))
+            .filter(|(mode, _)| !(self.calm && CALM_SKIPS.contains(mode)))
             .map(|&(mode, fit)| {
                 let roll = roll(self.seed, self.changes, mode);
                 let index = Mode::ALL.iter().position(|m| *m == mode).unwrap_or(0);
@@ -632,6 +662,45 @@ mod tests {
             shown.push(mode);
             last = (at, mode);
         }
+    }
+
+    #[test]
+    fn as_a_backdrop_it_stays_twice_as_long_and_skips_the_busy_scenes() {
+        let mut auto = Auto::new(Mode::Jets);
+        auto.set_calm(true);
+        auto.seed(42);
+        let changes = run(&mut auto, &song(1800.0, 30.0));
+        assert!(changes.len() >= 4, "{changes:?}");
+
+        let mut last = 0.0;
+        for &(at, mode) in &changes {
+            assert!(at - last >= CALM_STAY * FLOOR - 0.1, "{} s", at - last);
+            assert!(!CALM_SKIPS.contains(&mode), "{mode:?} in {changes:?}");
+            last = at;
+        }
+    }
+
+    #[test]
+    fn a_change_waiting_at_a_tracks_end_waits_for_the_next_to_settle() {
+        let mut auto = Auto::new(Mode::Jets);
+        let mut music = song(60.0, 30.0);
+        for heard in &mut music {
+            heard.hearing.beat = false;
+        }
+        run(&mut auto, &music);
+        auto.wait(Cause::Shift);
+
+        // A new track with no beat: the change lands once the track has
+        // settled and waited its patience, not at the shift's.
+        let mut next = song(10.0, 30.0);
+        for heard in &mut next {
+            heard.hearing.beat = false;
+        }
+        next[0].track = true;
+        let changes = run(&mut auto, &next);
+        assert_eq!(changes.len(), 1, "{changes:?}");
+        assert!(changes[0].0 >= TRACK_SETTLE, "{changes:?}");
+        assert_eq!(auto.cause(), Some(Cause::Track));
     }
 
     #[test]

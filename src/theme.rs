@@ -218,6 +218,11 @@ pub struct Look {
     /// dark and 1 pigment on `ground`. The ink is lit smoke on its own
     /// ground either way and never prints.
     pub paper: f32,
+    /// How far `back` is the colour round the target, which the panel's
+    /// edges have to meet: 1 on a dark theme's ground and the ink's on the
+    /// theme's, 0 on Ember's own near-black and the charcoal kept dark. The
+    /// post pass leaves that much of the ground out of its vignette.
+    pub flush: f32,
 }
 
 impl Look {
@@ -226,6 +231,7 @@ impl Look {
         back: BACK,
         ground: Vec3::ONE,
         paper: 0.0,
+        flush: 0.0,
     };
 
     /// The look for these hues and this theme in the jets. No hues is the
@@ -253,13 +259,19 @@ impl Look {
         };
 
         match (mode, palette, ground) {
-            (Mode::Ink, Some(palette), Ground::Theme) => look.back = ink_ground(palette.around()),
+            (Mode::Ink, Some(palette), Ground::Theme) => {
+                look.back = ink_ground(palette.around());
+                look.flush = 1.0;
+            }
             (Mode::Ink, _, _) => {}
-            (_, Some(palette), Ground::Theme) if !palette.dark => {
+            (_, Some(palette), Ground::Theme) if palette.prints() => {
                 look.ground = palette.around();
                 look.paper = 1.0;
             }
-            (_, Some(palette), Ground::Theme) => look.back = dark_ground(palette.around()),
+            (_, Some(palette), Ground::Theme) => {
+                look.back = dark_ground(palette.around());
+                look.flush = 1.0;
+            }
             (_, Some(palette), Ground::Dark) if !palette.dark => {
                 look.back = light_backdrop(palette)
             }
@@ -380,6 +392,7 @@ impl Look {
             ],
             ground: m(self.ground, other.ground),
             paper: self.paper + (other.paper - self.paper) * t,
+            flush: self.flush + (other.flush - self.flush) * t,
         }
     }
 }
@@ -420,7 +433,22 @@ impl Palette {
     pub fn around(&self) -> Vec3 {
         self.stage.unwrap_or(self.background)
     }
+
+    /// Whether a glowing scene prints on what it sits on: a light theme,
+    /// and a light colour round the target to print on. Pigment on a dark
+    /// ground is all but invisible, so a dark ground glows whatever `dark`
+    /// says. rox under song theming has sent a light cover's `dark: false`
+    /// with the dark theme's `stage: #121212`, the colour it painted round
+    /// the panel, and printed there the scene was gone.
+    pub fn prints(&self) -> bool {
+        !self.dark && Lch::of(self.around()).l >= PAPER_LIGHTNESS
+    }
 }
+
+/// The lightest a ground may be and still count as dark, in Oklab lightness,
+/// for [`Palette::prints`]: about #6a6a6a, between rox's dark grounds, near
+/// 0.2, and its light ones, past 0.9.
+const PAPER_LIGHTNESS: f32 = 0.55;
 
 /// `#rrggbb` as linear sRGB.
 pub fn hex(text: &str) -> Option<Vec3> {
@@ -466,13 +494,15 @@ fn light_backdrop(palette: &Palette) -> [Vec3; 2] {
 /// target, so the panel sits flush with the panels beside it instead of a
 /// black hole in the window, held dark enough that the gas keeps its blacks.
 /// A ground past [`DARK_GROUND`] in lightness or [`DARK_CHROMA`] in chroma is
-/// brought down to them in its own hue. A touch darker at the top, for
-/// depth; the post pass's vignette darkens its edges further.
+/// brought down to them in its own hue. Even top to bottom and left out of
+/// the vignette, so the panel's edges meet the window: darker at the top and
+/// vignetted, its edges came out at #0d0d0d in a #121212 window, measured in
+/// rox.
 fn dark_ground(around: Vec3) -> [Vec3; 2] {
     let lch = Lch::of(around);
     let out = lch_to_rgb(lch.l.min(DARK_GROUND), lch.c.min(DARK_CHROMA), lch.h);
     let into = Vec3::from_array(out.to_array().map(|c| inverse_film(c, EXPOSURE)));
-    [into * 0.82, into]
+    [into, into]
 }
 
 /// The lightest and most colourful a dark theme's ground may come out, in
@@ -485,14 +515,14 @@ const DARK_CHROMA: f32 = 0.06;
 
 /// The ink's ground for what the target sits on: the colour that comes out
 /// of the post pass as that colour, so the panel sits in the window as part
-/// of it. A touch darker at the top, for depth.
+/// of it. Even, and left out of the vignette, as [`dark_ground`] is.
 fn ink_ground(background: Vec3) -> [Vec3; 2] {
     let into = Vec3::from_array(
         background
             .to_array()
-            .map(|c| inverse_film(c.clamp(0.0, 0.92), EXPOSURE * 0.97)),
+            .map(|c| inverse_film(c.clamp(0.0, 0.92), EXPOSURE)),
     );
-    [into * 0.9, into]
+    [into, into]
 }
 
 /// The lightness the light theme's backdrop comes out at, in Oklab: about
@@ -981,6 +1011,7 @@ impl Theme {
             target.back = grounded.back;
             target.ground = grounded.ground;
             target.paper = grounded.paper;
+            target.flush = grounded.flush;
         }
         if target == self.to {
             return;
@@ -993,8 +1024,8 @@ impl Theme {
             self.from = now;
             self.at = 0.0;
         }
-        if (target.back, target.ground, target.paper)
-            != (self.to.back, self.to.ground, self.to.paper)
+        if (target.back, target.ground, target.paper, target.flush)
+            != (self.to.back, self.to.ground, self.to.paper, self.to.flush)
         {
             self.ground_from = now;
             self.ground_at = 0.0;
@@ -1371,6 +1402,66 @@ mod tests {
     }
 
     #[test]
+    fn a_light_theme_on_a_dark_stage_glows_instead_of_printing() {
+        // A light cover's song theme says light while the panel sits on the
+        // dark theme's stage: pigment there would be all but invisible.
+        let mut palette = Palette {
+            background: hex("#fce7ec").unwrap(),
+            text: hex("#202020").unwrap(),
+            accent: hex("#c56382").unwrap(),
+            highlight: hex("#e090a0").unwrap(),
+            dark: false,
+            art_primary: None,
+            art_secondary: None,
+            stage: Some(hex("#121212").unwrap()),
+        };
+        assert!(!palette.prints());
+        let look = Look::for_mode(Mode::Jets, None, Some(&palette));
+        assert_eq!((look.paper, look.flush), (0.0, 1.0));
+
+        // On a light stage, or with none and a light window, it prints.
+        palette.stage = Some(hex("#ededed").unwrap());
+        assert!(palette.prints());
+        palette.stage = None;
+        assert!(palette.prints());
+        assert_eq!(Look::for_mode(Mode::Jets, None, Some(&palette)).paper, 1.0);
+    }
+
+    #[test]
+    fn a_dark_themes_ground_comes_out_as_the_window_everywhere() {
+        // The post pass keeps a flush ground out of its vignette, so what
+        // the film curve makes of it is the window's colour at the top and
+        // the bottom alike, and at the edges.
+        let aces = |x: f32| (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
+        let palette = Palette {
+            background: hex("#121212").unwrap(),
+            text: hex("#c0c0c0").unwrap(),
+            accent: hex("#ffb300").unwrap(),
+            highlight: hex("#facc15").unwrap(),
+            dark: true,
+            art_primary: None,
+            art_secondary: None,
+            stage: Some(hex("#121212").unwrap()),
+        };
+        for mode in [Mode::Jets, Mode::Rings, Mode::Ink] {
+            let look = Look::for_mode(mode, None, Some(&palette));
+            assert_eq!(look.flush, 1.0, "{mode:?}");
+            for back in look.back {
+                let out = aces(back.x * EXPOSURE);
+                assert!((out - palette.background.x).abs() < 1e-3, "{mode:?}: {out}");
+            }
+        }
+
+        // Ember's own near-black and the ground kept dark aren't the window's,
+        // and keep the vignette.
+        assert_eq!(Look::for_mode(Mode::Jets, None, None).flush, 0.0);
+        assert_eq!(
+            Look::on(Mode::Jets, None, Some(&palette), Ground::Dark).flush,
+            0.0
+        );
+    }
+
+    #[test]
     fn the_ink_lies_on_the_themes_own_ground() {
         let mut palette = Palette {
             background: hex("#ece8e0").unwrap(),
@@ -1392,7 +1483,7 @@ mod tests {
             theme.palette(Some(palette));
             theme.step(EASE);
             let ground = theme.now().back[1];
-            let out = aces(ground.x * EXPOSURE * 0.97);
+            let out = aces(ground.x * EXPOSURE);
             assert!(
                 (out - palette.background.x).abs() < 0.01,
                 "{colours:?}: {out}"

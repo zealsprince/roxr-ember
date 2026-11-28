@@ -254,6 +254,67 @@ const CHANGE_DIP: f32 = 1.0;
 const CHANGE_HAZE: f32 = 4.0;
 const CHANGE_OLD: f32 = 0.8;
 
+// The backdrop. Text sits over it at partial opacity, so the scene there is
+// dimmer and softer: fainter strands over a fuller veil, fewer white-hot
+// cores, little bloom and a flash a third as strong. The ground is left
+// exactly as it is, so the window round the panels still matches it. Each
+// is a multiple of the panel's look; 1 everywhere is the panel's.
+
+/// Multiples of the look, see above.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Calm {
+    /// The particles' weight: down, the strands fade towards the veil.
+    particles: f32,
+    /// The veil, the blurred density: up, a soft glow takes the strands'
+    /// place, which reads under text where fine strands flicker.
+    veil: f32,
+    /// How fast dense strands burn white.
+    white: f32,
+    /// The gas's own glow, and the bloom.
+    emission: f32,
+    bloom: f32,
+    /// A pulse's flash, everywhere it shows.
+    flash: f32,
+    /// The jets' photon ring.
+    ring: f32,
+    /// The motes' weight and how much the highs make them twinkle.
+    motes: f32,
+    twinkle: f32,
+    /// The highs' shimmer and a line's bright tip.
+    shimmer: f32,
+    tip: f32,
+}
+
+impl Calm {
+    const PANEL: Calm = Calm {
+        particles: 1.0,
+        veil: 1.0,
+        white: 1.0,
+        emission: 1.0,
+        bloom: 1.0,
+        flash: 1.0,
+        ring: 1.0,
+        motes: 1.0,
+        twinkle: 1.0,
+        shimmer: 1.0,
+        tip: 1.0,
+    };
+
+    const BACKDROP: Calm = Calm {
+        particles: 0.55,
+        veil: 1.6,
+        white: 0.35,
+        emission: 0.7,
+        bloom: 0.5,
+        flash: 0.3,
+        ring: 0.6,
+        motes: 0.5,
+        twinkle: 0.3,
+        shimmer: 0.0,
+        tip: 0.5,
+    };
+}
+
 /// How a particle's hot root is found: by the sphere's skin, by the
 /// nearest jet, fading in from the nearest jet, or not at all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1175,6 +1236,8 @@ pub struct Render {
     /// The scene drawn, and the change into it while it eases.
     mode: Mode,
     change: Option<Change>,
+    /// The look's multiples: the panel's, or the backdrop's calmer one.
+    calm: Calm,
 }
 
 /// A change of scene while the draw eases through it: seconds since, and
@@ -1345,7 +1408,14 @@ impl Render {
             blank: Image::new(gpu, "draw blank", 1, 1),
             mode: Mode::Jets,
             change: None,
+            calm: Calm::PANEL,
         }
+    }
+
+    /// Draws the backdrop's calmer look, or the panel's, from the next
+    /// frame on.
+    pub fn set_calm(&mut self, on: bool) {
+        self.calm = if on { Calm::BACKDROP } else { Calm::PANEL };
     }
 
     /// The size the draw writes, width then height.
@@ -1988,7 +2058,8 @@ impl Render {
         let level = drive.level.clamp(0.0, 1.0);
         let follow = if level > self.level { 0.5 } else { 0.08 };
         self.level += (level - self.level) * follow;
-        let flash = self.flash;
+        let calm = self.calm;
+        let flash = self.flash * calm.flash;
         let high = drive.high.clamp(0.0, 1.0);
 
         // The phase turns the sphere's threads, and the clock keeps them
@@ -2015,6 +2086,7 @@ impl Render {
 
         let style = self.style;
         let flash_bloom = if style.lit { 0.0 } else { FLASH_BLOOM };
+        let bloom = style.bloom * calm.bloom;
         let (focus, glow) = match self.focus {
             Some(f) => (
                 f.centre.extend(f.radius).to_array(),
@@ -2091,7 +2163,7 @@ impl Render {
             sphere: [0.06 + 0.08 * high, 0.08 + 0.2 * flash, 0.02, STEP],
             shape: [
                 extinction * haze,
-                (EMISSION + FLASH_EMISSION * flash) * style.emission * haze,
+                (EMISSION + FLASH_EMISSION * flash) * style.emission * calm.emission * haze,
                 VENT_LIGHT,
                 ALBEDO,
             ],
@@ -2104,12 +2176,12 @@ impl Render {
             bloom: [
                 BLOOM_THRESHOLD,
                 BLOOM_KNEE,
-                (BLOOM + flash_bloom * flash) * style.bloom / self.targets.down.len() as f32,
+                (BLOOM + flash_bloom * flash) * bloom / self.targets.down.len() as f32,
                 256.0,
             ],
             post: [EXPOSURE * dip, 1.4 / 255.0, style.vignette, 1.0],
             particle: [
-                PARTICLE_WEIGHT * lines * style.particles,
+                PARTICLE_WEIGHT * lines * style.particles * calm.particles,
                 STREAK,
                 1.5 * pixel,
                 PARTICLE_RAMP * style.ramp,
@@ -2117,10 +2189,10 @@ impl Render {
             resolve: [
                 DENSITY_GLOW,
                 WHITE_FROM,
-                WHITE_GAIN * style.white,
-                VEIL * style.veil,
+                WHITE_GAIN * style.white * calm.white,
+                VEIL * style.veil * calm.veil,
             ],
-            fade: [self.fade, style.fade.0, style.fade.1, 0.0],
+            fade: [self.fade, style.fade.0, style.fade.1, self.look.flush],
             emitters,
             colours,
             back: self.look.back.map(|c| c.extend(0.0).to_array()),
@@ -2164,7 +2236,7 @@ impl Render {
                 style.lens,
                 self.radius,
                 THROAT,
-                PHOTON_RING * (1.0 + PHOTON_KICK * (flash + self.level)),
+                PHOTON_RING * calm.ring * (1.0 + PHOTON_KICK * (flash + self.level)),
             ],
             bars: if style.bars {
                 [
@@ -2177,8 +2249,8 @@ impl Render {
                 [0.0; 4]
             },
             motes: [
-                style.motes.0 * lines.sqrt(),
-                MOTE_TWINKLE * high,
+                style.motes.0 * calm.motes * lines.sqrt(),
+                MOTE_TWINKLE * calm.twinkle * high,
                 style.motes.1,
                 0.0,
             ],
@@ -2189,7 +2261,12 @@ impl Render {
                 HOVER_REACH,
             ],
             space: [style.repeat, style.sight, near.0, near.1],
-            extra: [style.shimmer * high, style.tip.0, style.tip.1, 0.0],
+            extra: [
+                style.shimmer * calm.shimmer * high,
+                style.tip.0 * calm.tip,
+                style.tip.1,
+                0.0,
+            ],
             dof: [
                 self.focus_depth,
                 self.aperture * breath * height,

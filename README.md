@@ -103,7 +103,7 @@ Ember answers the pointer while it's over the picture. rox sends it only then, a
 | Left click | Bursts the gas apart where it lands, with a puff of glow and a spray of sparks in the colour of the nearest band |
 | Left drag | Pulls the gas along with the pointer |
 | Middle or right drag | Turns the camera. Let go, it eases back to its own motion |
-| Scroll | Moves the camera in and out, within limits each scene sets |
+| Scroll | Moves the camera in and out, within limits each scene sets: the wheel turned away from you moves in, a notch about a tenth of the way |
 | Middle or right click | Puts the camera back where scroll found it |
 
 On a Renderer panel the right button opens the panel's menu, so there it's the middle button that turns the camera. In Head the camera still follows the head and a drag turns it round the head, and in Loom round the loom. In Row and Vortex the view's fit to the pane stays, and scroll moves in and out from it. A sparks setting of 0 leaves a click's sparks out too.
@@ -141,7 +141,9 @@ From a cover, Ember takes its dominant colours, orders them round the colour whe
 
 rox says whether its theme is dark, and the colour round the target. On a dark theme Ember glows on its own near-black. On a light one, with Ground following the theme, every glowing scene prints on the colour round the target instead, so the panel sits flush in the window: the light the scene would give on the dark becomes pigment, its hue soaking the rest of the spectrum out of the paper and its brightness setting how deeply, so a faint wisp is a pale wash and a bright jet a deep saturated stroke. What burns white on the dark burns to the darkest shade of its own colour, the bloom bleeds into the paper round it, and sparks print as dark streaks. The jets' hole is the ground sunk into the page, its own colour deepened towards its middle and ringed by the pigment its photon ring prints, the rings' orb a smoky glass, the head a drop of ink with its colour round it. A thick stroke keeps getting deeper by less and less, so its strands still show in it rather than flattening to one tone. The ink scene already lies on the theme's colour, pale or dark. rox sends the colours once a theme change has eased in, and Ember fades from glowing to print and back over a third of a second beside rox's own fade, without starting again.
 
-On a dark theme the glowing scenes lie on the colour round the target the same way, so a navy window keeps a navy panel. A ground lighter or more colourful than a deep navy is brought down to one in its own hue, so the gas keeps its blacks.
+On a dark theme the glowing scenes lie on the colour round the target the same way, so a navy window keeps a navy panel, and the panel's edges are that colour exactly: the vignette darkens the light over the ground, never the ground. A ground lighter or more colourful than a deep navy is brought down to one in its own hue, so the gas keeps its blacks.
+
+A scene prints only where there's paper to print on. If rox says the theme is light while the colour round the target is dark, as it can under song theming, the scene glows on that dark colour instead.
 
 ## Modes
 
@@ -179,6 +181,12 @@ In `circuit` forty-eight heads, four to a slice of the spectrum, run through the
 In `fibres` twelve points, one a slice of the spectrum, each throw a spray of fine curled fibres when their slice is hit, the low slices near the middle and the high ones further out; a kick bursts the bass. A spray's fibres grow out from it fast and slow to a stop, in the colour of the note that set it off, and are left lying in the volume, combed by a slow, smooth flow whose way turns slowly and swings round at a new section of the music. The highs make the fibres glint along their length. With nothing to burst on, each point sprouts a soft spray every few seconds.
 
 In `ink` six plumes come in from a ring, the upper ones one way round and the lower ones the other, so they shear past one another and roll. A band's hits throw its plume. The ink is lit from the upper left and shadowed by the ink in front of it, and lies on the theme's background, pale or dark, whichever colours it takes. Without a theme it's on a dark slate.
+
+## The backdrop
+
+Drawing rox's backdrop, behind the panels, Ember calms itself: text sits over the picture at partial opacity, and the picture is fitted with Cover, so only its middle is sure to show. The strands are fainter over a fuller veil, nothing burns white, the bloom and a kick's flash are softer, there are no sparks, depth of field is no stronger than Soft, the music moves the scene less, and the camera sits a little further back and moves at half its pace. On Auto each scene stays twice as long, and Circuit and Row, whose fine tracks flicker under text and whose meter stands along the bottom of the frame, aren't picked. Every setting still applies as it does elsewhere. The ground is left exactly as it is.
+
+Ember knows it draws the backdrop when rox's `hello` says `"host": "backdrop"`. A rox that doesn't say, or says something Ember doesn't know, is taken as a panel, and the picture is drawn as it always was.
 
 ## Auto
 
@@ -239,12 +247,13 @@ Under rox, Ember reads these from rox's environment. rox hands a renderer only a
 |---|---|
 | `EMBER_COLOURS=cover\|palette\|own` | Where the jets' colours come from, over the Colours setting |
 | `EMBER_MODE=jets\|row\|vortex\|rings\|head\|ribbons\|loom\|circuit\|fibres\|ink` | The scene, over the Scene setting |
+| `EMBER_HOST=panel\|target\|backdrop` | Draws for that host over what rox's `hello` says, for trying the backdrop's calmer look on a rox that doesn't say yet |
 | `EMBER_NO_TEXTURE=1` | Draws into rox's shared memory even when rox lends a GPU texture |
 | `EMBER_NO_SPECTRUM=1` | Leaves rox's spectrum alone, so the jets follow the three bands, for comparing the two |
 | `EMBER_FREEZE=<seconds>` | Holds the scene still from that many seconds on. With nothing playing and ten seconds or more, the frame is usually the same on every run, so the two ways of drawing can be compared pixel for pixel. Sooner, it still holds gas coloured while rox's theme eased in, which lands at a slightly different moment each run |
 | `WGPU_BACKEND`, `WGPU_ADAPTER_NAME` | wgpu's own: the graphics API (`vulkan`, `metal`, `dx12`) and part of the GPU's name. They apply whenever Ember isn't drawing into rox's texture. The preview window reads only `WGPU_BACKEND` |
 
-Every ten seconds Ember writes a line to rox's log with its frame rate, its GPU timings, which way the frames went and at what size, the range each signal covered, the flares, and with the spectrum how many writes it read a second, how old they were when read, and each jet's range.
+Every ten seconds Ember writes a line to rox's log with its frame rate, its GPU timings, which way the frames went and at what size, the range each signal covered, the flares, with the spectrum how many writes it read a second, how old they were when read, and each jet's range, and what the pointer sent over the span: moves, each button's presses and releases, and the lines scrolled each way. It also says each new palette rox sends, the stage with it, and once how long the start took to the first frame.
 
 ## How it works
 

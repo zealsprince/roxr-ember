@@ -37,11 +37,11 @@ use roxr_ember::mode::MAX_JETS;
 use roxr_ember::mode::Mode;
 use roxr_ember::readback::Cost;
 use roxr_ember::render::Render;
-use roxr_ember::settings::{Chosen, Settings};
+use roxr_ember::settings::{Chosen, DepthOfField, Settings};
 use roxr_ember::sim::Sim;
 use roxr_ember::spectrum::{self, Spectrum};
 use roxr_ember::theme::Theme;
-use roxr_ember::wire::{Flow, Hello, Size, Wire};
+use roxr_ember::wire::{Flow, Hello, Host, Size, Wire};
 
 #[cfg(all(unix, not(target_vendor = "apple")))]
 use roxr_ember::shared_texture::Lent;
@@ -67,6 +67,13 @@ const RATE: u32 = 60;
 /// How often the timing line goes to the log.
 const REPORT: Duration = Duration::from_secs(10);
 
+/// As a backdrop, how hard the music moves the scene and pulses through the
+/// gas, against the target's own settings: text sits over the picture, so
+/// it moves less. Down, the backdrop is all but still; at 1, as busy as a
+/// panel.
+const CALM_RESPONSE: f32 = 0.7;
+const CALM_BEAT: f32 = 0.5;
+
 fn main() {
     log::set_logger(&Logger).ok();
     log::set_max_level(log::LevelFilter::Info);
@@ -78,6 +85,8 @@ fn main() {
 }
 
 fn run() -> Result<(), String> {
+    let started = Instant::now();
+
     // The mapping's size. For a renderer that resizes it's the most a frame
     // can be, and hello says the size to draw at.
     let mapping = (
@@ -91,9 +100,12 @@ fn run() -> Result<(), String> {
     let wire = Wire::stdin();
     let hello = wire.hello(Duration::from_secs(10))?;
 
+    let heard = started.elapsed();
+
     // The texture is made at the mapping's size too.
     let (gpu, name, lent) = open(&hello, mapping.0, mapping.1)?;
     log::info!("{name}");
+    let opened = started.elapsed();
 
     let layout = Layout {
         width: mapping.0,
@@ -114,6 +126,7 @@ fn run() -> Result<(), String> {
     if let Some(lent) = lent {
         ember.lend(lent);
     }
+    let built = started.elapsed();
 
     let frame_time = Duration::from_secs(1) / RATE;
     let mut stdout = std::io::stdout().lock();
@@ -130,6 +143,9 @@ fn run() -> Result<(), String> {
         let now = Instant::now();
         if was_paused {
             due = now;
+            // The timing line's span starts again too: one that ran across
+            // a pause logged a minute hidden as 5 frames a second.
+            ember.tally = Tally::new();
         }
 
         let line = ember.frame()?;
@@ -137,6 +153,20 @@ fn run() -> Result<(), String> {
             .write_all(line.as_bytes())
             .and_then(|_| stdout.flush())
             .map_err(|e| format!("stdout: {e}"))?;
+
+        // How long the start took, once: the pipelines compile on the first
+        // start into the driver's cache in Ember's cache folder, and a start
+        // after that should find them there.
+        if ember.n == 1 {
+            let ms = |d: Duration| d.as_secs_f64() * 1e3;
+            log::info!(
+                "first frame {:.0} ms after the start: hello at {:.0} ms, the device at {:.0} ms, the scene built at {:.0} ms",
+                ms(started.elapsed()),
+                ms(heard),
+                ms(opened),
+                ms(built)
+            );
+        }
 
         due = (due + frame_time).max(now);
     }
@@ -179,6 +209,8 @@ struct Ember {
     resizes: bool,
     /// Whether a size line from a rox that didn't send `frames` was said.
     unasked: bool,
+    /// Where rox shows the picture. As a backdrop the scene calms itself.
+    host: Host,
 
     freeze: Option<u64>,
     n: u64,
@@ -216,6 +248,13 @@ impl Ember {
         let settings = chosen.now();
         log::info!("{}", settings.describe());
 
+        let host = host_from_env().unwrap_or(hello.host);
+        if host == Host::Backdrop {
+            log::info!(
+                "drawing the backdrop: calmer, dimmer and softer, no sparks, depth of field no stronger than soft, and Auto changing scene more gently"
+            );
+        }
+
         let mut ember = Ember {
             gpu: gpu.clone(),
             writer,
@@ -237,17 +276,53 @@ impl Ember {
             mapping,
             resizes,
             unasked: false,
+            host,
             freeze: freeze_at(),
             n: 0,
             tally: Tally::new(),
             fired: (0, 0),
             wire,
         };
+        let calm = ember.calm();
+        ember.render.set_calm(calm);
+        ember.camera.set_calm(calm);
+        ember.auto.set_calm(calm);
         ember.set_mode(ember.scene());
-        ember.camera.set_drift(settings.drift);
-        ember.render.set_depth(settings.depth.strength());
-        settings.steer(&mut ember.sim, &mut ember.theme);
+        ember.steer();
         ember
+    }
+
+    /// Whether the scene calms itself: as the backdrop, under text.
+    fn calm(&self) -> bool {
+        self.host == Host::Backdrop
+    }
+
+    /// Puts the settings that need no rebuilding onto the scene, as a
+    /// backdrop has them: no sparks, a softer pulse through the gas, and
+    /// depth of field no stronger than Soft. Off there drew Circuit's and
+    /// Fibres' fine lines sharper under text than a panel does, so it keeps
+    /// the blur, which reads as soft light behind words.
+    fn steer(&mut self) {
+        let calm = self.calm();
+        self.camera.set_drift(self.settings.drift);
+        let depth = self.settings.depth.strength();
+        self.render.set_depth(if calm {
+            depth.min(DepthOfField::Soft.strength())
+        } else {
+            depth
+        });
+        self.settings.steer(&mut self.sim, &mut self.theme);
+        if calm {
+            self.sim.set_sparks(0.0);
+            self.sim.set_beat(self.settings.beat() * CALM_BEAT);
+        }
+    }
+
+    /// How hard the music moves the scene: Calm to Wild, and less as a
+    /// backdrop.
+    fn response(&self) -> f32 {
+        let calm = if self.calm() { CALM_RESPONSE } else { 1.0 };
+        self.settings.response() * calm
     }
 
     #[cfg(all(unix, not(target_vendor = "apple")))]
@@ -305,9 +380,7 @@ impl Ember {
         if now.colours != was.colours {
             self.theme.set_colours(now.colours);
         }
-        self.camera.set_drift(now.drift);
-        self.render.set_depth(now.depth.strength());
-        now.steer(&mut self.sim, &mut self.theme);
+        self.steer();
         log::info!("now {}", now.describe());
     }
 
@@ -394,7 +467,7 @@ impl Ember {
         // The log's ranges are rox's signals as they came; the scene takes
         // them as Calm to Wild shapes them.
         let heard = self.wire.take(dt);
-        let drive = heard.shaped(self.settings.response());
+        let drive = heard.shaped(self.response());
 
         // The position jumping back to a track's first seconds is a new
         // track too, for a rox that lends no cover.
@@ -483,6 +556,9 @@ impl Ember {
 
         self.n += 1;
         let fired = (self.sim.fired(), self.sim.high_fired());
+        if self.tally.due() {
+            self.tally.pointers = self.wire.pointers().describe();
+        }
         self.tally.add(
             cost,
             &heard,
@@ -504,6 +580,23 @@ fn announce_texture(n: u64, (width, height): (u32, u32), resizes: bool) -> Strin
         roxr_ember::frames::announce_texture_sized(n, width, height)
     } else {
         roxr_ember::frames::announce_texture(n)
+    }
+}
+
+/// `EMBER_HOST`'s value, for trying a host on a rox that doesn't say one yet:
+/// set, it wins over hello's `host`, and the log says so once. A value
+/// that isn't a host is said and left alone.
+fn host_from_env() -> Option<Host> {
+    let value = std::env::var("EMBER_HOST").ok()?;
+    match Host::from_name(&value) {
+        Some(host) => {
+            log::info!("EMBER_HOST is set, so this draws for a {}", host.name());
+            Some(host)
+        }
+        None => {
+            log::info!("EMBER_HOST is {value}, which isn't a host, so it's left alone");
+            None
+        }
     }
 }
 
@@ -688,6 +781,8 @@ struct Tally {
     /// Whether the last frame went into the GPU texture, and its size.
     lent: bool,
     size: (u32, u32),
+    /// What the pointer sent over the span, said with the line.
+    pointers: Option<String>,
 }
 
 impl Tally {
@@ -706,7 +801,13 @@ impl Tally {
             beats: (None, (0, 0)),
             lent: false,
             size: (0, 0),
+            pointers: None,
         }
+    }
+
+    /// Whether the next [`Tally::add`] writes the line.
+    fn due(&self) -> bool {
+        self.since.elapsed() >= REPORT
     }
 
     fn sample(&mut self, sim: Option<f64>, draw: Option<(f64, f64)>) {
@@ -788,9 +889,13 @@ impl Tally {
             }
             _ => String::new(),
         };
+        let pointers = self
+            .pointers
+            .as_ref()
+            .map_or(String::new(), |p| format!(", pointer {p}"));
 
         log::info!(
-            "{} frames in {:.1} s ({:.1} a second) {} at {}x{}, sim {:.2} ms, draw {:.2} ms (particles {:.2}), gpu wait {:.2} ms, readback {:.2} ms, low {} mid {} high {} level {}, flares {} ({} on Ember's beat), high flares {} ({} on the kit){heard}",
+            "{} frames in {:.1} s ({:.1} a second) {} at {}x{}, sim {:.2} ms, draw {:.2} ms (particles {:.2}), gpu wait {:.2} ms, readback {:.2} ms, low {} mid {} high {} level {}, flares {} ({} on Ember's beat), high flares {} ({} on the kit){heard}{pointers}",
             self.frames,
             spent.as_secs_f64(),
             f64::from(self.frames) / spent.as_secs_f64(),
@@ -1128,6 +1233,38 @@ mod tests {
             ember.frame().expect("a frame");
         }
         assert_eq!(ember.sim.mode(), Mode::Loom);
+    }
+
+    #[test]
+    fn a_backdrop_calms_itself_and_a_panel_draws_as_it_always_did() {
+        let _turn = GPU.lock().unwrap_or_else(|e| e.into_inner());
+        let (gpu, _) = Gpu::new().expect("this test needs a GPU");
+        let block = Block::new(160, 96);
+
+        let mut hello = resizing_hello(160, 96, (160, 96));
+        let panel = ember(&gpu, &block, &hello);
+        assert_eq!(panel.host, Host::Panel);
+        assert!(!panel.calm());
+        assert_eq!(panel.response(), panel.settings.response());
+
+        hello.host = Host::Backdrop;
+        let mut backdrop = ember(&gpu, &block, &hello);
+        assert!(backdrop.calm());
+        assert_eq!(
+            backdrop.response(),
+            backdrop.settings.response() * CALM_RESPONSE
+        );
+
+        // Settings still reach it, and the calm holds through them.
+        backdrop
+            .wire
+            .line(br#"{"settings":{"mode":"ribbons","wild":100}}"#);
+        backdrop.frame().expect("a frame");
+        assert_eq!(backdrop.sim.mode(), Mode::Ribbons);
+        assert_eq!(
+            backdrop.response(),
+            backdrop.settings.response() * CALM_RESPONSE
+        );
     }
 
     #[test]
