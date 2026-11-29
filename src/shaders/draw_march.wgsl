@@ -275,75 +275,6 @@ fn photon(origin: vec3<f32>, dir: vec3<f32>, ndc: vec2<f32>) -> vec3<f32> {
     return colour * ring * params.lens.w;
 }
 
-// The meter's bars along a ray: the light they give it. A bar is a column of
-// glowing gas inside its own smoke, not a solid: soft across, lit in
-// segments up to its band's level with dim gaps between, a hotter core
-// down its middle, and flickering with its band. It hides nothing behind
-// it, and the smoke in front dims it as it dims any gas.
-fn meter(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
-    let floor_y = params.bars.x;
-    let half = params.bars.y;
-    let segment = params.bars.z;
-    let flat = dir.xz;
-    let flat2 = dot(flat, flat);
-    if (flat2 < 1e-6) {
-        return vec3<f32>(0.0);
-    }
-
-    var light = vec3<f32>(0.0);
-    for (var i = 0u; i < params.emitter_count; i++) {
-        let e = params.emitters[i];
-
-        // Where the ray passes nearest the bar's upright axis, and how far
-        // off it, in the bar's soft widths.
-        let t = dot(e.xz - origin.xz, flat) / flat2;
-        if (t <= 0.0) {
-            continue;
-        }
-        let miss = length(origin.xz + flat * t - e.xz) / (half * BAR_SOFT);
-        let body = exp(-miss * miss);
-        if (body < 1e-3) {
-            continue;
-        }
-
-        // Up the bar: its segments, lit up to its root at the top with the
-        // highest the hottest, fading in off the floor.
-        let y = origin.y + dir.y * t - floor_y;
-        let top = e.y - floor_y;
-        let cell = fract(y / segment);
-        let rung = smoothstep(0.04, 0.3, cell) * (1.0 - smoothstep(0.7, 0.96, cell));
-        let seg = BAR_GAP_GLOW + (1.0 - BAR_GAP_GLOW) * rung;
-        let below = 1.0 - smoothstep(top - 0.5 * segment, top + 0.3 * segment, y);
-        let floor_in = smoothstep(-0.5 * segment, 0.6 * segment, y);
-        let peak = smoothstep(top - 2.0 * segment, top, y);
-
-        // Each bar flickers on its own, faster and deeper the louder its band.
-        let energy = min(e.w, 1.5);
-        let flutter = noise(vec3<f32>(params.eye.w * (4.0 + 6.0 * energy), f32(i) * 7.3, y * 40.0));
-        let flicker = 1.0 - BAR_FLICKER * energy * flutter;
-
-        let colour = params.colours[i].rgb;
-        let core = exp(-miss * miss * 6.0);
-        let lit = seg * below * floor_in * (0.45 + 0.55 * peak) * flicker * params.bars.w * (0.35 + 0.65 * min(energy, 1.0));
-        light += (colour * body + mix(colour, vec3<f32>(1.0), 0.5) * core * BAR_CORE) * lit;
-    }
-    return light;
-}
-
-// How soft a bar's sides are, as a multiple of its half width. Up, the bars
-// melt into their smoke; down, they harden towards blocks.
-const BAR_SOFT: f32 = 0.85;
-// How bright a gap between segments glows against a lit segment. Up, the
-// bar reads as one column of light; down, the rungs stand apart.
-const BAR_GAP_GLOW: f32 = 0.35;
-// How much brighter a bar's core burns, going half towards white. Up, each
-// bar has a white-hot filament; zero, it's one colour across. A filament
-// down every bar read as a meter of tubes where the smoke should read as
-// coming off glowing emitters.
-const BAR_CORE: f32 = 0.25;
-// How deep a loud bar flickers, 0..1. Up, the lit segments sputter like
-// flame; zero, they hold steady.
-const BAR_FLICKER: f32 = 0.35;
 
 // How deep the sphere's limb prints against its middle, 0..1. Down, it
 // prints as a bowl, pale at the rim and deep in the middle; at 1, flat.
@@ -454,10 +385,6 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     if (params.space.x > 0.0) {
         span = vec2<f32>(0.0, params.space.y);
     }
-    var bars = vec3<f32>(0.0);
-    if (params.bars.w > 0.0) {
-        bars = meter(origin, dir);
-    }
     // Through a lens the sphere is a hole, ending every ray that passes
     // inside its rim, and a void: nothing on it but the photon ring round
     // its edge, which `photon` adds.
@@ -566,7 +493,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         if (params.dof.w > 0.0) {
             particles += defocused * params.resolve.x;
         }
-        colour = light_sum + through * behind + particles + bars * (0.4 + 0.6 * through);
+        colour = light_sum + through * behind + particles;
         if (params.scene.w > 0.0) {
             colour += core(origin, dir);
         }

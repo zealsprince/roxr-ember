@@ -105,6 +105,10 @@ const BLOOM_KNEE: f32 = 0.5;
 /// round every jet; too far and the picture goes misty.
 const BLOOM: f32 = 0.06;
 const FLASH_BLOOM: f32 = 0.06;
+/// How hard a full blast flashes against a kick's flash elsewhere. The flash
+/// fades by `FLASH_DECAY` a frame, so it's gone in a fifth of a second. Up,
+/// a blast whites out the frame for its moment; down, it's a kick's flash.
+const BLAST_FLASH: f32 = 3.0;
 
 // Lit smoke, the ink's. Each says what an eye sees change.
 
@@ -180,10 +184,6 @@ const PHOTON_KICK: f32 = 1.5;
 /// up on the twinkle, the highs make it sparkle.
 const MOTE_WEIGHT: f32 = 0.12;
 const MOTE_TWINKLE: f32 = 2.0;
-/// A meter bar's half width, in sides, and how bright a lit segment glows.
-/// Up on the glow, the bars outshine the smoke off them.
-const BAR_WIDTH: f32 = 0.022;
-const BAR_GLOW: f32 = 1.0;
 /// How far round a hovering pointer the particles light up, as a share of
 /// the picture's height. The glow's strength is the particles' shader's.
 const HOVER_REACH: f32 = 0.07;
@@ -253,17 +253,6 @@ const CHANGE_DIP: f32 = 1.0;
 /// out over the second.
 const CHANGE_HAZE: f32 = 4.0;
 const CHANGE_OLD: f32 = 0.8;
-
-// The circuit's afterglow. How bright a trace's scaffold stays against a lit
-// one, and how much of its colour it keeps; how long a newly laid stretch
-// takes to fade to it, to 1/e in seconds; and how long the stretch a pulse
-// has passed stays lit behind its head, in seconds of the traces' age. Up on
-// the first two, the old structure competes with what's lit; up on the
-// last, a pulse lights a long reach of its band's traces at once.
-const AFTERGLOW_SCAFFOLD: f32 = 0.1;
-const AFTERGLOW_CHROMA: f32 = 0.2;
-const AFTERGLOW_FRESH: f32 = 2.5;
-const AFTERGLOW_TAIL: f32 = 3.0;
 
 // The backdrop. Text sits over it at partial opacity, so the scene there is
 // dimmer and softer: fainter strands over a fuller veil, fewer white-hot
@@ -370,9 +359,6 @@ struct Style {
     ramp: f32,
     /// A multiple of the orb's hot heart, which goes half towards white.
     heart: f32,
-    /// Whether the jets stand on bars, a meter's lit segments up to each
-    /// band's loudness.
-    bars: bool,
     /// A mote's weight and its streak, in seconds of its motion: specks
     /// for dust, or streaks for debris whose fall should read as motion.
     motes: (f32, f32),
@@ -471,7 +457,6 @@ impl Style {
             ramp: 1.0,
             heart: 1.0,
             motes: (MOTE_WEIGHT, MOTE_STREAK),
-            bars: false,
             lens: 0.0,
             print: Print::SHARED,
             repeat: 0.0,
@@ -496,12 +481,13 @@ impl Style {
                 },
                 ..shared
             },
-            // A meter: each band's bar lit to its loudness, its smoke
-            // rising off the top.
+            // A row of columns of matter, each lit by the heat it left its
+            // source with.
             Mode::Row => Style {
-                roots: Roots::Open,
-                bars: true,
-                // The bars never stop smoking, so the gas's own glow and the
+                // The columns stand on the floor at full light, as the meter's
+                // bars did: matter is born there, so nothing hides its start.
+                roots: Roots::None,
+                // The sources never stop smoking, so the gas's own glow and the
                 // veil would fill the frame with a coloured fog; dimmed, the
                 // smoke reads as strands, dark but where a hit lit it. Up,
                 // the frame fogs over; down, the smoke is strands alone.
@@ -510,7 +496,7 @@ impl Style {
                 // Lighter particles: the smoke is the gas's own soft sheets
                 // with the particles drawing their folds, where at full
                 // weight the particles' grain was the smoke.
-                particles: 0.6,
+                particles: 0.8,
                 // A lower knee, so the dark smoke off a quiet bar still shows
                 // its strands instead of sinking whole into the dark.
                 knee: 0.3,
@@ -776,7 +762,6 @@ struct Params {
     sparks: [f32; 4],
     lens: [f32; 4],
     motes: [f32; 4],
-    bars: [f32; 4],
     hand: [f32; 4],
     space: [f32; 4],
     extra: [f32; 4],
@@ -784,8 +769,9 @@ struct Params {
     dof_layers: [f32; 4],
     dof_scale: [f32; 4],
     change: [f32; 4],
-    afterglow: [f32; 4],
-    glows: [[f32; 4]; MAX_EMITTERS],
+    burn: [f32; 4],
+    burn_look: [f32; 4],
+    hits: [[f32; 4]; MAX_EMITTERS * crate::glow::HITS],
     hues: [[f32; 4]; crate::theme::STOPS],
 }
 
@@ -873,7 +859,6 @@ fn default_emitters() -> Vec<Emitter> {
             colour: Look::DEFAULT.jet(place.at),
             glow: 1.0,
             tint: 1.0,
-            still: 0.0,
         })
         .collect()
 }
@@ -1280,11 +1265,14 @@ pub struct Render {
     motes: bool,
     /// The pointer's hand, for the glow round a hovering pointer.
     touch: crate::hand::Touch,
-    /// The circuit's afterglow, as [`crate::sim::Sim::glows`] gives it, and
-    /// whether the sim holds its particles through a pause, when their age
-    /// no longer says when they were laid.
-    glows: Option<[[f32; 4]; MAX_EMITTERS]>,
+    /// How the scene's matter keeps its birth heat and its bands' hits, as
+    /// [`crate::sim::Sim::glow`] gives them, and whether the sim holds its
+    /// particles through a pause, when their age no longer says when they
+    /// were laid.
+    burn: Option<(crate::glow::Glow, Vec<[f32; 4]>)>,
     resting: bool,
+    /// A blast's flash, the strength of the blasts set off this step.
+    blast: f32,
 
     /// The Depth of Field setting's strength, 0 for off; the focus's
     /// distance along the line of sight, eased after what it's on; and the
@@ -1464,8 +1452,9 @@ impl Render {
             sparks: false,
             motes: false,
             touch: crate::hand::Touch::default(),
-            glows: None,
+            burn: None,
             resting: false,
+            blast: 0.0,
             depth: 0.0,
             focus_depth: 0.0,
             aperture: 0.0,
@@ -1570,8 +1559,9 @@ impl Render {
         self.set_sparks(sim.sparks_flying());
         self.motes = sim.motes_fly();
         self.touch = sim.touching();
-        self.glows = sim.glows();
+        self.burn = sim.glow();
         self.resting = sim.resting();
+        self.blast = sim.blast_flash();
     }
 
     /// The kicks travelling down the trails as [`crate::sim::Sim::waves`]
@@ -1797,6 +1787,10 @@ impl Render {
                     wgpu::BindGroupEntry {
                         binding: 3,
                         resource: wgpu::BindingResource::Sampler(&self.filtered),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: fields.births.as_entire_binding(),
                     },
                 ],
             });
@@ -2120,7 +2114,15 @@ impl Render {
 
         // A pulse flashes at once and fades over a few frames. The level
         // rises fast and falls slower.
-        self.flash = (self.flash * FLASH_DECAY).max(drive.pulse.clamp(0.0, 1.0));
+        // In Blasts only a blast flashes, and harder, its bloom a short flare
+        // at the instant it goes off; the scene's kicks set nothing off on
+        // their own.
+        let pulse = if self.mode == Mode::Blasts {
+            (self.blast * BLAST_FLASH).clamp(0.0, BLAST_FLASH)
+        } else {
+            drive.pulse.clamp(0.0, 1.0)
+        };
+        self.flash = (self.flash * FLASH_DECAY).max(pulse);
         let level = drive.level.clamp(0.0, 1.0);
         let follow = if level > self.level { 0.5 } else { 0.08 };
         self.level += (level - self.level) * follow;
@@ -2304,16 +2306,6 @@ impl Render {
                 THROAT,
                 PHOTON_RING * calm.ring * (1.0 + PHOTON_KICK * (flash + self.level)),
             ],
-            bars: if style.bars {
-                [
-                    crate::mode::ROW_FLOOR,
-                    BAR_WIDTH,
-                    crate::mode::ROW_BAR / crate::mode::ROW_SEGMENTS,
-                    BAR_GLOW * (1.0 + 0.5 * flash),
-                ]
-            } else {
-                [0.0; 4]
-            },
             motes: [
                 style.motes.0 * calm.motes * lines.sqrt(),
                 MOTE_TWINKLE * calm.twinkle * high,
@@ -2353,16 +2345,25 @@ impl Render {
             ],
             dof_scale: [0.0; 4],
             change: [old[0], old[1], 0.0, 0.0],
-            afterglow: match self.glows {
-                Some(_) => [
-                    AFTERGLOW_SCAFFOLD * calm.particles.sqrt(),
-                    AFTERGLOW_CHROMA,
-                    AFTERGLOW_FRESH,
-                    AFTERGLOW_TAIL,
+            burn: match &self.burn {
+                Some((glow, _)) => [
+                    glow.cool,
+                    glow.floor * calm.particles.sqrt(),
+                    glow.speed,
+                    glow.reach,
                 ],
                 None => [0.0; 4],
             },
-            glows: self.glows.unwrap_or([[0.0; 4]; MAX_EMITTERS]),
+            burn_look: match &self.burn {
+                Some((glow, _)) => [glow.chroma, glow.ramp, 0.0, 0.0],
+                None => [0.0; 4],
+            },
+            hits: match &self.burn {
+                Some((_, hits)) => {
+                    std::array::from_fn(|i| hits.get(i).copied().unwrap_or([0.0; 4]))
+                }
+                None => [[0.0; 4]; MAX_EMITTERS * crate::glow::HITS],
+            },
             hues: self.look.hues(),
         }
     }

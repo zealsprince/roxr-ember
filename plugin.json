@@ -18,7 +18,7 @@
     "previews": [
       { "file": "previews/jets.webp", "caption": "Jets out of a hole, the spectrum round it", "theme": "dark" },
       { "file": "previews/blasts.webp", "caption": "Blasts: hits set off explosions that shove the smoke of the last", "theme": "dark" },
-      { "file": "previews/circuit.webp", "caption": "Circuit with Afterglow: a dim scaffold lit where its band sounds", "theme": "dark" },
+      { "file": "previews/circuit.webp", "caption": "Circuit: a dim scaffold lit again where its band sounds", "theme": "dark" },
       { "file": "previews/fibres.webp", "caption": "Fibres: braided strings, each plucked by its part of the music", "theme": "dark" },
       { "file": "previews/loom.webp", "caption": "Loom: three bands of strands folding through the frame", "theme": "dark" },
       { "file": "previews/ink-light.webp", "caption": "Ink blooming on a light theme", "theme": "light" }
@@ -88,6 +88,16 @@
           "apply": "line"
         },
         {
+          "key": "music_clock",
+          "type": "number",
+          "title": "Time Follows Music",
+          "min": 0,
+          "max": 100,
+          "step": 10,
+          "default": 90,
+          "apply": "line"
+        },
+        {
           "key": "trail_length",
           "type": "number",
           "title": "Trail Length",
@@ -115,16 +125,6 @@
           "max": 100,
           "step": 10,
           "default": 30,
-          "apply": "line"
-        },
-        {
-          "key": "stillness",
-          "type": "number",
-          "title": "Stillness",
-          "min": 0,
-          "max": 100,
-          "step": 10,
-          "default": 50,
           "apply": "line"
         },
         {
@@ -176,13 +176,6 @@
             { "value": "dark", "label": "Always Dark" }
           ],
           "default": "theme",
-          "apply": "line"
-        },
-        {
-          "key": "afterglow",
-          "type": "bool",
-          "title": "Circuit Afterglow",
-          "default": false,
           "apply": "line"
         }
       ],

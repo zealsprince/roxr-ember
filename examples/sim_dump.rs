@@ -10,7 +10,7 @@
 //! its particles, colours and jets included, so a change can be shown to
 //! leave a mode alone. `hash new` runs it again with the settings a sim
 //! doesn't start with on: trails by note, the beat pulse at its middle,
-//! sparks, and stillness and emitter drift at their defaults. Images go to
+//! sparks, and time follows music and emitter drift at their defaults. Images go to
 //! the directory in `EMBER_DUMP`, or `target/dump`.
 //!
 //! In a smoke slice red is heat, green density and blue the colour's
@@ -118,7 +118,7 @@ fn hash(gpu: &Gpu, new: bool) {
     }
     if new {
         println!(
-            "trails by note, the beat pulse at its middle, sparks on, stillness and emitter drift at their defaults"
+            "trails by note, the beat pulse at its middle, sparks on, time follows music and emitter drift at their defaults"
         );
     }
     for mode in Mode::ALL {
@@ -130,7 +130,7 @@ fn hash(gpu: &Gpu, new: bool) {
                 sim.set_trail_colour(roxr_ember::theme::TrailColour::Note);
                 sim.set_beat(1.0);
                 sim.set_sparks(1.0);
-                sim.set_stillness(1.0);
+                sim.set_music_clock(roxr_ember::settings::MUSIC_CLOCK / 100.0);
                 sim.set_emitter_drift(1.0);
             }
             for step in 0..600 {
@@ -610,7 +610,7 @@ fn auto(gpu: &Gpu, seconds: f32) {
     );
     assert_eq!(
         shown.len(),
-        Mode::ALL.len(),
+        roxr_ember::auto::SCENES.len(),
         "{name}: only {:?} shown",
         shown
     );

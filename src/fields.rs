@@ -42,6 +42,11 @@ pub const SPARKS: u32 = 1 << 16;
 /// there are. Up, the dust thickens to a haze; down, a few specks.
 pub const MOTES: u32 = 1 << 14;
 
+/// The longest a particle lives in any scene, in steps of the ring, and so
+/// how many steps of birth temperatures [`Fields::births`] keeps: the sim's
+/// `LIFETIMES`.
+pub const BIRTH_STEPS: u64 = 2880;
+
 /// xyz in cells per second.
 pub const VELOCITY: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// r density, g heat, and in b and a the colour as Oklab's a and b, each
@@ -130,6 +135,10 @@ pub struct Fields {
     pub sparks: wgpu::Buffer,
     /// The motes, [`MOTES`] of the same.
     pub motes: wgpu::Buffer,
+    /// How hot each jet's particles were born, an f32 for each of the
+    /// emitters, a row for each step of the ring, which a particle finds by
+    /// its place in the ring: see `glow.rs`.
+    pub births: wgpu::Buffer,
 }
 
 impl Fields {
@@ -157,6 +166,12 @@ impl Fields {
                 label: Some("motes"),
                 size: u64::from(MOTES) * PARTICLE_BYTES,
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            }),
+            births: gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("births"),
+                size: BIRTH_STEPS * crate::mode::MAX_EMITTERS as u64 * 4,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
         }

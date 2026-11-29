@@ -50,10 +50,9 @@ LOOK:  [--cover IMAGE | --no-cover] [--palette #ACCENT,#HIGHLIGHT[,#BACKGROUND][
        [--mode MODE] [--no-beat] [--no-spectrum] [--reduce peak|mean] [--set KEY=VALUE[@SECONDS]]...
 MODE:  jets|row|vortex|rings|head|ribbons|loom|circuit|fibres|ink|blasts
 KEY:   mode (auto or a MODE), colours (cover, palette, own), colour_range (faithful, wide),
-       ground (theme, dark), wild (0 to 100), stillness (0 to 100),
+       ground (theme, dark), wild (0 to 100), music_clock (0 to 100),
        trail_colour (note, band), trail_length (0 to 100), pulse (0 to 100), sparks (0 to 100),
-       emitter_drift (0 to 100), camera_drift (true or false), depth_of_field (off, soft, strong),
-       afterglow (true or false)
+       emitter_drift (0 to 100), camera_drift (true or false), depth_of_field (off, soft, strong)
 GESTURE: hover@S=X,Y  click@S=X,Y  stir@S=X,Y,X2,Y2,SECONDS  orbit@S=X,Y,X2,Y2,SECONDS
        scroll@S=LINES  reset@S  leave@S";
 
@@ -579,14 +578,15 @@ fn headless(
                 format!(", jets {}, notes {}", energy.join(" "), notes.join(" "))
             });
             eprintln!(
-                "{at:6.1} s: low {:.2} mid {:.2} high {:.2} level {:.2} pulse {:.2} loud {:.2} open {:.2}{jets}",
+                "{at:6.1} s: low {:.2} mid {:.2} high {:.2} level {:.2} pulse {:.2} loud {:.2} open {:.2} clock {:.2}{jets}",
                 drive.low,
                 drive.mid,
                 drive.high,
                 drive.level,
                 drive.pulse,
                 drive.heard.loudness,
-                drive.open
+                drive.open,
+                scene.pace()
             );
         }
     }

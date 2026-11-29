@@ -35,11 +35,6 @@ const RING_REACH: f32 = 2.0;
 // swallows goes dark the moment it arrives; down, it piles up glowing there.
 const DRAIN_DECAY: f32 = 6.0;
 
-// How bright a gap between a bar's segments burns against a lit segment.
-// Up, a bar is one solid column of glow; down, its segments stand apart as
-// rungs of light.
-const SEGMENT_GAP: f32 = 0.3;
-
 // The heat and smoke a click's puff holds the gas at, at its middle. Up, a
 // click flashes a ball of glow; down, it only pushes.
 const PUFF_HEAT: f32 = 0.9;
@@ -137,25 +132,15 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             continue;
         }
 
-        // A bar gives off gas along its whole lit height, its segments
-        // hotter than the gaps between them, so the smoke over it carries
-        // their light up as it rolls.
-        let bar = column(e, p);
-        let w = max(jet(e, p), bar.x);
+        let w = jet(e, p);
         if (w <= 0.0) {
             continue;
         }
 
         let energy = params.origins[e].w;
         let dir = params.directions[e].xyz;
-        let push = select(w, max(jet(e, p), bar.x * bar.y), bar.x > 0.0);
-        let speed = params.directions[e].w * push;
-        var lit = 1.0;
-        if (bar.x > 0.0) {
-            let cell = fract((p.y - params.seed.y) / max(params.seed.z, 1.0));
-            lit = SEGMENT_GAP + (1.0 - SEGMENT_GAP) * smoothstep(0.1, 0.35, cell) * (1.0 - smoothstep(0.65, 0.9, cell));
-        }
-        heat = max(heat, params.jet_heat * energy * params.extras[e].y * w * lit);
+        let speed = params.directions[e].w * w;
+        heat = max(heat, params.jet_heat * energy * params.extras[e].y * w);
         density = max(density, params.jet_smoke * min(0.25 + energy, 1.5) * w);
         colour = mix(colour, params.colours[e].xy, min(w * (0.3 + 2.0 * energy), 1.0));
         v += dir * max(speed - dot(v, dir), 0.0);

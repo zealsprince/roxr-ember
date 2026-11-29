@@ -175,7 +175,7 @@ pub const RIBBON_ROOT: f32 = 0.006;
 /// whips every cord out sideways in a flick; down, it only brightens them.
 const RIBBON_FLICK: f32 = 0.6;
 
-/// How far either side of the middle the row's bars stand, in sides, how
+/// How far either side of the middle the row's sources stand, in sides, how
 /// far the middle stands nearer the eye than the ends, and the floor they
 /// stand on, below the centre. Up on the first, the row spans more of the
 /// frame; the draw's boxy fade starts at 0.37.
@@ -183,15 +183,10 @@ pub const ROW_HALF: f32 = 0.31;
 const ROW_BOW: f32 = 0.06;
 pub const ROW_FLOOR: f32 = -0.27;
 
-/// How high a silent band's bar stands, and how much higher its band at
-/// full raises it, in sides. Its jet leaves from its top. Up on the second,
-/// a loud band's bar climbs halfway up the frame before its smoke.
-const ROW_ROOT: f32 = 0.02;
-pub const ROW_BAR: f32 = 0.22;
-
-/// How many lit segments a band at full climbs its bar. Up, a finer meter
-/// whose rungs blur together in the smoke; down, a few tall blocks.
-pub const ROW_SEGMENTS: f32 = 9.0;
+/// A source's half width across the row and its half depth, in sides: as
+/// wide as its share of the row less a seam, so the twelve columns stand
+/// side by side, and shallow, so each is a sheet of matter seen face on.
+pub const ROW_SOURCE: (f32, f32) = (0.022, 0.008);
 
 /// The rim the vortex's bands sit round, in sides from its axis, and how
 /// far above the middle. Up on the rim, the bands sit wider round the
@@ -514,16 +509,15 @@ impl Mode {
                     ..place
                 }
             }
-            // A band's bar rises with it, and its jet leaves from the top.
-            Mode::Row => Place {
-                origin: place.origin + Vec3::Y * (ROW_BAR * energy.clamp(0.0, 1.0)),
-                ..place
-            },
             // The loom, the circuit and the fibres bend on their own rules
-            // before they're placed.
-            Mode::Jets | Mode::Ink | Mode::Loom | Mode::Circuit | Mode::Fibres | Mode::Blasts => {
-                place
-            }
+            // before they're placed, and the row's sources stay on the floor.
+            Mode::Jets
+            | Mode::Row
+            | Mode::Ink
+            | Mode::Loom
+            | Mode::Circuit
+            | Mode::Fibres
+            | Mode::Blasts => place,
         }
     }
 }
@@ -558,17 +552,16 @@ fn jet_place(f: f32, at: f32, moment: &Moment) -> Place {
 }
 
 /// Along the floor of the picture from one side to the other, bass on the
-/// left, the ends curving away from the eye: each jet points up from the
-/// top of its band's bar, which [`Mode::steer`] raises with the band, and
-/// leans a little out from the middle so the columns fan.
+/// left, the ends curving away from the eye: each source points up off the
+/// floor and leans a little out from the middle so the columns fan.
 fn row_place(f: f32, at: f32, moment: &Moment) -> Place {
     let across = 2.0 * at - 1.0;
     let origin = Vec3::new(
         ROW_HALF * across,
-        ROW_FLOOR + ROW_ROOT,
+        ROW_FLOOR,
         ROW_BOW * (1.0 - 2.0 * across * across),
     );
-    let lean = 0.25 * origin.x + 0.05 * (moment.clock * 0.4 + f * 1.3).sin();
+    let lean = 0.15 * origin.x + 0.03 * (moment.clock * 0.4 + f * 1.3).sin();
     let direction = Vec3::new(lean, 1.0, 0.0).normalize();
 
     Place {
@@ -798,13 +791,15 @@ mod tests {
     }
 
     #[test]
-    fn a_rows_bar_rises_with_its_band() {
+    fn a_rows_sources_stay_on_the_floor_whatever_their_band() {
         let mode = Mode::Row;
         let moment = moment(mode);
         for place in mode.places(&moment) {
-            let quiet = mode.steer(place, &moment, 0.0, 0.0).origin.y;
-            let loud = mode.steer(place, &moment, 1.0, 0.0).origin.y;
-            assert!((loud - quiet - ROW_BAR).abs() < 1e-5);
+            for band in [0.0, 0.5, 1.0] {
+                let steered = mode.steer(place, &moment, band, 0.0);
+                assert_eq!(steered.origin.y, ROW_FLOOR);
+                assert!(steered.direction.y > 0.9, "{steered:?}");
+            }
         }
     }
 

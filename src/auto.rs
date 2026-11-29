@@ -79,12 +79,12 @@ const DROP_EASE: f32 = 0.25;
 
 /// How each scene sits from sparse and calm, 0, to dense and loud, 1. A
 /// change goes to the scene nearest the music's own, give or take the
-/// seed's pick. Ribbons sits between.
-const ENERGY: [(Mode, f32); 11] = [
+/// seed's pick. Ribbons sits between. Fibres and Loom aren't among them:
+/// they're to be replaced, so Auto never goes to them, though either can
+/// still be picked in the Scene setting.
+const ENERGY: [(Mode, f32); 9] = [
     (Mode::Rings, 0.15),
     (Mode::Ink, 0.2),
-    (Mode::Fibres, 0.3),
-    (Mode::Loom, 0.35),
     (Mode::Ribbons, 0.5),
     (Mode::Head, 0.6),
     (Mode::Circuit, 0.7),
@@ -93,6 +93,17 @@ const ENERGY: [(Mode, f32); 11] = [
     (Mode::Jets, 0.85),
     (Mode::Blasts, 0.95),
 ];
+/// The scenes Auto goes to.
+pub const SCENES: [Mode; ENERGY.len()] = {
+    let mut scenes = [Mode::Jets; ENERGY.len()];
+    let mut i = 0;
+    while i < ENERGY.len() {
+        scenes[i] = ENERGY[i].0;
+        i += 1;
+    }
+    scenes
+};
+
 /// As a backdrop, how much longer each scene stays than [`FLOOR`],
 /// [`TRACK_FLOOR`] and [`CEILING`] say, so the picture behind the panels
 /// changes about half as often. And the scenes it never picks there:
@@ -641,6 +652,22 @@ mod tests {
     }
 
     #[test]
+    fn it_never_goes_to_fibres_or_loom() {
+        for seed in 0..8 {
+            let mut auto = Auto::new(Mode::Jets);
+            auto.seed(seed);
+            let changes = run(&mut auto, &song(1800.0, 20.0));
+            assert!(changes.len() > 10);
+            assert!(
+                changes
+                    .iter()
+                    .all(|(_, m)| !matches!(m, Mode::Fibres | Mode::Loom)),
+                "{changes:?}"
+            );
+        }
+    }
+
+    #[test]
     fn it_changes_within_its_floor_and_ceiling_and_never_repeats() {
         let mut auto = Auto::new(Mode::Jets);
         auto.seed(42);
@@ -890,11 +917,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(
-            shown.len(),
-            Mode::ALL.len(),
-            "only {shown:?} in {journey:?}"
-        );
+        assert_eq!(shown.len(), ENERGY.len(), "only {shown:?} in {journey:?}");
     }
 
     #[test]

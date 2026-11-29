@@ -7,10 +7,13 @@
 //! colours into dark smoke; and a fireball of heat the sim holds at the
 //! centre while it grows.
 //!
-//! The band sets a blast's colour and the hit's strength its size: the bass
-//! throws a few large slow ones, the highs small sharp ones. A quiet passage
-//! sets nothing off and leaves the smoke drifting; a drop fills the volume.
-//! On the CPU alone, so it's tested without a GPU.
+//! A blast is a rare event: only a strong hit sets one off, the drop or a big
+//! accent, one at a time and a few seconds apart at the most, so a busy track
+//! gives one every few seconds and a quiet one almost none. The band sets its
+//! colour and the hit's strength its size: the bass throws large slow ones,
+//! the highs small sharp ones. Its age runs on the music's clock, so its
+//! smoke hangs in a lull; what sets one off is heard on the wall's time. On
+//! the CPU alone, so it's tested without a GPU.
 
 use glam::Vec3;
 
@@ -51,19 +54,24 @@ const SPEED: (f32, f32) = (0.55, 0.85);
 const PUSH: f32 = 140.0;
 
 /// The gust a band has to reach to set a blast off, the shortest gap
-/// between two of one band's, in seconds, and how hard a rise gusts: as the
-/// sim's own gust, a rise in the band.
-const GUST_ON: f32 = 0.55;
-const GAP: f32 = 1.1;
+/// between any two blasts, in seconds of the wall's time, and how hard a
+/// rise gusts: as the sim's own gust, a rise in the band. Down on the first
+/// two, blasts come thick and fast and stop being events.
+const GUST_ON: f32 = 0.65;
+const GAP: f32 = 3.0;
 const GUST_RISE: f32 = 0.25;
 const GUST_TIME: f32 = 0.3;
 /// How hard a kick has to be to set the bass off, and a hit on the kit the
-/// top.
-const KICK_ON: f32 = 0.3;
+/// top: a hard one, not every kick of a four on the floor.
+const KICK_ON: f32 = 0.7;
 
 /// The weakest blast, against a full hit: below it a gust sets nothing off,
-/// so a soft bed of sound doesn't pop.
-const WEAKEST: f32 = 0.3;
+/// so only a strong hit in loud music goes off.
+const WEAKEST: f32 = 0.45;
+
+/// How far through its burn the last blast has to be before another can go
+/// off, so they come one at a time.
+const ONE_AT_A_TIME: f32 = 1.5;
 
 /// How far from the middle blasts land, in sides, at the most. They stay
 /// inside the fade, where there's room for the fireball.
@@ -200,46 +208,65 @@ pub struct Hearing {
     pub touch: Touch,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Blasts {
     blasts: Vec<Blast>,
     gust: [f32; BANDS],
     energy: [f32; BANDS],
-    /// Seconds since each band last went off.
-    since: [f32; BANDS],
+    /// Seconds of the wall's time since the last blast went off.
+    since: f32,
     /// Blasts so far, which seeds the next.
     count: u32,
     /// How hard the blasts set off this step went, summed.
     fresh: f32,
 }
 
+impl Default for Blasts {
+    fn default() -> Blasts {
+        Blasts {
+            blasts: Vec::new(),
+            gust: [0.0; BANDS],
+            energy: [0.0; BANDS],
+            since: GAP,
+            count: 0,
+            fresh: 0.0,
+        }
+    }
+}
+
 impl Blasts {
-    /// Moves every blast on by `dt` seconds and sets off what's hit.
-    pub fn advance(&mut self, hearing: &Hearing, dt: f32) {
+    /// Moves every blast on by `dt` seconds of the music's clock and sets off
+    /// what's hit, heard over `wall` seconds of the wall's.
+    pub fn advance(&mut self, hearing: &Hearing, dt: f32, wall: f32) {
         let dt = dt.clamp(0.0, 0.1);
+        let wall = wall.clamp(0.0, 0.1);
         self.fresh = 0.0;
         for blast in &mut self.blasts {
             blast.age += dt;
         }
         self.blasts.retain(Blast::alive);
         self.free_jets();
+        self.since += wall;
+
+        // One at a time: the last has to have mostly burnt before the next.
+        let busy = self.blasts.iter().any(|b| b.age < ONE_AT_A_TIME * b.burn());
 
         let open = hearing.open.clamp(0.0, 1.0);
+        let mut best: Option<(usize, f32)> = None;
         for k in 0..BANDS {
             let energy = hearing.energy[k].clamp(0.0, 1.0);
-            let rise = (energy - self.energy[k]).max(0.0) / dt.max(1e-4);
+            let rise = (energy - self.energy[k]).max(0.0) / wall.max(1e-4);
             self.energy[k] = energy;
             self.gust[k] =
-                (self.gust[k] * (-dt / GUST_TIME).exp()).max((rise * GUST_RISE).min(1.0));
-            self.since[k] += dt;
+                (self.gust[k] * (-wall / GUST_TIME).exp()).max((rise * GUST_RISE).min(1.0));
 
-            if !hearing.playing {
+            if !hearing.playing || busy || self.since < GAP {
                 continue;
             }
             let kicked =
                 (k < 2 && hearing.kick > KICK_ON) || (k >= BANDS - 2 && hearing.high > KICK_ON);
             let hit = self.gust[k] > GUST_ON || kicked;
-            if !hit || self.since[k] < GAP {
+            if !hit {
                 continue;
             }
 
@@ -256,7 +283,14 @@ impl Blasts {
             if strength < WEAKEST {
                 continue;
             }
-            self.since[k] = 0.0;
+            if best.is_none_or(|(_, s)| strength > s) {
+                best = Some((k, strength));
+            }
+        }
+
+        // The strongest of the step's hits goes off, alone.
+        if let Some((k, strength)) = best {
+            self.since = 0.0;
             self.gust[k] = 0.0;
             self.go_off(k, strength, None);
         }
@@ -407,10 +441,11 @@ mod tests {
         let mut hearing = loud();
         // Longer than a band's gap, so the first hit isn't held off.
         for _ in 0..(2.0 * GAP * 60.0) as usize {
-            blasts.advance(&hearing, DT);
+            blasts.advance(&hearing, DT, DT);
         }
         hearing.energy[6] = 1.0;
-        blasts.advance(&hearing, DT);
+        hearing.energy[7] = 0.6;
+        blasts.advance(&hearing, DT, DT);
         assert_eq!(blasts.blasts().len(), 1);
         let blast = blasts.blasts()[0];
         assert_eq!(blast.band, 6);
@@ -418,7 +453,7 @@ mod tests {
         assert!(blast.centre.length() <= REACH * 1.01, "{blast:?}");
 
         for _ in 0..60 * 4 {
-            blasts.advance(&hearing, DT);
+            blasts.advance(&hearing, DT, DT);
         }
         assert!(blasts.blasts().is_empty());
     }
@@ -453,7 +488,7 @@ mod tests {
         };
         for step in 0..600 {
             hearing.energy = [if step % 20 < 10 { 0.15 } else { 0.0 }; BANDS];
-            blasts.advance(&hearing, DT);
+            blasts.advance(&hearing, DT, DT);
         }
         assert!(blasts.blasts().is_empty());
 
@@ -464,7 +499,7 @@ mod tests {
         for step in 0..600 {
             hearing.energy = [if step % 20 < 10 { 1.0 } else { 0.0 }; BANDS];
             hearing.kick = 1.0;
-            blasts.advance(&hearing, DT);
+            blasts.advance(&hearing, DT, DT);
         }
         assert!(blasts.blasts().is_empty());
     }
@@ -483,7 +518,7 @@ mod tests {
             });
             hearing.kick = if step.is_multiple_of(15) { 1.0 } else { 0.0 };
             hearing.high = if step.is_multiple_of(7) { 1.0 } else { 0.0 };
-            blasts.advance(&hearing, DT);
+            blasts.advance(&hearing, DT, DT);
 
             let mut held = [0; MAX_EMITTERS];
             for b in blasts.blasts() {
@@ -495,6 +530,34 @@ mod tests {
             assert!(held.iter().all(|&h| h <= 1), "{held:?}");
             assert!(blasts.blasts().len() <= MOST);
         }
+    }
+
+    #[test]
+    fn a_busy_track_sets_one_off_every_few_seconds_at_most() {
+        let mut blasts = Blasts::default();
+        let mut hearing = loud();
+        let mut gone_off = 0;
+        // A minute of a busy drop: every band hit four times a second, a
+        // hard kick on every beat and the hats on every eighth.
+        for step in 0..60 * 60u32 {
+            hearing.energy = std::array::from_fn(|k| {
+                if (step + k as u32 * 5) % 15 < 3 {
+                    1.0
+                } else {
+                    0.2
+                }
+            });
+            hearing.kick = if step.is_multiple_of(30) { 1.0 } else { 0.0 };
+            hearing.high = if step.is_multiple_of(15) { 1.0 } else { 0.0 };
+            blasts.advance(&hearing, DT, DT);
+            if blasts.fresh() > 0.0 {
+                gone_off += 1;
+                // Never two at once.
+                let young = blasts.blasts().iter().filter(|b| b.age < b.burn()).count();
+                assert_eq!(young, 1);
+            }
+        }
+        assert!((5..=20).contains(&gone_off), "{gone_off}");
     }
 
     #[test]

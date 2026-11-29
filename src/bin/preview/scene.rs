@@ -168,7 +168,7 @@ pub fn values(settings: &Settings) -> Values {
     values.insert("mode".into(), scene.into());
     values.insert("colours".into(), settings.colours.name().into());
     values.insert("colour_range".into(), settings.range.name().into());
-    values.insert("stillness".into(), f64::from(settings.stillness).into());
+    values.insert("music_clock".into(), f64::from(settings.music_clock).into());
     values.insert(
         "emitter_drift".into(),
         f64::from(settings.emitter_drift).into(),
@@ -181,7 +181,6 @@ pub fn values(settings: &Settings) -> Values {
     values.insert("sparks".into(), f64::from(settings.sparks).into());
     values.insert("camera_drift".into(), settings.drift.into());
     values.insert("depth_of_field".into(), settings.depth.name().into());
-    values.insert("afterglow".into(), settings.afterglow.into());
     values
 }
 
@@ -433,6 +432,11 @@ impl Scene {
     }
 
     /// Flares on the low jets and on the high ones.
+    /// How fast the music's clock ran on the last step, 0..1.
+    pub fn pace(&self) -> f32 {
+        self.sim.pace()
+    }
+
     pub fn bursts(&self) -> (u64, u64) {
         (self.sim.fired(), self.sim.high_fired())
     }

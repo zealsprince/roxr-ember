@@ -99,10 +99,6 @@ struct Params {
     // x a mote's weight, y how much the highs lift it, z its streak in
     // seconds of its motion.
     motes: vec4<f32>,
-    // The meter's bars, which each jet stands on: x the floor they stand on,
-    // in sides, y a bar's half width, z a segment's height, w how bright a
-    // lit one glows, 0 for no bars.
-    bars: vec4<f32>,
     // The pointer over the picture: xy where, 0..1 from its top-left, z how
     // far in its hover is, 0..1, w how far round it the particles light up,
     // as a share of the picture's height.
@@ -130,14 +126,20 @@ struct Params {
     // A change of scene: x seconds since it, y how long the particles from
     // before it take to fade out, 0 for not at all.
     change: vec4<f32>,
-    // The circuit's afterglow: x how bright a trace's scaffold stays against
-    // a lit one, 0 for off; y how much of its colour the scaffold keeps; z
-    // how long a new stretch takes to fade to it, to 1/e in seconds; w how
-    // long behind a pulse's head the traces stay lit, in seconds of age.
-    afterglow: vec4<f32>,
-    // Per jet, its band's two pulses: x and z how far along the traces' age
-    // each has run, in seconds, y and w how strong each is now.
-    glows: array<vec4<f32>, 64>,
+    // Matter that keeps the heat it was born with and lights again, as
+    // `glow.rs` has it: x how fast heat cools, to 1/e in seconds of the
+    // music's clock, 0 for a scene whose gas glows by its energy alone; y
+    // how bright cold matter is against a hit's; z how fast a hit's light
+    // runs back through a jet's matter, in seconds of its age a second; w
+    // how far back it reaches, to 1/e in seconds of age.
+    burn: vec4<f32>,
+    // x how much of its colour cold matter keeps; y how far up the ramp
+    // heat takes it.
+    burn_look: vec4<f32>,
+    // Each jet's band's last hits, four to a jet: x seconds of the music's
+    // clock since it, y its strength, 0 for none, zw its colour as Oklab's
+    // a and b.
+    hits: array<vec4<f32>, 256>,
     // The look's own hues, when the scene keeps to them: xy each stop's hue
     // as a unit direction in Oklab's a and b, z 1 while it keeps to them, w 1
     // for a stop with a hue of its own and 0 for a grey.

@@ -118,9 +118,10 @@ struct Params {
     hand: vec4<f32>,
     stir: vec4<f32>,
     touch: vec4<f32>,
-    // How the jets seed: x 0 for the chords across a root; 1 when they
-    // stand on the meter's bars, so the whole lit height of each bar emits,
-    // with y the bars' floor and z a segment's height, in cells; 2 for lines
+    // How the jets seed: x 0 for the chords across a root; 1 for the row's
+    // sources, each a flat patch on the floor giving off matter upward, with
+    // y the floor and z and w a patch's half width and half depth, in
+    // cells; 2 for lines
     // laid along each jet's step, with y a line's thickness in cells, z how
     // much thicker its band at full makes it, as a share, and w how far the
     // lines wander, as a share of the gap between two; 3 for fibres
@@ -161,11 +162,8 @@ struct Params {
     // For lines: xyz the side line as it lay a step ago, so lines side by
     // side turn a corner without a gap; 0 for the same as now.
     bends: array<vec4<f32>, 64>,
-    // x how still each jet's gas is, 0 its band sounding to 1 silent a while
-    // at the Stillness set; y how bright its gas leaves against its energy;
-    // z how much of its motion stillness takes and w how much of its
-    // dimming, the same for every jet: none once the music stops, when the
-    // gas settles on its own.
+    // y how bright each jet's gas leaves against its energy; x, z and w
+    // unused.
     extras: array<vec4<f32>, 64>,
     // The blasts: xyz each one's centre in cells, w how hard its shell pushes
     // now, as divergence a second; and its fireball: x its radius in cells, y
@@ -177,6 +175,12 @@ struct Params {
     // and 1 once nothing is thrown at all, when every slot does; z how many
     // blasts there are.
     tempo: vec4<f32>,
+    // The music's clock: x 1 when the ring moved on this step, so a slot of
+    // particles is born, 0 when it held; y the music's seconds since it
+    // last moved, which this step's newborn particles cover; z 1 for a
+    // scene whose matter keeps the heat it was born with, which the draw
+    // lights, so it leaves at a weight of its own.
+    clock: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -220,32 +224,6 @@ fn jet(e: u32, p: vec3<f32>) -> f32 {
     let end = 1.0 - smoothstep(0.4 * params.jet_depth, params.jet_depth, along);
     return exp(-across * across) * start * end;
 }
-
-// How much jet `e`'s bar covers p, and the share of the jet's speed it
-// pushes there, for jets that stand on the meter's bars: the bar's whole lit
-// height, from the floor up to the jet's root at its top, gives off gas,
-// slowly at the floor and at the jet's own speed by the top.
-fn column(e: u32, p: vec3<f32>) -> vec2<f32> {
-    if (params.seed.x < 0.5) {
-        return vec2<f32>(0.0);
-    }
-
-    let top = params.origins[e].xyz;
-    let floor_y = params.seed.y;
-    let across = length(p.xz - top.xz) / params.jet_width;
-    if (across > 2.5 || p.y < floor_y - 1.0 || p.y > top.y + 1.0) {
-        return vec2<f32>(0.0);
-    }
-
-    let height = clamp((p.y - floor_y) / max(top.y - floor_y, 1.0), 0.0, 1.0);
-    let cover = exp(-across * across) * smoothstep(floor_y - 1.0, floor_y + 1.5, p.y) * (1.0 - smoothstep(top.y, top.y + 1.0, p.y));
-    return vec2<f32>(cover, COLUMN_FLOOR_PUSH + (1.0 - COLUMN_FLOOR_PUSH) * height * height);
-}
-
-// What share of a jet's speed a bar pushes its gas up at its floor. Up, the
-// smoke pours off the whole bar as fast as off its top; down, the low part
-// of a bar only smoulders and the gas leaves from the top.
-const COLUMN_FLOOR_PUSH: f32 = 0.2;
 
 // The pointer's hand at p, 0..1: full on the line of sight through the
 // point under the pointer at the focus plane, falling off round that line
@@ -350,10 +328,11 @@ fn jet_of(colour: u32) -> u32 {
     return (colour & 7u) | ((colour >> 16u) & 7u) << 3u;
 }
 
-// A particle's age in seconds, from its place in the ring.
+// A particle's age in seconds of the music's clock, from its place in the
+// ring, which moves a step for each sixtieth of a second of it.
 fn age_of(i: u32) -> f32 {
     let steps = (params.frame % params.lifetime + params.lifetime - i % params.lifetime) % params.lifetime;
-    return f32(steps) * params.dt;
+    return f32(steps) / 60.0;
 }
 
 // Three random numbers in 0..1 from a seed.

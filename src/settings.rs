@@ -30,9 +30,10 @@ pub const PULSE: f32 = 50.0;
 pub const SPARKS: f32 = 50.0;
 pub const SPARKS_DEFAULT: f32 = 30.0;
 
-/// Stillness's middle, a moderate stilling of the bands not being hit, and
-/// its default.
-pub const STILLNESS: f32 = 50.0;
+/// Time Follows Music's default: the music clearly holds the clock, a lull
+/// hanging nearly still and each hit stepping the picture on, while a
+/// little of the clock always runs so a sparse passage never stops dead.
+pub const MUSIC_CLOCK: f32 = 90.0;
 /// Emitter Drift's default, a slight wander, and the value it's measured
 /// against: at this much the sim's roots wander as far as it's tuned for.
 pub const EMITTER_DRIFT: f32 = 20.0;
@@ -98,9 +99,10 @@ pub struct Settings {
     /// Calm to Wild, 0 to 100: how hard the music moves the scene, and how
     /// loud it has to be to open it fully.
     pub wild: f32,
-    /// Stillness, 0 to 100: how hard a band that isn't being hit stills its
-    /// gas, none at 0.
-    pub stillness: f32,
+    /// Time Follows Music, 0 to 100: how much the music holds the
+    /// simulation's clock, from always flowing at 0 to moving only on the
+    /// music at 100.
+    pub music_clock: f32,
     /// What colours a jet's trail along its length.
     pub trail: TrailColour,
     /// Trail Length, 0 to 100.
@@ -114,9 +116,6 @@ pub struct Settings {
     /// Whether the camera moves on its own between drags.
     pub drift: bool,
     pub depth: DepthOfField,
-    /// Whether Circuit's traces stay as a dim scaffold that lights again
-    /// where its band is hit.
-    pub afterglow: bool,
 }
 
 impl Default for Settings {
@@ -128,7 +127,7 @@ impl Default for Settings {
             range: ColourRange::Faithful,
             ground: Ground::Theme,
             wild: WILD,
-            stillness: STILLNESS,
+            music_clock: MUSIC_CLOCK,
             trail: TrailColour::Note,
             trails: TRAILS,
             pulse: PULSE,
@@ -136,7 +135,6 @@ impl Default for Settings {
             emitter_drift: EMITTER_DRIFT,
             drift: true,
             depth: DepthOfField::Soft,
-            afterglow: false,
         }
     }
 }
@@ -179,33 +177,31 @@ impl Settings {
     pub fn steer(&self, sim: &mut Sim, theme: &mut Theme) {
         theme.set_ground(self.ground);
         theme.set_range(self.range);
-        sim.set_stillness(self.stillness.clamp(0.0, 100.0) / STILLNESS);
+        sim.set_music_clock(self.music_clock.clamp(0.0, 100.0) / 100.0);
         sim.set_emitter_drift(self.emitter_drift.clamp(0.0, 100.0) / EMITTER_DRIFT);
         sim.set_trail_colour(self.trail);
         sim.set_persistence(self.persistence());
         sim.set_beat(self.beat());
         sim.set_sparks(self.sparks.clamp(0.0, 100.0) / SPARKS);
-        sim.set_afterglow(self.afterglow);
     }
 
     /// One line for the log saying every setting.
     pub fn describe(&self) -> String {
         format!(
-            "mode {}, colours from {} {}, ground {}, calm to wild {:.0}, stillness {:.0}, trail colour by {}, trail length {:.0}, beat pulse {:.0}, sparks {:.0}, emitter drift {:.0}, camera drift {}, depth of field {}, circuit afterglow {}",
+            "mode {}, colours from {} {}, ground {}, calm to wild {:.0}, time follows music {:.0}, trail colour by {}, trail length {:.0}, beat pulse {:.0}, sparks {:.0}, emitter drift {:.0}, camera drift {}, depth of field {}",
             if self.auto { "auto" } else { self.mode.name() },
             self.colours.name(),
             self.range.name(),
             self.ground.name(),
             self.wild,
-            self.stillness,
+            self.music_clock,
             self.trail.name(),
             self.trails,
             self.pulse,
             self.sparks,
             self.emitter_drift,
             if self.drift { "on" } else { "off" },
-            self.depth.name(),
-            if self.afterglow { "on" } else { "off" }
+            self.depth.name()
         )
     }
 }
@@ -278,7 +274,7 @@ impl Chosen {
                     .as_str()
                     .and_then(ColourRange::from_name)
                     .map(|range| self.picked.range = range),
-                "stillness" => number(value).map(|v| self.picked.stillness = v),
+                "music_clock" => number(value).map(|v| self.picked.music_clock = v),
                 "emitter_drift" => number(value).map(|v| self.picked.emitter_drift = v),
                 "ground" => value
                     .as_str()
@@ -299,7 +295,6 @@ impl Chosen {
                     })
                     .map(|sparks| self.picked.sparks = sparks),
                 "camera_drift" => value.as_bool().map(|on| self.picked.drift = on),
-                "afterglow" => value.as_bool().map(|on| self.picked.afterglow = on),
                 "depth_of_field" => value
                     .as_str()
                     .and_then(DepthOfField::from_name)
@@ -394,7 +389,7 @@ mod tests {
     fn a_whole_set_reaches_every_setting() {
         let mut chosen = Chosen::default();
         chosen.take(&values(
-            r#"{"mode":"ink","colours":"own","colour_range":"wide","ground":"dark","wild":80.0,"stillness":0,"trail_colour":"band","trail_length":20,"pulse":0,"sparks":70,"emitter_drift":60,"camera_drift":false,"depth_of_field":"strong","afterglow":true}"#,
+            r#"{"mode":"ink","colours":"own","colour_range":"wide","ground":"dark","wild":80.0,"music_clock":0,"trail_colour":"band","trail_length":20,"pulse":0,"sparks":70,"emitter_drift":60,"camera_drift":false,"depth_of_field":"strong"}"#,
         ));
 
         assert_eq!(
@@ -406,7 +401,7 @@ mod tests {
                 range: ColourRange::Wide,
                 ground: Ground::Dark,
                 wild: 80.0,
-                stillness: 0.0,
+                music_clock: 0.0,
                 trail: TrailColour::Band,
                 trails: 20.0,
                 pulse: 0.0,
@@ -414,7 +409,6 @@ mod tests {
                 emitter_drift: 60.0,
                 drift: false,
                 depth: DepthOfField::Strong,
-                afterglow: true,
             }
         );
     }

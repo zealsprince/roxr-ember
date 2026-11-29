@@ -1,7 +1,8 @@
-// The particles, the step's last pass. Each frame a slice of the buffer
-// respawns at the jets' roots, one particle in every `lifetime`, so each
-// particle lives at most that many steps and the buffer is reused in a
-// ring with no counters. The rest ride the gas: they take up its velocity
+// The particles, the step's last pass. Each step of the ring a slice of the
+// buffer respawns at the jets' roots, one particle in every `lifetime`, so
+// each particle lives at most that many steps and the buffer is reused in a
+// ring with no counters. The ring moves on the music's clock, so a held
+// scene respawns nothing and its particles keep their age. The rest ride the gas: they take up its velocity
 // at their drag, a fine curl noise sampled where they are adds the curls
 // finer than the grid, they dim as they go and die past the fade or on
 // leaving the cube.
@@ -82,17 +83,15 @@ const WOBBLE: f32 = 0.45;
 // path of one point and runs as one smooth curve.
 const FRAY: f32 = 0.15;
 
-// How much of a bar's jet leaves from the bar's lit body rather than its
-// top: the rest leaves from the top as any jet does. Up, the bars are
-// columns of rising light and the smoke off their tops thins; down, the
-// bars go dim and the jets leave from their tops alone.
-const BAR_SHARE: f32 = 0.75;
-// How fast the gas leaves a bar's floor and its top, as shares of the jet's
-// speed. The bar's own push carries it on.
-const BAR_RISE: vec2<f32> = vec2<f32>(0.1, 0.7);
-// How bright a gap between a bar's segments seeds against a lit segment:
-// the forces' own gap, so the rising light keeps the meter's rungs.
-const BAR_GAP: f32 = 0.35;
+// How many sheets a row's source lays side by side across its width, each
+// rising as a curtain of matter, and how far each wanders across its own
+// gap on the source's clock. Up on the first, a column fills in solid;
+// down, it's a few ribbons with dark between.
+const SOURCE_SHEETS: f32 = 14.0;
+const SOURCE_WANDER: f32 = 0.2;
+// How much of the gap between two sheets each scatters across. Up to 1, the
+// column is an even wall; down, distinct curtains.
+const SOURCE_FILL: f32 = 1.0;
 
 // A point on a seed line bent into an arc that takes `bend` of a full
 // circle, at `s` from -1 to 1 along it, with `reach` either side: x along
@@ -181,8 +180,8 @@ fn seeded(i: u32, picked: vec2<f32>) -> Particle {
     let clock = shape.z;
     let fe = f32(e);
 
-    // The only randomness: where in the frame's slice of motion it starts,
-    // so one frame's line joins the next instead of leaving rungs, a hair
+    // The only randomness: where in the step's slice of motion it starts,
+    // so one step's line joins the next instead of leaving rungs, a hair
     // of thickness, and how far short of the line's end it stops.
     let generation = params.frame / params.lifetime;
     let r = random3(vec3<u32>(i, generation, 0x9e37u));
@@ -195,35 +194,8 @@ fn seeded(i: u32, picked: vec2<f32>) -> Particle {
     if (params.seed.x > 1.5) {
         return line(e, local, r, energy, dir, t1, t2);
     }
-
-    // A bar emits from its whole lit body: vertical lines up through it,
-    // from the floor to the jet's root at its top, rising slowly and
-    // brighter in its segments than in the gaps between them.
     if (params.seed.x > 0.5) {
-        if (local < BAR_SHARE) {
-            let at = local / BAR_SHARE;
-            let line = floor(at * f32(SHEETS));
-            let h = fract(at * f32(SHEETS));
-            let top = params.origins[e].xyz / n;
-            let floor_y = params.seed.y / n;
-            let height = h * max(top.y - floor_y, 0.0);
-
-            // Each line wanders across the bar's face on its own clock.
-            let sway = 0.8 * sin(clock * 0.7 + line * 2.1 + fe) + 0.25 * sin(h * 9.0 + clock * 1.3 + line);
-            let depth = 0.6 * sin(clock * 0.5 + line * 1.4 + fe * 0.3);
-            let across = vec3<f32>(sway * width, 0.0, (depth + SHEET_THICKNESS * (r.y - 0.5)) * width * 0.6);
-            let rise = speed_full * mix(BAR_RISE.x, BAR_RISE.y, h);
-            let position = vec3<f32>(top.x, floor_y + height, top.z) + across + vec3<f32>(0.0, rise * params.dt * r.x, 0.0);
-
-            let cell = fract(height / max(params.seed.z / n, 1e-4));
-            let lit = BAR_GAP + (1.0 - BAR_GAP) * smoothstep(0.1, 0.35, cell) * (1.0 - smoothstep(0.65, 0.9, cell));
-            q.position = position;
-            q.velocity = vec3<f32>(0.0, rise, 0.0);
-            q.energy = energy * lit * (0.5 + 0.5 * h);
-            q.colour = pack2x16float(params.colours[e].xy);
-            return q;
-        }
-        local = (local - BAR_SHARE) / (1.0 - BAR_SHARE);
+        return source(e, local, r, dir);
     }
 
     // On a hit each line gathers into strands: its points bunch up along
@@ -253,7 +225,7 @@ fn seeded(i: u32, picked: vec2<f32>) -> Particle {
     let across = along_chord * point.x + off_chord * (point.y + (wander + SHEET_THICKNESS * (r.y - 0.5)) * width) + wobble;
 
     let speed = speed_full * (1.0 - BOW * s * s);
-    var position = params.origins[e].xyz / n + across + dir * (speed * params.dt * r.x);
+    var position = params.origins[e].xyz / n + across + dir * (speed * params.clock.y * r.x);
     let radius = params.radius / n;
     if (radius > 0.0) {
         position = normalize(position) * max(length(position), radius * 1.01);
@@ -269,6 +241,36 @@ fn seeded(i: u32, picked: vec2<f32>) -> Particle {
     q.energy = energy * (1.0 - 0.6 * s * s) * (1.0 - smoothstep(0.7, 1.0, abs(s * end)) * 0.5);
     q.colour = pack2x16float(params.colours[e].xy);
     return q;
+}
+
+// A particle of a row's source: matter leaving a flat patch on the floor
+// straight up, in sheets side by side across the patch, each wandering a
+// little across its gap. It leaves at one weight, whatever its band does:
+// how hot it was born is the draw's to light, so a quiet band's matter is
+// the same column, dark.
+fn source(e: u32, local: f32, r: vec3<f32>, dir: vec3<f32>) -> Particle {
+    var q: Particle;
+    let n = f32(params.n);
+    let clock = params.shapes[e].z;
+    let fe = f32(e);
+
+    let sheet = min(floor(local * SOURCE_SHEETS), SOURCE_SHEETS - 1.0);
+    let along = fract(local * SOURCE_SHEETS);
+    let wander = SOURCE_WANDER * sin(clock * 0.6 + sheet * 2.3 + fe * 1.7);
+    // Scattered across a share of its gap, so the sheets fill the column in
+    // instead of hatching it with lines.
+    let x = ((sheet + 0.5 + wander + SOURCE_FILL * (r.y - 0.5)) / SOURCE_SHEETS * 2.0 - 1.0) * params.seed.z / n;
+    let z = (2.0 * along - 1.0) * params.seed.w / n;
+
+    let speed = params.directions[e].w / n;
+    let base = params.origins[e].xyz / n;
+    q.position = base + vec3<f32>(x, 0.0, z) + dir * (speed * params.clock.y * r.x);
+    q.velocity = dir * speed;
+    // The sheet's edges thin, so a column's sides fade instead of stopping.
+    let edge = abs(2.0 * (sheet + 0.5) / SOURCE_SHEETS - 1.0);
+    q.energy = select(0.0, 1.0 - 0.4 * edge * edge, params.origins[e].w > 0.0);
+    q.colour = pack2x16float(params.colours[e].xy);
+    return outside_dies(q);
 }
 
 // A particle of the lines a jet lays along the stretch it moved this step:
@@ -317,7 +319,10 @@ fn line(e: u32, local: f32, r: vec3<f32>, energy: f32, dir: vec3<f32>, t1: vec3<
     let along = select(dir, laid / max(length(laid), 1e-9), dot(laid, laid) > 1e-14);
     q.position = position;
     q.velocity = select(dir * (params.directions[e].w / n), along * STILL, params.directions[e].w <= 0.0);
-    q.energy = energy * (1.0 - 0.25 * even * even) * glint * params.shapes[e].w;
+    // In a scene whose matter keeps its birth heat, a line weighs only for
+    // the stretch it covers: how hot its band was is the draw's to light.
+    let lit = select(energy, select(0.0, 1.0, energy > 0.0), params.clock.z > 0.5);
+    q.energy = lit * (1.0 - 0.25 * even * even) * glint * params.shapes[e].w;
     q.colour = pack2x16float(params.colours[e].xy);
     return outside_dies(q);
 }
@@ -398,15 +403,6 @@ fn outside_dies(p: Particle) -> Particle {
     return q;
 }
 
-// What a band that isn't being hit does to the gas it threw, at full
-// stillness: the share of its speed it loses, then how fast its colour fades
-// towards grey and how much faster it dims, each a rate a second. Up on the
-// first, a quiet band's smoke hangs where it is; up on the last, it's gone
-// before it reaches the edge.
-const STILL_SLOW: f32 = 0.6;
-const STILL_GREY: f32 = 0.6;
-const STILL_DECAY: f32 = 0.5;
-
 // How far the gas and the flow have carried a particle laid `along` the way
 // through this step's stretch since its moment in the step went by: the
 // particles a step earlier were carried that far by the time this step's
@@ -421,7 +417,7 @@ fn drifted(p: vec3<f32>, along: f32) -> vec3<f32> {
     if (params.flow.w > 0.0 || any(params.flow.xyz != vec3<f32>(0.0))) {
         v += flow_at(p);
     }
-    return v * (1.0 - along) * params.dt;
+    return v * (1.0 - along) * params.clock.y;
 }
 
 // The steady flow the particles ride on top of the gas, at p in sides: a
@@ -451,7 +447,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Once the music stops, a slot the thinning stream leaves empty keeps
     // the particle already flying in it, and once nothing is thrown at all
     // every slot does, so a pause's gas lives on as long as it glows.
-    if (params.frame % params.lifetime == i % params.lifetime && params.tempo.y < 0.75) {
+    let born_now = params.clock.x > 0.5 && params.frame % params.lifetime == i % params.lifetime;
+    if (born_now && params.tempo.y < 0.75) {
         let born = spawn(i);
         if (born.energy > 0.0 || params.tempo.y < 0.25) {
             particles[i] = born;
@@ -503,25 +500,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
 
-    // A band that isn't being hit stills the gas it threw: it slows, its
-    // colour fades towards grey and it dies sooner, so the next hit lands
-    // on a calmer picture.
-    let thrower = jet_of(q.colour);
-    let still = select(0.0, params.extras[thrower].x, thrower < params.count);
-    var pace = 1.0;
-    if (still > 0.0) {
-        pace = 1.0 - STILL_SLOW * min(still, 1.0) * params.extras[thrower].z;
-        // Once the music stops the gas settles on its own and keeps its
-        // colour as it dims, rather than every band going grey at once.
-        let ab = unpack2x16float(q.colour) * exp(-STILL_GREY * still * params.extras[thrower].w * dt);
-        q.colour = with_jet(ab, thrower);
-    }
-
     // The fine curls, drifting, finer than the grid can hold. Sampled where
     // the particle is, so neighbours get the same push and stay together.
     let drift = params.time * 0.4;
     let fine = textureSampleLevel(curl_noise, repeat, q.position / (8.0 * params.particle_scale) + vec3<f32>(0.13, 0.29, 0.07) * drift, 0.0).xyz;
-    var position = q.position + (v * pace + fine * params.particle_turbulence) * dt;
+    var position = q.position + (v + fine * params.particle_turbulence) * dt;
     if (params.flow.w > 0.0 || any(params.flow.xyz != vec3<f32>(0.0))) {
         position += flow_at(q.position) * dt;
     }
@@ -558,7 +541,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (params.flow_shape.z < 1.0) {
         rate = params.particle_decay + params.fade_decay * params.flow_shape.z * faded(position * n);
     }
-    rate += STILL_DECAY * still * select(0.0, params.extras[thrower].w, thrower < params.count);
     var energy = q.energy * exp(-rate * dt);
 
     // Gone once it's dim, leaves the cube, or anything isn't finite. A laid

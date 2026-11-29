@@ -45,7 +45,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     for (var e = 0u; e < params.count; e++) {
         let flare = params.colours[e].z;
         if (flare > 0.0) {
-            divergence -= params.expansion * flare * max(jet(e, p), column(e, p).x);
+            divergence -= params.expansion * flare * jet(e, p);
         }
     }
 

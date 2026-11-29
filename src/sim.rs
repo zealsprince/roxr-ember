@@ -20,15 +20,17 @@ use glam::{Vec2, Vec3};
 
 use crate::blasts::Blasts;
 use crate::circuit::Circuit;
+use crate::clock::{Clock, HOVERING};
 use crate::drive::Drive;
 use crate::fibres::Fibres;
 use crate::fields::{Fields, MOTES, N, PARTICLES, SPARKS, SPHERE_RADIUS, Volume};
+use crate::glow::{Bands, Glow, Hits};
 use crate::gpu::Gpu;
 use crate::hand::Touch;
 use crate::head::Head;
 use crate::loom::Loom;
 use crate::mode::{
-    MAX_EMITTERS, MAX_JETS, Mode, Moment, RIBBON_ROOT, RIBBONS, ROW_BAR, ROW_FLOOR, ROW_SEGMENTS,
+    MAX_EMITTERS, MAX_JETS, Mode, Moment, RIBBON_ROOT, RIBBONS, ROW_FLOOR, ROW_SOURCE,
 };
 use crate::theme::{Look, TrailColour, oklab};
 
@@ -71,27 +73,42 @@ const REST_KEEP: f32 = 0.05;
 /// near silence does.
 const EMIT_FULL: f32 = 0.45;
 
-/// How fast a jet's activity follows its band, rising then falling, to 1/e
-/// in seconds, and the activity under which its gas counts as wholly still
-/// and over which it doesn't at all. The fall is about a beat, so the gap
-/// between two kicks doesn't still the bass.
-const ACTIVITY_EASE: (f32, f32) = (0.03, 0.5);
-const STILL_FROM: (f32, f32) = (0.06, 0.3);
+/// How hard a silent band's source in the row still pushes its gas up and
+/// glows at its foot, against a band at full. The source never stops while
+/// music plays; what a hit changes is how hot the matter leaving it is.
+const ROW_BASE: f32 = 0.35;
 
-/// The row's bars emit all the time while music plays, and each particle
-/// keeps the brightness and the colour its bar had as it left, so a hit
-/// rises as a lit patch through dark smoke. In order: a quiet bar's stream
-/// against a loud one's; how fast a silent bar's smoke leaves against a
-/// loud one's, as a share of its energy; how bright that smoke is against a
-/// hit's; the power the band's loudness is raised to for its light, so
-/// only a hit lights up and a held middling level stays dim; and how much
-/// of its colour a silent bar's smoke keeps. Up on the third, the quiet
-/// smoke glows instead of hanging dark; up on the fourth, fewer patches.
-const ROW_THIN: f32 = 0.4;
-const ROW_BODY: f32 = 0.25;
-const ROW_DARK: f32 = 0.22;
-const ROW_CURVE: f32 = 2.2;
-const ROW_GREY: f32 = 0.35;
+/// How long a hit's heat holds over what its jet throws after it, to 1/e in
+/// seconds of the music's clock. Up, a hit's block is taller; down, the
+/// column takes every flicker of its band as a stripe.
+const BIRTH_HOLD: f32 = 0.12;
+
+/// How the row's columns glow: a hit's matter stays lit for a second or two
+/// as it climbs, cold matter hangs as dark smoke with a little of its
+/// colour, and a new hit runs up a column in half a second.
+const ROW_GLOW: Glow = Glow {
+    cool: 1.6,
+    floor: 0.12,
+    chroma: 0.3,
+    speed: 6.0,
+    reach: 3.0,
+    ramp: 0.5,
+};
+
+/// How the circuit's tracks glow: a newly laid stretch burns and fades in a
+/// couple of seconds to a dim grey scaffold, which stays for most of a
+/// minute of the music's clock, and a hit in a band runs light back along
+/// its tracks at ten seconds of their age a second, fading out over the
+/// stretch laid in the last several seconds. Up on the reach, a drop lights
+/// the whole field; down, only the newest tracks answer.
+const CIRCUIT_GLOW: Glow = Glow {
+    cool: 2.0,
+    floor: 0.08,
+    chroma: 0.2,
+    speed: 10.0,
+    reach: 7.0,
+    ramp: 0.3,
+};
 
 /// How far a jet's root wanders off its place at Emitter Drift's default,
 /// in sides, and how far its direction tips, in radians; a gust or a flare
@@ -113,20 +130,6 @@ const LIFETIME: u32 = 360;
 /// A count of steps every scene's particle lifetime divides, so the ring
 /// can wrap its count there whatever the scene.
 const LIFETIMES: u32 = 2880;
-
-/// The circuit's afterglow. How many steps a trace lives, which is how long
-/// the scaffold stays, and how fast its particles dim, a rate a second: next
-/// to nothing, since the draw dims the scaffold by age itself. Up on the
-/// first, older structure stays; each step lays fewer particles for it.
-const AFTERGLOW_LIFE: u32 = 2880;
-const AFTERGLOW_DECAY: f32 = 0.01;
-/// How fast a pulse runs back along a band's traces, in seconds of the
-/// traces' age a second, and how long it keeps its strength, to 1/e in
-/// seconds. At 10 a pulse reaches a stretch laid half a minute ago in three
-/// seconds. And the gust a band's rise has to pass to start one.
-const AFTERGLOW_SPEED: f32 = 10.0;
-const AFTERGLOW_FADE: f32 = 2.5;
-const AFTERGLOW_GUST: f32 = 0.35;
 
 /// The phrase's swell over which the looms spread from drawn in to their
 /// widest, and how much more a loom's own third of the spectrum counts when
@@ -385,6 +388,10 @@ pub struct Tuning {
     /// has to divide [`LIFETIMES`]. Up, every step respawns fewer particles
     /// and each line lasts longer.
     pub lifetime: u32,
+    /// How the scene's matter keeps the heat it's born with and lights
+    /// again where its band is hit, or none for gas that glows by its
+    /// energy alone. See `glow.rs`.
+    pub glow: Option<Glow>,
 
     /// Whether the jets scene runs as the [`wormhole`], a jet's hold cut at
     /// a few widths and the scene retuned round it, in place of the tuning
@@ -476,6 +483,7 @@ impl Default for Tuning {
             particle_fade: 1.0,
             wrap: false,
             lifetime: LIFETIME,
+            glow: None,
 
             jets_cut: JETS_CUT,
         }
@@ -507,28 +515,42 @@ pub fn tuning_for(mode: Mode, base: Tuning) -> Tuning {
         Mode::Jets if base.jets_cut => wormhole(base),
         Mode::Jets => base,
 
-        // A meter: twelve narrow jets off the tops of their bars, the smoke
-        // thick and lasting so it rolls up and fills the frame above them.
+        // A row of sources along the floor, one a band, each giving off gas
+        // all the time while music plays: the column of gas over each is its
+        // bar, lit by the heat its matter left with, and the smoke rolls up
+        // and fills the frame above them.
         Mode::Row => Tuning {
-            // Narrow, so twelve stand apart across the floor as columns.
-            jet_width: 0.02,
-            jet_depth: 0.05,
-            band_speed: 0.5,
-            // Up, more smoke billows off the bars and hangs in the top of
-            // the frame; down, the columns stay thin and clear. The bars
-            // smoke all the time, so this is under what a bar that smoked
-            // only when loud took.
-            jet_smoke: 0.4,
+            // A source's half width, so twelve stand side by side across the
+            // floor as columns with a dark seam between, and how far up it
+            // holds the gas to its rise before the gas takes over.
+            jet_width: 0.017,
+            jet_depth: 0.36,
+            // How fast a column climbs with its band silent and at full. Up
+            // on the second, a loud band's lit matter climbs higher before
+            // it cools.
+            jet_speed: 0.17,
+            band_speed: 0.2,
+            flare_speed: 0.25,
+            // The haze over the columns. Up, the frame fogs; down, it's the
+            // particles' strands alone.
+            jet_heat: 0.6,
+            jet_smoke: 0.3,
             density_decay: 0.28,
-            cooling: 0.5,
-            particle_decay: 0.22,
+            cooling: 0.9,
+            // How long the smoke lasts, a rate a second and at most, in
+            // steps of the music's clock: twelve seconds, so it hangs and
+            // folds above the row.
+            particle_decay: 0.15,
+            lifetime: 720,
+            calm_root: 0.16,
+            glow: Some(ROW_GLOW),
             // Wide slow curls and little fine noise, so the smoke folds in
             // smooth sheets instead of breaking into grain. Up on the
             // particles' noise, it reads grainy again, as it did at 0.015.
-            turbulence: 1.5,
+            turbulence: 1.1,
             turbulence_scale: 0.2,
-            confinement: 1.6,
-            high_confinement: 2.5,
+            confinement: 1.4,
+            high_confinement: 2.0,
             particle_turbulence: 0.004,
             ..base
         },
@@ -798,8 +820,12 @@ pub fn tuning_for(mode: Mode, base: Tuning) -> Tuning {
             // steps. Down on the rate, the old traces hang on brighter
             // behind the new; at twelve seconds the field fills where six
             // left it bare.
-            particle_decay: 0.16,
-            lifetime: 720,
+            // How fast a trace fades, next to nothing, and how long it lives
+            // at most, in steps of the music's clock: the scaffold stays for
+            // most of a minute and the glow dims it by age itself.
+            particle_decay: 0.01,
+            lifetime: 2880,
+            glow: Some(CIRCUIT_GLOW),
             // A quiet head's bus still shows, faint. Up, the whole field
             // glows even in a lull; down, only the sounding bands' buses do.
             idle: 0.4,
@@ -845,30 +871,33 @@ pub fn tuning_for(mode: Mode, base: Tuning) -> Tuning {
             // How fast the fire cools, and how long the smoke and the lit
             // particles last, rates a second. Up on the first, a fireball
             // goes to its colours and to smoke sooner; down on the second,
-            // the smoke of old blasts fills the volume.
-            cooling: 2.2,
-            density_decay: 0.16,
-            particle_decay: 1.4,
+            // the smoke of old blasts fills the volume. Slow, so a blast's
+            // matter hangs and cools after it rather than boiling away: at
+            // 2.2, 0.16 and 1.4 it was gone in a moment.
+            cooling: 0.55,
+            density_decay: 0.08,
+            particle_decay: 0.22,
             // Hardly any wind of its own: what moves the smoke is the blasts.
             swirl_speed: 0.008,
             mid_swirl: 0.01,
             kick_swirl: 0.0,
             swirl_radius: 0.3,
-            // Strong stirring and confinement, so a fireball boils and rolls
-            // as it grows and its smoke tears into curls.
-            turbulence: 3.0,
-            high_turbulence: 1.0,
-            kick_turbulence: 1.0,
-            confinement: 5.0,
-            high_confinement: 2.0,
+            // Gentle stirring and confinement, so a fireball rolls as it
+            // grows and its smoke folds slowly as it hangs. At 3.0 and 5.0
+            // every blast boiled into turbulence at once.
+            turbulence: 1.0,
+            high_turbulence: 0.4,
+            kick_turbulence: 0.3,
+            confinement: 2.2,
+            high_confinement: 0.8,
             calm_root: 0.02,
             // The particles ride the gas exactly, so they draw the fireball's
             // rolling skin instead of flying off it as straight hairs.
             particle_trace: true,
             jet_reach: 3.0,
-            // Drag, so a shell's push dies with the shell and the smoke
-            // drifts rather than coasting off.
-            velocity_decay: 0.9,
+            // Drag, so a shell's push dies with the shell and what it threw
+            // slows and hangs rather than coasting off.
+            velocity_decay: 1.4,
             particle_turbulence: 0.01,
             ..base
         },
@@ -1013,16 +1042,6 @@ pub fn wormhole(base: Tuning) -> Tuning {
 const CLIMB: f32 = 1.1;
 const CLIMB_EASE: f32 = 0.25;
 
-/// The vortex's time in a lull, as a share of the clock's, how busy the bands
-/// have to be, between the two, for it to run at the clock, and how long it
-/// takes to speed up and to slow, to 1/e in seconds. And how far past the
-/// clock a full kick snaps it. Down on the first, a lull freezes the whirl;
-/// up on the last, a kick lurches it round.
-const TEMPO_LULL: f32 = 0.25;
-const TEMPO_BUSY: (f32, f32) = (0.03, 0.25);
-const TEMPO_EASE: (f32, f32) = (0.25, 1.6);
-const TEMPO_SNAP: f32 = 0.9;
-
 /// How long the orb's and the head's colour takes to follow where the music
 /// sits on the spectrum, to 1/e in seconds. Down, it flickers between the
 /// look's colours on every hit; up, it only turns with whole passages.
@@ -1079,9 +1098,6 @@ pub struct Emitter {
     /// How much of its colour's chroma the gas it throws takes, 1 for all
     /// of it.
     pub tint: f32,
-    /// How still its band has been, 0 sounding and 1 silent a while, at the
-    /// Stillness set.
-    pub still: f32,
 }
 
 /// The step's uniform, `Params` in `sim_common.wgsl`, in cells and cells a
@@ -1196,16 +1212,15 @@ struct Params {
     trails: [[f32; 4]; MAX_EMITTERS],
     sides: [[f32; 4]; MAX_EMITTERS],
     bends: [[f32; 4]; MAX_EMITTERS],
-    /// x how still each jet's gas is, as `still` in `sim_particles.wgsl`;
-    /// y how bright it leaves against its energy; z how much of its motion
-    /// stillness takes and w how much of its dimming, the same for every
-    /// jet.
+    /// y how bright each jet's gas leaves against its energy; x, z and w
+    /// unused.
     extras: [[f32; 4]; MAX_EMITTERS],
     /// The blasts, as `blasts` and `blast_fire` in `sim_common.wgsl`.
     blasts: [[f32; 4]; crate::blasts::MOST],
     blast_fire: [[f32; 4]; crate::blasts::MOST],
-    /// As `tempo` in `sim_common.wgsl`.
+    /// As `tempo` and `clock` in `sim_common.wgsl`.
     tempo: [f32; 4],
+    clock: [f32; 4],
 }
 
 /// The stages in the order a step runs them, for the timings.
@@ -1257,8 +1272,16 @@ pub struct Sim {
     curl_view: wgpu::TextureView,
     timer: Option<Timer>,
 
-    /// Ember's own clock, so the scene moves with no music.
+    /// The music's clock, which every motion and fading runs on, and how
+    /// much it holds the time it hands the step.
     time: f64,
+    clock: Clock,
+    /// How far into the ring's next step the music's clock has run, whether
+    /// the ring moved on this step, and the music's seconds since it last
+    /// did, which the particles it lays this step cover.
+    ring: f32,
+    advanced: bool,
+    lay: f32,
     frame: u32,
     trigger: Trigger,
     high_trigger: Trigger,
@@ -1299,12 +1322,8 @@ pub struct Sim {
     persistence: f32,
     beat: f32,
     sparks: f32,
-    /// How hard a quiet band stills its gas, 0 for not at all, and how far
-    /// the jets' roots wander, 1 for Emitter Drift's default.
-    stillness: f32,
+    /// How far the jets' roots wander, 1 for Emitter Drift's default.
     drift: f32,
-    /// Each jet's band, eased, which its stillness reads.
-    activity: [f32; MAX_EMITTERS],
     /// The level eased to the phrase, and its longer mean.
     swell: f32,
     swell_mean: f32,
@@ -1338,18 +1357,14 @@ pub struct Sim {
     blasts: Blasts,
     /// Seconds the music has been stopped, 0 while it plays.
     rested: f32,
-    /// How fast the vortex's time runs against the clock: slowing almost to
-    /// a stop in a lull and snapping past 1 on a hit.
-    tempo: f32,
-    /// Whether the circuit's traces stay as a dim scaffold that a hit in
-    /// their band lights again, and the pulses running down each band's.
-    afterglow: bool,
-    glows: [[(f32, f32); 2]; MAX_JETS],
-    /// Each band's loudness last step and its gust, which starts a pulse,
-    /// and each jet's band.
-    glow_energy: [f32; MAX_JETS],
-    glow_gust: [f32; MAX_JETS],
+    /// Each band's hits, which light the matter of a scene that glows, each
+    /// jet's band, and how hot each jet's matter leaves it this step.
+    hits: Hits,
     jet_bands: [usize; MAX_EMITTERS],
+    births: [f32; MAX_EMITTERS],
+    /// A kick's and a hit on the kit's strength the step each fired, else 0.
+    kicked: (f32, f32),
+    held_kick: f32,
     /// The pointer's hand this step, and how many of this step's new sparks
     /// leave from it.
     touch: Touch,
@@ -1515,6 +1530,10 @@ impl Sim {
             curl_view,
             timer,
             time: 0.0,
+            clock: Clock::default(),
+            ring: 0.0,
+            advanced: true,
+            lay: 0.0,
             frame: 0,
             trigger: Trigger::default(),
             high_trigger: Trigger::default(),
@@ -1536,9 +1555,7 @@ impl Sim {
             persistence: 1.0,
             beat: 0.0,
             sparks: 0.0,
-            stillness: 0.0,
             drift: 0.0,
-            activity: [0.0; MAX_EMITTERS],
             swell: 0.0,
             swell_mean: 0.0,
             waves: [(0.0, 0.0); WAVES],
@@ -1555,12 +1572,11 @@ impl Sim {
             fibres: Fibres::default(),
             blasts: Blasts::default(),
             rested: 0.0,
-            tempo: 1.0,
-            afterglow: false,
-            glows: [[(0.0, 0.0); 2]; MAX_JETS],
-            glow_energy: [0.0; MAX_JETS],
-            glow_gust: [0.0; MAX_JETS],
+            hits: Hits::default(),
             jet_bands: [0; MAX_EMITTERS],
+            births: [0.0; MAX_EMITTERS],
+            kicked: (0.0, 0.0),
+            held_kick: 0.0,
             touch: Touch::default(),
             poke_sparks: 0,
         }
@@ -1579,39 +1595,37 @@ impl Sim {
         self.retune();
     }
 
-    /// The mode's tuning, with the circuit's afterglow on it when that's on.
     fn retune(&mut self) {
         self.tuning = tuning_for(self.mode, self.base);
-        if self.mode == Mode::Circuit && self.afterglow {
-            self.tuning.lifetime = AFTERGLOW_LIFE;
-            self.tuning.particle_decay = AFTERGLOW_DECAY;
+    }
+
+    /// How the scene's matter glows and every jet's band's hits as the draw
+    /// lights them, `glow::HITS` to a jet, or none for a scene whose gas
+    /// glows by its energy alone.
+    pub fn glow(&self) -> Option<(Glow, Vec<[f32; 4]>)> {
+        let glow = self.tuning.glow?;
+        Some((glow, self.hits.uniform(&self.jet_bands, self.time)))
+    }
+
+    /// How much the music holds the clock from the next step on: 0, the
+    /// scene always runs at its own pace; 1, it moves only on the music.
+    pub fn set_music_clock(&mut self, hold: f32) {
+        self.clock.set_hold(hold);
+    }
+
+    /// How hard the blasts set off on the last step went, for the draw's
+    /// flash: 0 when none did or another scene shows.
+    pub fn blast_flash(&self) -> f32 {
+        if self.mode == Mode::Blasts {
+            self.blasts.fresh()
+        } else {
+            0.0
         }
     }
 
-    /// Whether the circuit's traces stay as a dim scaffold that lights again
-    /// where their band is hit, from the next step on.
-    pub fn set_afterglow(&mut self, on: bool) {
-        if on != self.afterglow {
-            self.afterglow = on;
-            self.retune();
-        }
-    }
-
-    /// The circuit's afterglow as the draw lights it, per jet: how far along
-    /// the gas's age each of its band's two pulses has run, in seconds, and
-    /// how strong each is now. None while it's off or another scene shows.
-    pub fn glows(&self) -> Option<[[f32; 4]; MAX_EMITTERS]> {
-        if self.mode != Mode::Circuit || !self.afterglow {
-            return None;
-        }
-        let mut out = [[0.0; 4]; MAX_EMITTERS];
-        for (jet, band) in out.iter_mut().zip(&self.jet_bands) {
-            for (k, &(since, strength)) in self.glows[*band].iter().enumerate() {
-                jet[2 * k] = since * AFTERGLOW_SPEED;
-                jet[2 * k + 1] = strength * (-since / AFTERGLOW_FADE).exp();
-            }
-        }
-        Some(out)
+    /// How fast the music's clock ran on the last step, 0..1 of the wall's.
+    pub fn pace(&self) -> f32 {
+        self.clock.pace()
     }
 
     /// The unit axis the swirl turned round on the last step.
@@ -1674,17 +1688,6 @@ impl Sim {
     /// for none. Sparks in flight fly on either way.
     pub fn set_sparks(&mut self, amount: f32) {
         self.sparks = if amount.is_finite() {
-            amount.clamp(0.0, 2.0)
-        } else {
-            0.0
-        };
-    }
-
-    /// How hard a band that isn't being hit stills its own gas, slowing it,
-    /// fading its colour and letting it die sooner: 0 for not at all, 1 as
-    /// designed, 2 at most.
-    pub fn set_stillness(&mut self, amount: f32) {
-        self.stillness = if amount.is_finite() {
             amount.clamp(0.0, 2.0)
         } else {
             0.0
@@ -1828,28 +1831,63 @@ impl Sim {
         self.mode.sphere(SPHERE_RADIUS)
     }
 
-    /// Advances the fields by `dt` seconds and submits the work.
+    /// Advances the fields by `dt` seconds of the wall's time, as far as the
+    /// music's clock lets it, and submits the work.
     pub fn step(&mut self, fields: &mut Fields, drive: &Drive, dt: f32) {
         // A hitch longer than this would trace too far in one go.
-        let dt = if dt.is_finite() {
+        let wall = if dt.is_finite() {
             dt.clamp(1.0 / 240.0, 1.0 / 20.0)
         } else {
             1.0 / 60.0
         };
         let drive = clean(drive);
+
+        // What the music did this step, heard on the wall's time, and how
+        // much of the wall's time it lets the scene run.
+        let pace = self.listen(&drive, wall);
+        let dt = wall * pace;
         self.time += f64::from(dt);
-        self.frame = self.frame.wrapping_add(1);
-        // The ring of particles counts round by the lifetime, so the count
-        // wrapping past u32 would jump it.
-        if self.frame == u32::MAX - u32::MAX % LIFETIMES {
-            self.frame = 0;
+        self.lay += dt;
+
+        // The ring of particles moves on a step for each step's worth of the
+        // music's clock, so a particle's age, which its place in the ring
+        // says, is the music's and a held scene keeps its gas as it was.
+        self.ring += pace;
+        self.advanced = self.ring >= 1.0;
+        if self.advanced {
+            self.ring = (self.ring - 1.0).min(1.0);
+            self.frame = self.frame.wrapping_add(1);
+            // The ring counts round by the lifetime, so the count wrapping
+            // past u32 would jump it.
+            if self.frame == u32::MAX - u32::MAX % LIFETIMES {
+                self.frame = 0;
+            }
         }
 
-        self.move_emitters(&drive, dt);
+        self.move_emitters(&drive, dt, wall);
         let params = self.params(&drive, dt);
         self.gpu
             .queue
             .write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
+
+        // How hot this ring step's particles leave each jet, in the row the
+        // particles born now find by their place in the ring. Held, the ring
+        // keeps its particles and so their row too.
+        if self.tuning.glow.is_some() && self.advanced && !self.holding() {
+            let row = u64::from(self.frame % self.tuning.lifetime) * MAX_EMITTERS as u64 * 4;
+            self.gpu
+                .queue
+                .write_buffer(&fields.births, row, bytemuck::cast_slice(&self.births));
+        }
+        if self.advanced {
+            self.lay = 0.0;
+        }
+
+        // Stopped, there's nothing to move: every pass would write back what
+        // it read.
+        if dt <= 0.0 && !self.advanced {
+            return;
+        }
 
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         let uniform = || self.params.as_entire_binding();
@@ -2132,48 +2170,26 @@ impl Sim {
         self.sparks > 0.0 || self.spark_life > 0.0
     }
 
-    /// Places the jets for this step, lights them from their bands and
-    /// fires a flare on a new pulse.
-    fn move_emitters(&mut self, drive: &Drive, dt: f32) {
+    /// Hears the music over `wall` seconds of the wall's time: whether it
+    /// plays, its kicks and hits, which fire the flares and the sparks, and
+    /// its phrase. Says how fast the music's clock runs this step.
+    fn listen(&mut self, drive: &Drive, wall: f32) -> f32 {
         let tuning = self.tuning;
+        let dt = wall;
 
-        let decay = (-dt / tuning.flare_time.max(1e-3)).exp();
-        self.flare *= decay;
-        self.high_flare *= decay;
-        self.kick *= (-dt / tuning.kick_time.max(1e-3)).exp();
-        for wave in &mut self.waves {
-            wave.0 += dt;
-        }
-        self.spark_life = (self.spark_life - dt).max(0.0);
-        self.spark_count = 0;
-
-        let mut kicked = 0.0;
-        let mut high_kicked = 0.0;
-        if self.trigger.fires(drive.pulse, &tuning, dt) {
-            kicked = drive.pulse;
-            self.fired += 1;
-            self.flare = self.flare.max(drive.pulse);
-            self.kick = self.kick.max(drive.pulse);
-            self.throw(drive.pulse, 1.0);
-        }
-        if self.high_trigger.fires(drive.high_pulse, &tuning, dt) {
-            high_kicked = drive.high_pulse;
-            self.high_fired += 1;
-            self.high_flare = self
-                .high_flare
-                .max(drive.high_pulse * tuning.high_flare_share);
-            self.throw(drive.high_pulse, HIGH_WAVE);
-        }
-
-        // A click throws a spray of sparks of its own, as many as Sparks
-        // says, the first of this step's run.
-        self.poke_sparks = 0;
-        if self.touch.sparks > 0.0 && self.sparks > 0.0 {
-            let spare = SPARKS - self.spark_count;
-            self.poke_sparks = ((self.touch.sparks * self.sparks) as u32).min(spare);
-            self.spark_count += self.poke_sparks;
-            self.spark_life = SPARK_LIFE;
-        }
+        // Whether a kick or a hit on the kit fires: the flares, waves and
+        // sparks it sets off follow in the step, on the music's clock.
+        let kicked = if self.trigger.fires(drive.pulse, &tuning, dt) {
+            drive.pulse
+        } else {
+            0.0
+        };
+        let high_kicked = if self.high_trigger.fires(drive.high_pulse, &tuning, dt) {
+            drive.high_pulse
+        } else {
+            0.0
+        };
+        self.kicked = (kicked, high_kicked);
 
         // The phrase's swell, which the stirring and the swirl breathe with.
         let toward = |from: f32, to: f32, tau: f32| from + (to - from) * (1.0 - (-dt / tau).exp());
@@ -2204,6 +2220,80 @@ impl Sim {
         } else {
             0.0
         };
+
+        // Each band's hits, which light the matter of a scene that glows and
+        // step the music's clock on.
+        let level = 1.0 - LEVEL_SHARE + LEVEL_SHARE * drive.level;
+        let mut bands = Bands {
+            kick: kicked,
+            high: high_kicked,
+            ..Bands::default()
+        };
+        for b in 0..MAX_JETS {
+            let at = (b as f32 + 0.5) / MAX_JETS as f32;
+            bands.energy[b] = drive.energy(at) * level;
+            let lab = oklab(self.look.jet(at));
+            bands.ab[b] = [lab.y, lab.z];
+        }
+        let struck = self.hits.listen(&bands, self.time, wall);
+
+        // A hit steps the clock on as far as the music opens the scene, so
+        // a soft bed of sound barely moves it.
+        let open = drive.open.clamp(0.0, 1.0);
+        let touch = self.touch;
+        let hand = if touch.reach <= 0.0 {
+            0.0
+        } else if touch.grip > 0.0 || touch.sparks > 0.0 || touch.burst > 0.0 {
+            1.0
+        } else {
+            HOVERING * touch.hover
+        };
+        let heard = crate::clock::Heard {
+            going: self.going(),
+            open,
+            hit: struck.max(kicked).max(high_kicked) * (0.3 + 0.7 * open),
+            hand,
+        };
+        self.clock.advance(&heard, wall)
+    }
+
+    /// Places the jets for this step, `dt` seconds on the music's clock and
+    /// `wall` on the wall's, and lights them from their bands.
+    fn move_emitters(&mut self, drive: &Drive, dt: f32, wall: f32) {
+        let tuning = self.tuning;
+        let (kicked, high_kicked) = self.kicked;
+
+        let decay = (-dt / tuning.flare_time.max(1e-3)).exp();
+        self.flare *= decay;
+        self.high_flare *= decay;
+        self.kick *= (-dt / tuning.kick_time.max(1e-3)).exp();
+        for wave in &mut self.waves {
+            wave.0 += dt;
+        }
+        self.spark_life = (self.spark_life - dt).max(0.0);
+        self.spark_count = 0;
+
+        if kicked > 0.0 {
+            self.fired += 1;
+            self.flare = self.flare.max(kicked);
+            self.kick = self.kick.max(kicked);
+            self.throw(kicked, 1.0);
+        }
+        if high_kicked > 0.0 {
+            self.high_fired += 1;
+            self.high_flare = self.high_flare.max(high_kicked * tuning.high_flare_share);
+            self.throw(high_kicked, HIGH_WAVE);
+        }
+
+        // A click throws a spray of sparks of its own, as many as Sparks
+        // says, the first of this step's run.
+        self.poke_sparks = 0;
+        if self.touch.sparks > 0.0 && self.sparks > 0.0 {
+            let spare = SPARKS - self.spark_count;
+            self.poke_sparks = ((self.touch.sparks * self.sparks) as u32).min(spare);
+            self.spark_count += self.poke_sparks;
+            self.spark_life = SPARK_LIFE;
+        }
 
         // The turn wraps in f64 so hours of play keep it exact.
         let turn = (self.time * f64::from(tuning.drift)
@@ -2241,7 +2331,7 @@ impl Sim {
         };
         self.seeds.clear();
         self.ribbon_seeds();
-        self.scene_tips(&mut moment, drive, (kicked, high_kicked), dt);
+        self.scene_tips(&mut moment, drive, (kicked, high_kicked), dt, wall);
 
         self.emitters.clear();
         let (mut placed, mut weights) = (0.0, 0.0);
@@ -2265,15 +2355,13 @@ impl Sim {
                 *eased += (band - *eased) * (1.0 - (-dt / LINE_EASE).exp());
                 band = *eased;
             }
-            // A bar of the row never stops while music plays, its smoke
-            // dark when its band is quiet and lit when it's hit.
+            // A source of the row never stops while music plays: its band
+            // sets how hot what leaves it is, not whether anything does.
             let (energy, light, tint) = if self.mode == Mode::Row {
-                let body = (ROW_BODY + (1.0 - ROW_BODY) * band) * self.going();
-                let lit = ROW_DARK + (1.0 - ROW_DARK) * band.powf(ROW_CURVE);
                 (
-                    body,
-                    lit / body.max(1e-3),
-                    ROW_GREY + (1.0 - ROW_GREY) * band.sqrt(),
+                    (ROW_BASE + (1.0 - ROW_BASE) * band) * self.going(),
+                    1.0,
+                    1.0,
                 )
             } else if self.mode == Mode::Fibres {
                 // The strings are the scene's structure, so they hang there
@@ -2285,26 +2373,6 @@ impl Sim {
             } else {
                 (idle + (1.0 - idle) * band, 1.0, 1.0)
             };
-
-            // A band that isn't being hit stills the gas it threw.
-            let activity = &mut self.activity[i];
-            let rise = if band > *activity {
-                ACTIVITY_EASE.0
-            } else {
-                ACTIVITY_EASE.1
-            };
-            *activity += (band - *activity) * (1.0 - (-dt / rise).exp());
-            // The afterglow's scaffold is what stays of a quiet band, so
-            // stillness leaves it alone.
-            let kept = if self.mode == Mode::Circuit && self.afterglow {
-                0.0
-            } else {
-                1.0
-            };
-            let still = (1.0 - smoothstep(STILL_FROM.0, STILL_FROM.1, *activity))
-                * self.stillness
-                * still_share(self.mode)
-                * kept;
 
             // A flare lights the jets low on the spectrum, fading out above
             // its reach, and a kit flare the jets at the top, fading out
@@ -2319,13 +2387,15 @@ impl Sim {
             let mut place = self.mode.steer(place, &moment, band, flare);
 
             // The jet's seeding moves on: a rise in its band kicks a gust,
-            // its note bends its seed lines, and its clock runs with it.
+            // its note bends its seed lines, and its clock runs with it. A
+            // rise is heard on the wall's time, or the music's clock slowing
+            // would make every rise look sudden.
             let shape = &mut self.shapes[i];
-            let rise = (band - shape.band).max(0.0) / dt;
+            let rise = (band - shape.band).max(0.0) / wall;
             shape.band = band;
-            shape.gust = (shape.gust * (-dt / GUST_TIME).exp()).max((rise * GUST_RISE).min(1.0));
+            shape.gust = (shape.gust * (-wall / GUST_TIME).exp()).max((rise * GUST_RISE).min(1.0));
             shape.note +=
-                (drive.note(place.at) - shape.note) * (1.0 - (-dt / SHAPE_NOTE_EASE).exp());
+                (drive.note(place.at) - shape.note) * (1.0 - (-wall / SHAPE_NOTE_EASE).exp());
             let rate = SHAPE_CLOCK.0
                 + SHAPE_CLOCK.1 * band
                 + SHAPE_CLOCK.2 * shape.gust.max(flare.min(1.0));
@@ -2367,6 +2437,14 @@ impl Sim {
                 Some(fire) => (fire.energy, fire.flare),
                 None => (energy, flare),
             };
+            // Each jet's band, whose hits light its matter, and how hot what
+            // it throws now leaves.
+            self.jet_bands[i] = ((place.at * MAX_JETS as f32) as usize).min(MAX_JETS - 1);
+            // Held from a hit for a moment, so its matter leaves as one hot
+            // block instead of the band's flicker striping it step by step.
+            let born = crate::glow::birth(band, flare) * self.going();
+            self.births[i] = born.max(self.births[i] * (-dt / BIRTH_HOLD).exp());
+
             self.emitters.push(Emitter {
                 origin: place.origin,
                 direction: place.direction,
@@ -2374,7 +2452,6 @@ impl Sim {
                 colour,
                 glow: self.look.glow(place.at) * light,
                 tint,
-                still,
             });
         }
 
@@ -2384,36 +2461,6 @@ impl Sim {
         let sits = placed / f32::max(weights, 1e-6);
         self.sits += (sits - self.sits) * (1.0 - (-dt / SITS_EASE).exp());
         self.focus = self.focus_now(drive);
-        self.keep_time(kicked, dt);
-    }
-
-    /// The vortex's time: in a lull it slows almost to a stop, the swirl,
-    /// the drain, the jets and the particles all held, and a kick snaps it
-    /// forward past the clock before it eases back. Every other scene runs
-    /// on the clock.
-    fn keep_time(&mut self, kicked: f32, dt: f32) {
-        if self.mode != Mode::Vortex {
-            self.tempo = 1.0;
-            return;
-        }
-
-        // How busy the bands are, by how much of each still sounds.
-        let count = self.mode.jets().max(1);
-        let busy = self.activity[..count].iter().sum::<f32>() / count as f32;
-        let goal = if self.rest > 0.5 {
-            1.0
-        } else {
-            TEMPO_LULL + (1.0 - TEMPO_LULL) * smoothstep(TEMPO_BUSY.0, TEMPO_BUSY.1, busy)
-        };
-        let tau = if goal > self.tempo {
-            TEMPO_EASE.0
-        } else {
-            TEMPO_EASE.1
-        };
-        self.tempo += (goal - self.tempo) * (1.0 - (-dt / tau).exp());
-        if kicked > 0.0 {
-            self.tempo = self.tempo.max(1.0 + TEMPO_SNAP * kicked.min(1.0));
-        }
     }
 
     /// Where each ribbon's brush lays from: its head's root last step and
@@ -2436,9 +2483,13 @@ impl Sim {
             });
             self.ribbon_sides[k] = side;
 
+            // The brush lays from where it last laid, which is the last step
+            // the ring moved on: in a held scene it lays nothing between.
             let root = strand.position - strand.heading * RIBBON_ROOT;
             let last = self.ribbon_roots[k];
-            self.ribbon_roots[k] = root;
+            if self.advanced || self.mode != Mode::Ribbons {
+                self.ribbon_roots[k] = root;
+            }
             if self.mode != Mode::Ribbons {
                 continue;
             }
@@ -2461,13 +2512,26 @@ impl Sim {
 
     /// The loom, the circuit or the fibres stepped on, and what it lays this
     /// step handed to the moment and the seeds. The other scenes leave both.
+    /// What lays lines moves only on the steps the ring moves on, by the
+    /// music's time since it last did, so each stretch it lays joins the
+    /// last whatever the clock does between.
     fn scene_tips(
         &mut self,
         moment: &mut Moment,
         drive: &Drive,
         (kicked, high_kicked): (f32, f32),
         dt: f32,
+        wall: f32,
     ) {
+        let lay = if self.advanced { self.lay } else { 0.0 };
+        // A kick on a step the ring doesn't move on waits for the next that
+        // does, or a held scene would drop its branches.
+        self.held_kick = self.held_kick.max(kicked);
+        let kicked = if self.advanced {
+            std::mem::take(&mut self.held_kick)
+        } else {
+            0.0
+        };
         let cells = N as f32;
         let level = 1.0 - LEVEL_SHARE + LEVEL_SHARE * drive.level;
         let mut energy = [0.0; MAX_JETS];
@@ -2488,10 +2552,10 @@ impl Sim {
                     playing: self.rest < 0.5,
                     touch: self.touch,
                 };
-                self.circuit.advance(&hearing, dt);
-                self.pulse_bands(&energy, kicked, dt);
+                if lay > 0.0 {
+                    self.circuit.advance(&hearing, lay);
+                }
                 for (i, tip) in self.circuit.tips().into_iter().enumerate() {
-                    self.jet_bands[i] = ((tip.at * MAX_JETS as f32) as usize).min(MAX_JETS - 1);
                     moment.tips[i] = tip.position;
                     moment.tip_headings[i] = tip.heading;
                     moment.tip_at[i] = tip.at;
@@ -2548,7 +2612,9 @@ impl Sim {
                         pull,
                         spread,
                     };
-                    loom.advance(&hearing, dt);
+                    if lay > 0.0 {
+                        loom.advance(&hearing, lay);
+                    }
 
                     let (now, last) = loom.strands();
                     let heading = loom.heading();
@@ -2576,7 +2642,9 @@ impl Sim {
                     surge: self.surge(),
                     touch: self.touch,
                 };
-                self.fibres.advance(&hearing, dt);
+                if lay > 0.0 {
+                    self.fibres.advance(&hearing, lay);
+                }
                 let bundles: [crate::fibres::Bundle; crate::fibres::BUNDLES] =
                     std::array::from_fn(|b| self.fibres.bundle(b));
                 for i in 0..crate::fibres::FIBRES {
@@ -2599,7 +2667,7 @@ impl Sim {
                             .to_array(),
                         bend: [p.front, p.strength, q.front, q.strength],
                         share: Some(length),
-                        laying: length * FIBRE_LAYING * dt,
+                        laying: length * FIBRE_LAYING * lay,
                         ..Seed::default()
                     });
                 }
@@ -2614,7 +2682,7 @@ impl Sim {
                     playing: self.rest < 0.5,
                     touch: self.touch,
                 };
-                self.blasts.advance(&hearing, dt);
+                self.blasts.advance(&hearing, dt, wall);
 
                 // Each new blast throws sparks past its fireball, as a kick
                 // throws them off a jet.
@@ -2659,35 +2727,6 @@ impl Sim {
             }
 
             _ => {}
-        }
-    }
-
-    /// The afterglow's pulses: a rise in a band, or a kick in the bass,
-    /// starts one running back along that band's traces from their heads,
-    /// in place of its fainter one.
-    fn pulse_bands(&mut self, energy: &[f32; MAX_JETS], kicked: f32, dt: f32) {
-        for b in 0..MAX_JETS {
-            for pulse in &mut self.glows[b] {
-                pulse.0 += dt;
-            }
-            let rise = (energy[b] - self.glow_energy[b]).max(0.0) / dt.max(1e-4);
-            self.glow_energy[b] = energy[b];
-            let gust = &mut self.glow_gust[b];
-            let was = *gust;
-            *gust = (*gust * (-dt / GUST_TIME).exp()).max((rise * GUST_RISE).min(1.0));
-
-            let kick = if b < 2 { kicked } else { 0.0 };
-            let hit = (*gust > AFTERGLOW_GUST && was <= AFTERGLOW_GUST) || kick > 0.3;
-            if hit {
-                let now = |(since, s): (f32, f32)| s * (-since / AFTERGLOW_FADE).exp();
-                let faint = if now(self.glows[b][0]) < now(self.glows[b][1]) {
-                    0
-                } else {
-                    1
-                };
-                let strength = (0.4 + 0.6 * energy[b]).max(kick).min(1.0);
-                self.glows[b][faint] = (0.0, strength);
-            }
         }
     }
 
@@ -2781,9 +2820,9 @@ impl Sim {
                     Some(share) => share,
                     // A jet that lays nothing takes no particles.
                     None if e.energy <= 0.0 => 0.0,
-                    // A bar thins with its band but never stops while music
-                    // plays.
-                    None if row => (ROW_THIN + (1.0 - ROW_THIN) * e.energy.min(1.0)) * self.going(),
+                    // A source of the row throws its whole share while music
+                    // plays, whatever its band does.
+                    None if row => self.going(),
                     None => share(e.energy) + GUST_SHARE * shape.gust * share(e.energy.min(1.0)),
                 },
             )
@@ -2808,7 +2847,7 @@ impl Sim {
             let speed = match self.seeds.get(i).and_then(|seed| seed.fire) {
                 Some(fire) => fire.speed,
                 None => t.jet_speed + t.band_speed * band + t.flare_speed * flare,
-            } * self.tempo;
+            };
             let lab = oklab(emitter.colour);
             let shape = self.shapes[i];
 
@@ -2820,12 +2859,7 @@ impl Sim {
                 flare,
                 shares[i] / room.max(1e-6),
             ];
-            extras[i] = [
-                emitter.still,
-                emitter.glow,
-                still_motion(self.mode),
-                1.0 - self.rest,
-            ];
+            extras[i] = [0.0, emitter.glow, 0.0, 0.0];
             shapes[i] = [shape.note, shape.gust, shape.clock as f32, 0.0];
             if let Some(seed) = self.seeds.get(i) {
                 trails[i] = seed.trail;
@@ -2837,7 +2871,8 @@ impl Sim {
                 // energy alone, however many other lines share the step and
                 // however fast it's laid, in sides a second.
                 if seed.share.is_some() {
-                    let weight = seed.laying * total / shares[i].max(1e-9) / dt / LAYING;
+                    let weight =
+                        seed.laying * total / shares[i].max(1e-9) / self.lay.max(1e-4) / LAYING;
                     shapes[i][3] = weight.min(LAYING_MOST);
                 }
             }
@@ -2890,10 +2925,6 @@ impl Sim {
             ];
         }
 
-        // The vortex's time, which every rate the eye reads as motion or
-        // fading follows. 1 everywhere else, which leaves each sum as it was.
-        let tempo = self.tempo;
-
         Params {
             n: N,
             radius: self.radius() * cells,
@@ -2908,9 +2939,9 @@ impl Sim {
             jet_heat: t.jet_heat,
             jet_smoke: t.jet_smoke,
             expansion: t.expansion,
-            cooling: t.cooling / self.persistence * self.lingering() * tempo,
+            cooling: t.cooling / self.persistence * self.lingering(),
 
-            density_decay: t.density_decay / self.persistence * self.lingering() * tempo,
+            density_decay: t.density_decay / self.persistence * self.lingering(),
             fade_from: t.fade.0 * cells,
             fade_to: t.fade.1 * cells,
             fade_decay: t.fade_decay,
@@ -2927,8 +2958,7 @@ impl Sim {
             swirl_speed: swirl
                 * (t.swirl_speed + t.mid_swirl * drive.mid + t.kick_swirl * self.kick)
                 * cells
-                * (1.0 + BREATH_SWIRL * breath)
-                * tempo,
+                * (1.0 + BREATH_SWIRL * breath),
             swirl_radius: t.swirl_radius * cells,
             swirl_grip: t.swirl_grip,
             velocity_decay: t.velocity_decay,
@@ -2943,7 +2973,7 @@ impl Sim {
             particle_drag: t.particle_drag,
             particle_turbulence: t.particle_turbulence * (1.0 + drive.high + self.kick),
             particle_scale: t.particle_scale,
-            particle_decay: t.particle_decay / self.persistence * self.lingering() * tempo,
+            particle_decay: t.particle_decay / self.persistence * self.lingering(),
 
             lifetime: t.lifetime,
             particles: PARTICLES,
@@ -2965,7 +2995,7 @@ impl Sim {
             waves: self.waves(),
 
             drain: [
-                t.drain * (1.0 + self.kick) * tempo,
+                t.drain * (1.0 + self.kick),
                 t.drain_reach * cells,
                 t.drain_depth * cells,
                 if t.drain > 0.0 { 1.0 } else { 0.0 },
@@ -2983,7 +3013,12 @@ impl Sim {
             stir: (touch.stir * cells).extend(touch.grip).to_array(),
             touch: [nearest.y, nearest.z, touch.puff, self.poke_sparks as f32],
             seed: match self.mode {
-                Mode::Row => [1.0, ROW_FLOOR * cells, ROW_BAR / ROW_SEGMENTS * cells, 0.0],
+                Mode::Row => [
+                    1.0,
+                    ROW_FLOOR * cells,
+                    ROW_SOURCE.0 * cells,
+                    ROW_SOURCE.1 * cells,
+                ],
                 Mode::Ribbons => [2.0, RIBBON_HAIR * cells, 0.0, RIBBON_WANDER],
                 Mode::Loom => [2.0, LOOM_HAIR * cells, LOOM_HAIR_GAIN, 0.0],
                 Mode::Circuit => [2.0, CIRCUIT_HAIR * cells, 0.0, 0.0],
@@ -3020,31 +3055,13 @@ impl Sim {
                 live.len().min(crate::blasts::MOST) as f32,
                 0.0,
             ],
+            clock: [
+                if self.advanced { 1.0 } else { 0.0 },
+                self.lay,
+                if t.glow.is_some() { 1.0 } else { 0.0 },
+                0.0,
+            ],
         }
-    }
-}
-
-/// How much of Stillness a scene takes. The loom's and the circuit's lines
-/// lie where they're laid, so a quiet band only lets them fade sooner, and
-/// at half the strength, since their old lines are the scene's shape.
-fn still_share(mode: Mode) -> f32 {
-    match mode {
-        Mode::Loom | Mode::Circuit => 0.5,
-        // A blast's jets are a pool shared round the bands, so a slot's
-        // band changes from one blast to the next; its smoke stills by the
-        // blast's own burning out instead.
-        Mode::Blasts => 0.0,
-        _ => 1.0,
-    }
-}
-
-/// How much of its motion a still particle loses at full stillness, by
-/// scene. The row's smoke has to keep rising to read as smoke off the bars,
-/// and laid lines don't move at all.
-fn still_motion(mode: Mode) -> f32 {
-    match mode {
-        Mode::Row | Mode::Ribbons | Mode::Loom | Mode::Circuit | Mode::Fibres | Mode::Blasts => 0.0,
-        _ => 1.0,
     }
 }
 
@@ -3715,24 +3732,24 @@ mod tests {
         assert_eq!(silent, 0.0, "silence throws nothing");
         assert!(paused, "nor does a pause");
 
-        // The row's bars smoke all the time while music plays, thinner when
-        // quiet, and stop with it.
+        // The row's sources give off their whole stream all the time while
+        // music plays, however quiet, and stop with it.
         let row_quiet = run(Mode::Row, &music(0.0, 0.0, true));
         let row_loud = run(Mode::Row, &music(0.9, 1.0, true));
         let row_paused = stopped(Mode::Row);
         eprintln!("the row throws quiet {row_quiet:.2}, loud {row_loud:.2}");
-        assert!(row_quiet > 0.3 && row_quiet < row_loud, "{row_quiet}");
+        assert!(row_quiet > 0.9, "{row_quiet}");
         assert!(row_loud > 0.9, "{row_loud}");
         assert!(row_paused);
     }
 
     #[test]
-    fn each_particle_knows_its_jet_and_a_still_band_lets_its_gas_go() {
+    fn each_particle_knows_its_jet_and_a_lull_holds_the_gas() {
         let Some(gpu) = gpu() else { return };
-        let settle = |stillness: f32| {
+        let settle = |hold: f32| {
             let mut fields = Fields::new(&gpu);
             let mut sim = Sim::with_mode(&gpu, Mode::Jets);
-            sim.set_stillness(stillness);
+            sim.set_music_clock(hold);
             for _ in 0..120 {
                 sim.step(&mut fields, &music(0.9, 1.0, true), 1.0 / 60.0);
             }
@@ -3768,21 +3785,57 @@ mod tests {
                 newest.len()
             );
 
-            // The music goes quiet but plays on: the gas already thrown
-            // dims faster the more Stillness says.
-            for _ in 0..90 {
+            // The music goes quiet but plays on: held by the music, the
+            // clock slows and the gas already thrown hangs on instead of
+            // fading at the wall's pace.
+            let sum = |fields: &Fields| {
+                read_particles(&gpu, fields)
+                    .iter()
+                    .map(|p| p.energy)
+                    .sum::<f32>()
+            };
+            let before = sum(&fields);
+            for _ in 0..240 {
                 sim.step(&mut fields, &music(0.0, 0.3, true), 1.0 / 60.0);
             }
-            read_particles(&gpu, &fields)
-                .iter()
-                .map(|p| p.energy)
-                .sum::<f32>()
+            sum(&fields) / before.max(1e-6)
         };
 
-        let held = settle(0.0);
-        let stilled = settle(1.0);
-        eprintln!("gas left after a lull: {held:.0} with no stillness, {stilled:.0} with it");
-        assert!(stilled < 0.8 * held, "{stilled} against {held}");
+        let flowing = settle(0.0);
+        let held = settle(1.0);
+        eprintln!("gas left after a lull: {flowing:.2} always flowing, {held:.2} held");
+        assert!(held > 1.5 * flowing, "{held} against {flowing}");
+    }
+
+    #[test]
+    fn a_pause_held_by_the_music_freezes_the_gas() {
+        let Some(gpu) = gpu() else { return };
+        let mut fields = Fields::new(&gpu);
+        let mut sim = Sim::with_mode(&gpu, Mode::Row);
+        sim.set_music_clock(1.0);
+        for _ in 0..180 {
+            sim.step(&mut fields, &music(0.8, 1.0, true), 1.0 / 60.0);
+        }
+        for _ in 0..600 {
+            sim.step(&mut fields, &music(0.0, 0.0, false), 1.0 / 60.0);
+        }
+        assert_eq!(sim.pace(), 0.0);
+
+        // Stopped, a further while changes nothing at all.
+        let before = read_particles(&gpu, &fields);
+        let frame = sim.frame;
+        for _ in 0..120 {
+            sim.step(&mut fields, &music(0.0, 0.0, false), 1.0 / 60.0);
+        }
+        let after = read_particles(&gpu, &fields);
+        assert_eq!(sim.frame, frame);
+        assert!(before.iter().filter(|p| p.energy > 0.0).count() > 10_000);
+        assert!(
+            before
+                .iter()
+                .zip(&after)
+                .all(|(a, b)| a.position == b.position && a.energy == b.energy)
+        );
     }
 
     #[test]

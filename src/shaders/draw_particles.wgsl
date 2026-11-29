@@ -21,6 +21,9 @@ struct Particle {
 @group(0) @binding(1) var<storage, read> particles: array<Particle>;
 @group(0) @binding(2) var light: texture_3d<f32>;
 @group(0) @binding(3) var filtered: sampler;
+// How hot each jet's particles were born, a row of 64 for each step of the
+// ring: see `glow.rs`. Only the gas's own particles read it.
+@group(0) @binding(4) var<storage, read> births: array<f32>;
 
 // How far from the sphere a jet's root stays hot, in sides. Up, a longer
 // white stretch out of each vent; down, only the vent itself.
@@ -246,14 +249,17 @@ fn vs(@builtin(vertex_index) vertex: u32) -> Out {
     }
 
     var ab = unpack2x16float(q.colour);
-    // The circuit's afterglow: a trace dims and greys to its scaffold as it
-    // ages and lights again where its band's pulses run along it.
-    if (params.afterglow.x > 0.0) {
-        let lit = min(afterglow_at(vertex / 2u, q.colour), 1.5);
-        w *= params.afterglow.x + (1.0 - params.afterglow.x) * lit;
-        ab *= mix(params.afterglow.y, 1.0, min(lit, 1.0));
+    // Matter that keeps its birth heat: as bright as it's hot over the dim
+    // of cold matter, its colour greying as it cools and climbing towards
+    // white as it burns, and the colour of the hit that lit it last.
+    var burnt = 0.0;
+    if (params.burn.x > 0.0) {
+        let lit = burning(vertex / 2u, q.colour);
+        burnt = min(lit.x, 1.6);
+        w *= params.burn.y + burnt;
+        ab = lit.yz * mix(params.burn_look.x, 1.0, smoothstep(0.0, 0.6, burnt));
     }
-    var hue = ramp(params.particle.w + ROOT_RAMP * heat, ab);
+    var hue = ramp(params.particle.w + ROOT_RAMP * heat + params.burn_look.y * burnt, ab);
     if (params.scene.y > 0.5) {
         let l = textureSampleLevel(light, filtered, q.position + 0.5, 0.0).xy;
         hue = lit_ink(ab, l, normalize(q.position - params.eye.xyz));
@@ -262,31 +268,44 @@ fn vs(@builtin(vertex_index) vertex: u32) -> Out {
     return out;
 }
 
-// How far ahead of a pulse's head the traces start to light, in seconds of
-// their age: its leading edge. Up, a soft dawn runs ahead of it; down, a
-// hard front.
-const PULSE_EDGE: f32 = 0.4;
+// How far ahead of a hit's light the matter starts to catch it, in seconds
+// of its age: the light's leading edge. Up, a soft dawn runs ahead of it;
+// down, a hard front.
+const BURN_EDGE: f32 = 0.25;
 
-// How lit particle `i` is by the afterglow, 0 its scaffold: newly laid, or
-// passed by one of its band's pulses, brightest at the pulse's head and
-// fading back along the stretch it has run.
-fn afterglow_at(i: u32, colour: u32) -> f32 {
+// How hot particle `i` is now, and its colour as Oklab's a and b: the heat
+// it was born with, cooled by its age, or the light of one of its band's
+// hits that has reached it, cooled since, whichever burns hotter, in that
+// one's colour. A hit's light reaches matter as late as the matter was old
+// when it struck, so it runs from the newest to the oldest.
+fn burning(i: u32, colour: u32) -> vec3<f32> {
     let age = age_at(i);
-    let jet = (colour & 7u) | ((colour >> 16u) & 7u) << 3u;
-    let g = params.glows[min(jet, 63u)];
+    let lifetime = max(u32(params.pulse.y), 1u);
+    let jet = min((colour & 7u) | ((colour >> 16u) & 7u) << 3u, 63u);
+    let cool = params.burn.x;
 
-    var lit = exp(-age / params.afterglow.z);
-    for (var k = 0u; k < 2u; k++) {
-        let front = select(g.x, g.z, k == 1u);
-        let strength = select(g.y, g.w, k == 1u);
-        if (strength <= 0.0) {
+    var heat = births[(i % lifetime) * 64u + jet] * exp(-age / cool);
+    var ab = unpack2x16float(colour);
+    for (var k = 0u; k < 4u; k++) {
+        let hit = params.hits[jet * 4u + k];
+        // How old the particle was when the hit struck: one born since was
+        // born in its heat.
+        let then = age - hit.x;
+        if (hit.y <= 0.0 || then < 0.0) {
             continue;
         }
-        let ahead = age - front;
-        let shape = select(exp(ahead / params.afterglow.w), exp(-(ahead / PULSE_EDGE) * (ahead / PULSE_EDGE)), ahead > 0.0);
-        lit += strength * shape;
+
+        // Seconds since the light passed it, negative while still coming.
+        let since = hit.x - then / params.burn.z;
+        let reach = hit.y * exp(-then / params.burn.w);
+        let shape = select(exp(-since / cool), exp(-(since * params.burn.z / BURN_EDGE) * (since * params.burn.z / BURN_EDGE)), since < 0.0);
+        let lit = reach * shape;
+        if (lit > heat) {
+            ab = mix(ab, hit.zw, lit / (lit + heat + 1e-4));
+            heat = lit;
+        }
     }
-    return lit;
+    return vec3<f32>(heat, ab);
 }
 
 // How much brighter the gas right under a hovering pointer is. Up, the
