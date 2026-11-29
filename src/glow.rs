@@ -11,8 +11,12 @@
 //!
 //! None of it is kept per particle. A particle knows its jet and, from its
 //! place in the ring, when it was born; the sim writes each ring step's
-//! temperatures to a buffer the draw looks up by that place, and keeps each
-//! band's last few hits, which the draw reads to light what they reach.
+//! temperatures to a buffer the draw looks up by that place, with the
+//! colour each band had then, and keeps each band's last few hits, which
+//! the draw reads to light what they reach. A hit lights in its band's
+//! colour now, and the draw carries old matter from the band's colour it
+//! was laid in to the band's colour now, so a new cover's colours reach the
+//! matter of the last track as they ease in, without a pop.
 
 use crate::mode::{MAX_EMITTERS, MAX_JETS};
 
@@ -56,7 +60,6 @@ pub struct Glow {
 struct Hit {
     at: f64,
     strength: f32,
-    ab: [f32; 2],
 }
 
 /// Each band's hits and what tells one.
@@ -71,8 +74,6 @@ pub struct Hits {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Bands {
     pub energy: [f32; MAX_JETS],
-    /// Each band's colour as Oklab's a and b.
-    pub ab: [[f32; 2]; MAX_JETS],
     /// A kick's strength the step it fires, else 0.
     pub kick: f32,
     /// A hit on the kit's.
@@ -118,30 +119,33 @@ impl Hits {
             let slot = (0..HITS)
                 .min_by(|&x, &y| faint(&self.hits[b][x]).total_cmp(&faint(&self.hits[b][y])))
                 .unwrap_or(0);
-            self.hits[b][slot] = Hit {
-                at: now,
-                strength,
-                ab: bands.ab[b],
-            };
+            self.hits[b][slot] = Hit { at: now, strength };
         }
 
         strongest
     }
 
     /// The draw's view of every jet's band's hits, `HITS` to a jet: x
-    /// seconds of the music's clock since it, y its strength, zw its colour.
-    pub fn uniform(&self, bands: &[usize; MAX_EMITTERS], now: f64) -> Vec<[f32; 4]> {
+    /// seconds of the music's clock since it, y its strength, zw its band's
+    /// colour now, of `ab` by band.
+    pub fn uniform(
+        &self,
+        bands: &[usize; MAX_EMITTERS],
+        ab: &[[f32; 2]; MAX_JETS],
+        now: f64,
+    ) -> Vec<[f32; 4]> {
         let mut out = vec![[0.0; 4]; MAX_EMITTERS * HITS];
         for (jet, &band) in bands.iter().enumerate() {
-            for (k, hit) in self.hits[band.min(MAX_JETS - 1)].iter().enumerate() {
+            let band = band.min(MAX_JETS - 1);
+            for (k, hit) in self.hits[band].iter().enumerate() {
                 if hit.strength <= 0.0 {
                     continue;
                 }
                 out[jet * HITS + k] = [
                     ((now - hit.at) as f32).max(0.0),
                     hit.strength,
-                    hit.ab[0],
-                    hit.ab[1],
+                    ab[band][0],
+                    ab[band][1],
                 ];
             }
         }
@@ -167,7 +171,6 @@ mod tests {
     fn bands(energy: f32) -> Bands {
         Bands {
             energy: [energy; MAX_JETS],
-            ab: [[0.1, -0.05]; MAX_JETS],
             ..Bands::default()
         }
     }
@@ -186,7 +189,7 @@ mod tests {
         }
 
         let jets = [3; MAX_EMITTERS];
-        let view = hits.uniform(&jets, 1.1);
+        let view = hits.uniform(&jets, &[[0.1, -0.05]; MAX_JETS], 1.1);
         let live: Vec<_> = view[..HITS].iter().filter(|h| h[1] > 0.0).collect();
         assert_eq!(live.len(), 1);
         assert!((live[0][0] - 1.0).abs() < 1e-5);
@@ -203,7 +206,7 @@ mod tests {
 
         let mut jets = [0; MAX_EMITTERS];
         jets[1] = 5;
-        let view = hits.uniform(&jets, 0.5);
+        let view = hits.uniform(&jets, &[[0.0; 2]; MAX_JETS], 0.5);
         assert!(view[..HITS].iter().any(|h| h[1] > 0.0));
         assert!(view[HITS..2 * HITS].iter().all(|h| h[1] == 0.0));
     }

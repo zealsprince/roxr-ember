@@ -1,73 +1,59 @@
-//! The blasts: explosions at random points in the volume, set off by hits.
-//! Each blast is three things at once: a pressure shell the sim puts into the
-//! velocity field at its centre, which shoves the gas already there outward,
-//! so older blasts are torn and pushed by new ones; a short-lived cluster of
-//! jets firing outward from its centre, taken from the scene's pool of
-//! emitters, whose gas burns white at the core and cools through the look's
-//! colours into dark smoke; and a fireball of heat the sim holds at the
-//! centre while it grows.
+//! The nebula's blasts: rare explosions inside the web, set off by hits.
+//! Each is a pressure shell the sim puts into the velocity field at its
+//! centre, which shoves the gas and the web's matter outward, and a fireball
+//! of heat the sim holds at the centre while it grows. The runners it sends
+//! through the web are the nebula's (`nebula.rs`).
 //!
-//! A blast is a rare event: only a strong hit sets one off, the drop or a big
-//! accent, one at a time and a few seconds apart at the most, so a busy track
-//! gives one every few seconds and a quiet one almost none. The band sets its
-//! colour and the hit's strength its size: the bass throws large slow ones,
-//! the highs small sharp ones. Its age runs on the music's clock, so its
-//! smoke hangs in a lull; what sets one off is heard on the wall's time. On
+//! A blast is a single event: only a strong hit sets one off, the drop or a
+//! big accent, one at a time and several seconds apart at the most, so a
+//! busy track gives one every so often and a quiet one none. The band sets
+//! its colour and the hit's strength its size: the bass throws large slow
+//! ones, the highs small sharp ones. Its age runs on the music's clock, so
+//! it hangs in a lull; what sets one off is heard on the wall's time. On
 //! the CPU alone, so it's tested without a GPU.
 
 use glam::Vec3;
 
-use crate::hand::Touch;
-use crate::mode::MAX_EMITTERS;
-
 /// The slices of the spectrum, one a band's blasts.
 pub const BANDS: usize = 12;
 
-/// The most blasts alive at once, burning or only pushing. A thirteenth
-/// takes the place of the oldest.
+/// The most blasts alive at once, burning or only pushing. Another takes
+/// the place of the oldest.
 pub const MOST: usize = 12;
 
-/// How many jets a blast fires, at the bass and at the top of the spectrum.
-/// Down at the bass, a big blast is a few thick tongues; up at the highs, a
-/// small one is a spiky star.
-const JETS: (usize, usize) = (5, 8);
-/// The fewest jets a blast gets when the pool is crowded: past this, a new
-/// blast takes the oldest blast's jets instead of starving.
-const FEWEST: usize = 3;
-
-/// How long a blast's jets fire, at the bass and at the top, in seconds, at
-/// a full hit. Up, the tongues run long; down, a flash.
-const FIRE: (f32, f32) = (0.55, 0.22);
 /// How long its fireball burns and its shell pushes, to 1/e in seconds, at
 /// the bass and the top.
 const BURN: (f32, f32) = (0.6, 0.25);
 /// How large a full hit's fireball grows, in sides, at the bass and the top.
 /// Up, a kick fills a third of the frame; down, they're pops.
-const SIZE: (f32, f32) = (0.14, 0.05);
-/// How fast a full hit's jets fire, in sides a second, at the bass and the
-/// top: the highs are sharper and quicker, the bass heavier.
-const SPEED: (f32, f32) = (0.55, 0.85);
+const SIZE: (f32, f32) = (0.06, 0.03);
 
 /// How hard a blast's shell pushes at its start, as divergence a second at
 /// a full hit. A flare throws a jet's root out at 30; up, a blast shoves the
-/// whole volume; down, it only burns.
+/// whole web; down, it only burns.
 const PUSH: f32 = 140.0;
 
 /// The gust a band has to reach to set a blast off, the shortest gap
 /// between any two blasts, in seconds of the wall's time, and how hard a
 /// rise gusts: as the sim's own gust, a rise in the band. Down on the first
-/// two, blasts come thick and fast and stop being events.
-const GUST_ON: f32 = 0.65;
-const GAP: f32 = 3.0;
+/// two, blasts come thick and fast and stop being events: at 0.65 and 3 s
+/// a drop went off every three seconds and read as the scene's weather.
+const GUST_ON: f32 = 0.75;
+const GAP: f32 = 9.0;
 const GUST_RISE: f32 = 0.25;
 const GUST_TIME: f32 = 0.3;
 /// How hard a kick has to be to set the bass off, and a hit on the kit the
 /// top: a hard one, not every kick of a four on the floor.
-const KICK_ON: f32 = 0.7;
+const KICK_ON: f32 = 0.85;
 
 /// The weakest blast, against a full hit: below it a gust sets nothing off,
 /// so only a strong hit in loud music goes off.
-const WEAKEST: f32 = 0.45;
+const WEAKEST: f32 = 0.55;
+
+/// How much of the spectrum has to be sounding at once, as the bands' mean
+/// loudness, for a hit to set a blast off: a drop or a full accent, not a
+/// lone piano note however hard it's struck.
+const FULL: f32 = 0.4;
 
 /// How far through its burn the last blast has to be before another can go
 /// off, so they come one at a time.
@@ -75,7 +61,7 @@ const ONE_AT_A_TIME: f32 = 1.5;
 
 /// How far from the middle blasts land, in sides, at the most. They stay
 /// inside the fade, where there's room for the fireball.
-const REACH: f32 = 0.27;
+const REACH: f32 = 0.3;
 
 /// One blast.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -83,15 +69,10 @@ pub struct Blast {
     pub centre: Vec3,
     /// Seconds since it went off.
     pub age: f32,
-    /// Its band, 0..BANDS, and its place along the spectrum.
+    /// Its band, 0..BANDS.
     pub band: usize,
     /// How hard it went off, 0..1 and a little over for a hard hit.
     pub strength: f32,
-    /// Its own number, which picks its jets' ways.
-    pub seed: u32,
-    /// The first of its jets in the pool, and how many it holds there.
-    pub first: usize,
-    pub jets: usize,
 }
 
 impl Blast {
@@ -105,24 +86,14 @@ impl Blast {
         self.band as f32 / (BANDS - 1) as f32
     }
 
-    /// How long its jets fire, in seconds.
-    pub fn fire(&self) -> f32 {
-        lerp(FIRE, self.high()) * (0.5 + 0.5 * self.strength.min(1.0))
-    }
-
     /// How long its shell and fireball last, to 1/e in seconds.
     pub fn burn(&self) -> f32 {
         lerp(BURN, self.high())
     }
 
-    /// Whether its jets still fire.
-    pub fn firing(&self) -> bool {
-        self.age < self.fire()
-    }
-
     /// Whether anything of it is left for the sim to do.
     pub fn alive(&self) -> bool {
-        self.age < 4.0 * self.burn() || self.firing()
+        self.age < 4.0 * self.burn()
     }
 
     /// How far its fireball has grown, in sides: fast at first, slowing as
@@ -143,28 +114,6 @@ impl Blast {
         // cools by itself, carried and torn by the flow.
         let held = 1.0 - smoothstep(0.5 * self.burn(), self.burn(), self.age);
         1.8 * self.strength.min(1.2) * held
-    }
-
-    /// Its jets' speed, in sides a second, and how much of it is left as
-    /// they burn out.
-    pub fn speed(&self) -> f32 {
-        let left = 1.0 - (self.age / self.fire()).clamp(0.0, 1.0);
-        lerp(SPEED, self.high()) * (0.5 + 0.5 * self.strength.min(1.2)) * (0.3 + 0.7 * left)
-    }
-
-    /// The way its jet `k` fires: spread over the sphere by the golden
-    /// spiral, turned by its seed, so no two blasts fire the same star.
-    pub fn way(&self, k: usize) -> Vec3 {
-        let n = self.jets.max(1) as f32;
-        let z = 1.0 - 2.0 * (k as f32 + 0.5) / n;
-        let around = k as f32 * 2.399_963 + self.seed as f32 * 0.618;
-        let ring = (1.0 - z * z).max(0.0).sqrt();
-        let way = Vec3::new(ring * around.cos(), z, ring * around.sin());
-        // A turn of the whole star by the seed, so the poles aren't always
-        // up and down.
-        let tilt = jitter(self.seed ^ 0x9e37) * 1.2;
-        let q = glam::Quat::from_euler(glam::EulerRot::XYZ, tilt.x, tilt.y, tilt.z);
-        q * way
     }
 }
 
@@ -205,7 +154,8 @@ pub struct Hearing {
     pub high: f32,
     /// Whether music plays: paused, nothing goes off.
     pub playing: bool,
-    pub touch: Touch,
+    /// Where the pointer sets one off this step, if it does.
+    pub at: Option<Vec3>,
 }
 
 #[derive(Clone, Debug)]
@@ -245,13 +195,18 @@ impl Blasts {
             blast.age += dt;
         }
         self.blasts.retain(Blast::alive);
-        self.free_jets();
         self.since += wall;
 
         // One at a time: the last has to have mostly burnt before the next.
         let busy = self.blasts.iter().any(|b| b.age < ONE_AT_A_TIME * b.burn());
 
         let open = hearing.open.clamp(0.0, 1.0);
+        let full = hearing
+            .energy
+            .iter()
+            .map(|e| e.clamp(0.0, 1.0))
+            .sum::<f32>()
+            / BANDS as f32;
         let mut best: Option<(usize, f32)> = None;
         for k in 0..BANDS {
             let energy = hearing.energy[k].clamp(0.0, 1.0);
@@ -260,7 +215,7 @@ impl Blasts {
             self.gust[k] =
                 (self.gust[k] * (-wall / GUST_TIME).exp()).max((rise * GUST_RISE).min(1.0));
 
-            if !hearing.playing || busy || self.since < GAP {
+            if !hearing.playing || busy || self.since < GAP || full < FULL {
                 continue;
             }
             let kicked =
@@ -295,13 +250,13 @@ impl Blasts {
             self.go_off(k, strength, None);
         }
 
-        // A click sets one off where it lands, in the loudest band.
-        let touch = &hearing.touch;
-        if touch.sparks > 0.0 && touch.reach > 0.0 {
+        // The pointer sets one off where it says, in the loudest band.
+        if let Some(point) = hearing.at {
             let loudest = (0..BANDS)
                 .max_by(|&a, &b| self.energy[a].total_cmp(&self.energy[b]))
                 .unwrap_or(0);
-            let point = touch.point.clamp(Vec3::splat(-REACH), Vec3::splat(REACH));
+            let point = point.clamp(Vec3::splat(-REACH), Vec3::splat(REACH));
+            self.since = 0.0;
             self.go_off(loudest, 0.9, Some(point));
         }
     }
@@ -326,74 +281,12 @@ impl Blasts {
             self.blasts.remove(0);
         }
         self.fresh += strength;
-        let wanted = (JETS.0 as f32 + (JETS.1 - JETS.0) as f32 * high).round() as usize;
-        let mut blast = Blast {
+        self.blasts.push(Blast {
             centre,
             age: 0.0,
             band,
             strength,
-            seed,
-            first: 0,
-            jets: 0,
-        };
-        self.place_jets(&mut blast, wanted);
-        self.blasts.push(blast);
-    }
-
-    /// Finds `wanted` jets in a row in the pool for `blast`: free ones, or
-    /// fewer when the pool is crowded, or the oldest firing blast's.
-    fn place_jets(&mut self, blast: &mut Blast, wanted: usize) {
-        let mut used = [false; MAX_EMITTERS];
-        for b in self.blasts.iter().filter(|b| b.firing()) {
-            for slot in used.iter_mut().skip(b.first).take(b.jets) {
-                *slot = true;
-            }
-        }
-
-        // The longest free run, from the start.
-        let (mut best, mut best_len, mut run_start, mut run_len) = (0, 0, 0, 0);
-        for (i, &u) in used.iter().enumerate() {
-            if u {
-                run_len = 0;
-                run_start = i + 1;
-            } else {
-                run_len += 1;
-                if run_len > best_len {
-                    best = run_start;
-                    best_len = run_len;
-                }
-                if best_len >= wanted {
-                    break;
-                }
-            }
-        }
-
-        if best_len >= FEWEST.min(wanted) {
-            blast.first = best;
-            blast.jets = wanted.min(best_len);
-            return;
-        }
-
-        // Crowded: the oldest firing blast gives up its jets to the new one.
-        if let Some(oldest) = self
-            .blasts
-            .iter_mut()
-            .filter(|b| b.firing())
-            .min_by(|a, b| b.age.total_cmp(&a.age))
-        {
-            blast.first = oldest.first;
-            blast.jets = oldest.jets.min(wanted);
-            oldest.jets = 0;
-        }
-    }
-
-    /// A blast whose jets have stopped gives its slots back.
-    fn free_jets(&mut self) {
-        for blast in &mut self.blasts {
-            if !blast.firing() {
-                blast.jets = 0;
-            }
-        }
+        });
     }
 
     /// How hard the blasts set off on the last step went, summed: 0 when
@@ -406,18 +299,13 @@ impl Blasts {
         &self.blasts
     }
 
-    /// Every jet in the pool this step: the blast that holds it and which of
-    /// its jets it is, or none for a free one.
-    pub fn pool(&self) -> [Option<(usize, usize)>; MAX_EMITTERS] {
-        let mut pool = [None; MAX_EMITTERS];
-        for (b, blast) in self.blasts.iter().enumerate() {
-            for k in 0..blast.jets {
-                if let Some(slot) = pool.get_mut(blast.first + k) {
-                    *slot = Some((b, k));
-                }
-            }
-        }
-        pool
+    /// The blast set off last, for the scene to land where it likes.
+    pub fn newest(&self) -> Option<&Blast> {
+        self.blasts.last()
+    }
+
+    pub fn newest_mut(&mut self) -> Option<&mut Blast> {
+        self.blasts.last_mut()
     }
 }
 
@@ -438,8 +326,10 @@ mod tests {
     #[test]
     fn a_hit_sets_its_band_off_and_it_burns_out() {
         let mut blasts = Blasts::default();
-        let mut hearing = loud();
-        // Longer than a band's gap, so the first hit isn't held off.
+        let mut hearing = Hearing {
+            energy: [0.5; BANDS],
+            ..loud()
+        };
         for _ in 0..(2.0 * GAP * 60.0) as usize {
             blasts.advance(&hearing, DT, DT);
         }
@@ -449,7 +339,6 @@ mod tests {
         assert_eq!(blasts.blasts().len(), 1);
         let blast = blasts.blasts()[0];
         assert_eq!(blast.band, 6);
-        assert!(blast.jets >= FEWEST && blast.firing());
         assert!(blast.centre.length() <= REACH * 1.01, "{blast:?}");
 
         for _ in 0..60 * 4 {
@@ -465,17 +354,9 @@ mod tests {
             age: 1.0,
             band,
             strength: 1.0,
-            seed: 1,
-            first: 0,
-            jets: 5,
         };
         assert!(at(0).radius() > 1.8 * at(11).radius());
         assert!(at(0).burn() > at(11).burn());
-        let fresh = |band| Blast {
-            age: 0.0,
-            ..at(band)
-        };
-        assert!(fresh(11).speed() > fresh(0).speed());
     }
 
     #[test]
@@ -505,35 +386,7 @@ mod tests {
     }
 
     #[test]
-    fn a_drop_shares_the_pool_and_no_jet_is_held_twice() {
-        let mut blasts = Blasts::default();
-        let mut hearing = loud();
-        for step in 0..60 * 20u32 {
-            hearing.energy = std::array::from_fn(|k| {
-                if (step + k as u32 * 3) % 24 < 2 {
-                    1.0
-                } else {
-                    0.1
-                }
-            });
-            hearing.kick = if step.is_multiple_of(15) { 1.0 } else { 0.0 };
-            hearing.high = if step.is_multiple_of(7) { 1.0 } else { 0.0 };
-            blasts.advance(&hearing, DT, DT);
-
-            let mut held = [0; MAX_EMITTERS];
-            for b in blasts.blasts() {
-                assert!(b.first + b.jets <= MAX_EMITTERS, "{b:?}");
-                for slot in held.iter_mut().skip(b.first).take(b.jets) {
-                    *slot += 1;
-                }
-            }
-            assert!(held.iter().all(|&h| h <= 1), "{held:?}");
-            assert!(blasts.blasts().len() <= MOST);
-        }
-    }
-
-    #[test]
-    fn a_busy_track_sets_one_off_every_few_seconds_at_most() {
+    fn a_busy_track_sets_one_off_every_several_seconds_at_most() {
         let mut blasts = Blasts::default();
         let mut hearing = loud();
         let mut gone_off = 0;
@@ -544,7 +397,7 @@ mod tests {
                 if (step + k as u32 * 5) % 15 < 3 {
                     1.0
                 } else {
-                    0.2
+                    0.4
                 }
             });
             hearing.kick = if step.is_multiple_of(30) { 1.0 } else { 0.0 };
@@ -552,31 +405,41 @@ mod tests {
             blasts.advance(&hearing, DT, DT);
             if blasts.fresh() > 0.0 {
                 gone_off += 1;
-                // Never two at once.
                 let young = blasts.blasts().iter().filter(|b| b.age < b.burn()).count();
                 assert_eq!(young, 1);
             }
         }
-        assert!((5..=20).contains(&gone_off), "{gone_off}");
+        assert!((4..=7).contains(&gone_off), "{gone_off}");
     }
 
     #[test]
-    fn every_jet_of_a_blast_fires_a_way_of_its_own() {
-        let blast = Blast {
-            centre: Vec3::ZERO,
-            age: 0.0,
-            band: 3,
-            strength: 1.0,
-            seed: 77,
-            first: 0,
-            jets: 6,
-        };
-        let ways: Vec<Vec3> = (0..6).map(|k| blast.way(k)).collect();
-        for (i, a) in ways.iter().enumerate() {
-            assert!((a.length() - 1.0).abs() < 1e-4);
-            for b in &ways[i + 1..] {
-                assert!(a.dot(*b) < 0.9, "{a} {b}");
+    fn a_lone_note_sets_nothing_off_however_hard() {
+        let mut blasts = Blasts::default();
+        let mut hearing = loud();
+        for step in 0..60 * 60u32 {
+            hearing.energy = [0.05; BANDS];
+            if step % 50 < 3 {
+                hearing.energy[(step / 50) as usize % BANDS] = 1.0;
             }
+            blasts.advance(&hearing, DT, DT);
         }
+        assert!(blasts.blasts().is_empty());
+    }
+
+    #[test]
+    fn the_pointer_sets_one_off_where_it_says() {
+        let mut blasts = Blasts::default();
+        let hearing = Hearing {
+            at: Some(Vec3::new(0.1, -0.05, 0.2)),
+            ..loud()
+        };
+        blasts.advance(&hearing, DT, DT);
+        assert_eq!(blasts.blasts().len(), 1);
+        assert!(
+            blasts.blasts()[0]
+                .centre
+                .distance(Vec3::new(0.1, -0.05, 0.2))
+                < 1e-6
+        );
     }
 }

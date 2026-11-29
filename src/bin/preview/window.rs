@@ -98,7 +98,7 @@ impl ApplicationHandler for App {
                             .unwrap_or(0);
                         state.set_mode(all[(at + 1) % all.len()]);
                     }
-                    // 1 to 9 pick the first nine modes and 0 the tenth.
+                    // 1 to 9 pick a mode.
                     Key::Character(c) => {
                         let picked = c
                             .parse::<usize>()

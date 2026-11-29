@@ -65,11 +65,17 @@ const FOLLOW_SHARE: f32 = 0.7;
 const FOLLOW_EASE: f32 = 1.4;
 
 /// How far either side of the middle a front view keeps in frame across the
-/// picture's width, in sides, and how high above the centre it aims. The
-/// eye comes as close as that allows, so a wide pane fills with the row and
-/// a square or tall one steps back to keep it whole.
-const FRONT_WIDTH: f32 = 0.52;
-const FRONT_AIM: f32 = -0.03;
+/// picture's width, in sides: the row's ends and a little dark. The eye
+/// comes as close as that allows, so a wide pane fills with the row and a
+/// square or tall one steps back to keep it whole. At 0.52 the row took
+/// half a wide frame's width and its columns a fifth of its height.
+const FRONT_WIDTH: f32 = 0.37;
+/// Where a front view sets the row's floor, as a share of the way from the
+/// middle of the picture to its bottom, and the floor's height in sides. It
+/// aims as high as that puts the floor, so the columns stand from the
+/// bottom edge and fill the picture's height whatever its shape.
+const FRONT_FLOOR: f32 = 0.72;
+const FRONT_FLOOR_AT: f32 = -0.27;
 
 /// How low a wide view rides over the middle, in a wide picture and a tall
 /// one, in radians, and how far either side of the middle it keeps across
@@ -105,16 +111,6 @@ const INSIDE_AIM: f32 = 0.2;
 const NEAR_DISTANCE: f32 = 0.6;
 const NEAR_PITCH: f32 = 0.28;
 
-/// How far out a view round a compact body sits, and how high, in radians.
-/// Up on the first, the body sits small in the dark.
-const AROUND_DISTANCE: f32 = 0.5;
-const AROUND_PITCH: f32 = 0.45;
-/// How much of the body's offset from the middle a view round it follows.
-/// The body keeps near the middle, so half keeps it centred without the
-/// camera trailing a lap behind its turns; at 1 the frame swung after
-/// every fold.
-const AROUND_SHARE: f32 = 0.5;
-
 /// How far either side of the middle a funnel view keeps across the width,
 /// in sides: the whirlpool's rim and a little of its spray. Its slant over
 /// the whirlpool in a wide picture and in a tall one, in radians: steeper in
@@ -129,16 +125,6 @@ const FUNNEL_SWAY: f32 = 0.45;
 /// as a flat disc.
 const FUNNEL_PERIOD: f32 = 90.0;
 const FUNNEL_AIM: f32 = -0.05;
-
-/// A roam round the blasts: how far out it sits, how far that breathes in
-/// and out as a share of it and over how many seconds, and how high it rides
-/// and how far that swings, in radians. In close, the fireballs fill the
-/// frame and the smoke passes the lens; out, the whole volume's blasts show.
-const ROAM_DISTANCE: f32 = 0.72;
-const ROAM_BREATH: (f32, f32) = (0.2, 63.0);
-const ROAM_PITCH: (f32, f32) = (0.3, 0.3);
-/// How much faster than the idle turn a roam goes round.
-const ROAM_TURN: f32 = 1.3;
 
 /// A drag across the whole target turns the orbit this far, in radians.
 const DRAG_YAW: f32 = TAU * 0.6;
@@ -373,8 +359,10 @@ impl Camera {
 
         let aim = match self.view {
             View::Follow => self.follow * FOLLOW_SHARE,
-            View::Around => self.follow * AROUND_SHARE,
-            View::Front => Vec3::Y * FRONT_AIM,
+            View::Front => {
+                let half = self.fit(FRONT_WIDTH) * (self.fov() * 0.5).tan();
+                Vec3::Y * (FRONT_FLOOR_AT + FRONT_FLOOR * half)
+            }
             View::Funnel => Vec3::Y * FUNNEL_AIM,
             _ => Vec3::ZERO,
         };
@@ -424,11 +412,6 @@ impl Camera {
                 let pitch = (NEAR_PITCH + bob + self.offset.y).clamp(-PITCH_LIMIT, PITCH_LIMIT);
                 (self.turn + self.offset.x, pitch)
             }
-            View::Around => {
-                let bob = 2.0 * BOB * (self.clock * BOB_RATE * 0.5 * TAU).sin();
-                let pitch = (AROUND_PITCH + bob + self.offset.y).clamp(-PITCH_LIMIT, PITCH_LIMIT);
-                (self.turn + self.offset.x, pitch)
-            }
             View::Funnel => {
                 let sway = FUNNEL_SWAY * (self.clock * TAU / FUNNEL_PERIOD).sin();
                 let tall = ((1.0 - self.aspect) / 0.5).clamp(0.0, 1.0);
@@ -436,11 +419,6 @@ impl Camera {
                 let bob = BOB * (self.clock * BOB_RATE * TAU).sin();
                 let pitch = (slant + bob + self.offset.y).clamp(-PITCH_LIMIT, PITCH_LIMIT);
                 (sway + self.offset.x, pitch)
-            }
-            View::Roam => {
-                let swing = ROAM_PITCH.1 * (self.clock * TAU / 47.0).sin();
-                let pitch = (ROAM_PITCH.0 + swing + self.offset.y).clamp(-PITCH_LIMIT, PITCH_LIMIT);
-                (self.turn * ROAM_TURN + self.offset.x, pitch)
             }
             View::Orbit | View::Follow | View::Drift => {
                 let bob = 2.0 * BOB * (self.clock * BOB_RATE * 0.5 * TAU).sin();
@@ -470,10 +448,6 @@ impl Camera {
             View::Follow => FOLLOW_DISTANCE,
             View::Drift => DRIFT_DISTANCE,
             View::Near => NEAR_DISTANCE,
-            View::Around => AROUND_DISTANCE,
-            View::Roam => {
-                ROAM_DISTANCE * (1.0 + ROAM_BREATH.0 * (self.clock * TAU / ROAM_BREATH.1).sin())
-            }
             View::Inside => 0.0,
         } * self.zoom
             * if self.calm { CALM_DISTANCE } else { 1.0 };
@@ -607,8 +581,6 @@ impl View {
             View::Drift => (0.5, 1.4),
             View::Wide => (0.5, 1.6),
             View::Near => (0.5, 1.5),
-            View::Around => (0.5, 1.6),
-            View::Roam => (0.45, 1.5),
             // As a multiple of the field of view: in, a telephoto down the
             // field; out, a wide sweep of it.
             View::Inside => (0.55, 1.6),

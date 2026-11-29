@@ -76,31 +76,20 @@ const INK_HUES: [f32; STOPS] = [
     30.0, 20.0, 10.0, 355.0, 330.0, 290.0, 265.0, 250.0, 230.0, 210.0, 190.0, 175.0,
 ];
 
-/// The loom is neon tubing in every colour, laid across its width from red
-/// for the bass round the wheel to magenta for the highs, so the band reads
-/// as a spectrum edge to edge.
-const LOOM_HUES: [f32; STOPS] = [
-    25.0, 50.0, 75.0, 105.0, 140.0, 175.0, 200.0, 230.0, 260.0, 290.0, 320.0, 350.0,
-];
 /// The circuit is a lit board: red and amber traces for the bass, gold and
 /// green through the middle, cyan and electric blue for the highs.
 const CIRCUIT_HUES: [f32; STOPS] = [
     30.0, 45.0, 65.0, 85.0, 110.0, 135.0, 150.0, 165.0, 185.0, 200.0, 225.0, 250.0,
 ];
-/// The fibres are copper and silver: warm metal for the bass, cool blue
-/// glass for the highs, both pale, see [`FIBRE_CHROMA`].
-const FIBRE_HUES: [f32; STOPS] = [
-    60.0, 65.0, 70.0, 75.0, 80.0, 90.0, 200.0, 215.0, 230.0, 245.0, 255.0, 265.0,
+/// The nebula is an emission nebula's: hydrogen's deep red and rose for the
+/// bass, through magenta and violet, to oxygen's teal and cyan at the top,
+/// and a little pale, see [`NEBULA_CHROMA`].
+const NEBULA_HUES: [f32; STOPS] = [
+    20.0, 8.0, 355.0, 340.0, 322.0, 302.0, 282.0, 258.0, 232.0, 208.0, 190.0, 175.0,
 ];
-/// The blasts are fire: gold and orange for the bass, red and crimson
-/// through the middle, magenta and a hot blue-violet at the top, as burning
-/// metals colour a flame.
-const BLAST_HUES: [f32; STOPS] = [
-    75.0, 62.0, 50.0, 40.0, 30.0, 22.0, 12.0, 0.0, 345.0, 325.0, 295.0, 270.0,
-];
-/// How much of the chroma sRGB holds the fibres' own colours take. Down,
-/// they go to silver and pale gold; at 1, as vivid as the other modes'.
-const FIBRE_CHROMA: f32 = 0.6;
+/// How much of the chroma sRGB holds the nebula's own colours take. Down,
+/// it goes to smoke and pearl; at 1, as vivid as the other modes'.
+const NEBULA_CHROMA: f32 = 0.75;
 
 /// The ground the ink lies on with no theme to take one from: a deep slate,
 /// dark enough that the lit plumes read as smoke, blue enough that it isn't
@@ -357,13 +346,11 @@ impl Look {
             Mode::Rings => RING_HUES,
             Mode::Head => HEAD_HUES,
             Mode::Ink => INK_HUES,
-            Mode::Loom => LOOM_HUES,
             Mode::Circuit => CIRCUIT_HUES,
-            Mode::Fibres => FIBRE_HUES,
-            Mode::Blasts => BLAST_HUES,
+            Mode::Nebula => NEBULA_HUES,
         };
-        let chroma = if mode == Mode::Fibres {
-            FIBRE_CHROMA
+        let chroma = if mode == Mode::Nebula {
+            NEBULA_CHROMA
         } else {
             1.0
         };

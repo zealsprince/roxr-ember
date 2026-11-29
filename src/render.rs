@@ -110,6 +110,12 @@ const FLASH_BLOOM: f32 = 0.06;
 /// a blast whites out the frame for its moment; down, it's a kick's flash.
 const BLAST_FLASH: f32 = 3.0;
 
+/// How long the matter of a scene that keeps its birth heat takes to follow
+/// its band's colour when the colours change, to 1/e in seconds, on top of
+/// the look's own easing. Up, a track change drifts slowly to its colours;
+/// down, it follows the look's one second.
+const RECOLOUR_EASE: f32 = 2.5;
+
 // Lit smoke, the ink's. Each says what an eye sees change.
 
 /// How quickly ink blocks light, per unit of density. Up, the plumes go
@@ -407,7 +413,7 @@ struct Depth {
 /// What the focus sits on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Subject {
-    /// The orb, the head or the loom the sim centres on.
+    /// The orb or the head the sim centres on.
     Body,
     /// The jets, by how loud each is: where the music is happening.
     Jets,
@@ -595,35 +601,6 @@ impl Style {
                 },
                 ..shared
             },
-            // Neon tubing: each strand's end white-hot, the strands heavy
-            // enough that one alone reads as a line, the shoulder keeping
-            // the band's colours told apart where its folds pile up, and the
-            // knee sinking the faint scatter between them.
-            Mode::Loom => Style {
-                roots: Roots::Jets,
-                // The focus on the lead, the loom's far folds and anything
-                // that swings past the lens softening. The camera is close,
-                // so the loom's own depth is shallow; down, it's all sharp.
-                depth: Some(Depth {
-                    subject: Subject::Body,
-                    aperture: 0.04,
-                }),
-                // The camera sits close round the loom, inside the shared
-                // near fade, which hid the glow round its lead.
-                near: (0.05, 0.15),
-                particles: 2.2,
-                shoulder: 1.0,
-                knee: 1.0,
-                white: 0.35,
-                bloom: 1.2,
-                // On paper, ruled lines of dye, the lead's end the deepest.
-                print: Print {
-                    ink: 2.4,
-                    bleed: 0.35,
-                    ..Print::SHARED
-                },
-                ..shared
-            },
             // Thin bright traces in the dark, seen from among them: the
             // field round the eye repeats, the far traces fade into it, and
             // a trace still being laid burns at its head. On paper, fine
@@ -659,29 +636,31 @@ impl Style {
                 },
                 ..shared
             },
-            // Fine strings: high contrast and little bloom, so a fibre stays
-            // a line and doesn't melt into a glow; the knee sinks the loose
-            // scatter so only threads show, and the highs make them glint
-            // along their length.
-            Mode::Fibres => Style {
+            // A web of fine strands in the dark: soft, the shoulder keeping
+            // the bands' colours where strands pile up at a node, the knee
+            // sinking the loose scatter, and a lens that softens the near
+            // strands into wide faint glows and keeps the far ones fine.
+            Mode::Nebula => Style {
                 roots: Roots::None,
-                // The focus on the middle of the strings, those nearer and
-                // further softening, as a macro lens sees thread.
                 depth: Some(Depth {
                     subject: Subject::Ahead(0.6),
-                    aperture: 0.04,
+                    aperture: 0.035,
                 }),
-                particles: 1.1,
-                knee: 1.2,
-                shoulder: 1.2,
-                white: 0.6,
-                bloom: 0.45,
-                veil: 0.5,
-                vignette: 0.3,
-                shimmer: 0.3,
+                near: (0.05, 0.15),
+                particles: 1.5,
+                shoulder: 1.0,
+                knee: 0.8,
+                white: 0.5,
+                bloom: 1.2,
+                veil: 0.6,
+                // The blast's fireball is the gas's own glow: a short hot
+                // core, the flash doing the rest. At 1.4 it hung over the web
+                // as a soft disc for a couple of seconds.
+                emission: 0.8,
+                albedo: 0.25,
                 print: Print {
-                    ink: 2.2,
-                    bleed: 0.25,
+                    ink: 2.3,
+                    bleed: 0.3,
                     ..Print::SHARED
                 },
                 ..shared
@@ -696,28 +675,6 @@ impl Style {
                 vignette: 0.15,
                 // The plumes have the volume nearly to its faces.
                 fade: (0.42, 0.49),
-                ..shared
-            },
-            // Fire: the gas's own glow is the fireball, so it burns hotter
-            // than any other scene's and blooms, and the jets' roots burn
-            // white as they leave the blast's heart.
-            Mode::Blasts => Style {
-                roots: Roots::Jets,
-                // Smoke is soot: it scatters little and shows dark against
-                // the fire behind it.
-                albedo: 0.25,
-                emission: 1.8,
-                bloom: 1.0,
-                white: 1.3,
-                // The fire is the gas's own glow; the particles only draw the
-                // fireball's torn skin and the jets' tongues over it. Heavier,
-                // they read as tissue.
-                particles: 0.45,
-                veil: 0.3,
-                print: Print {
-                    bleed: 0.5,
-                    ..Print::SHARED
-                },
                 ..shared
             },
         }
@@ -773,6 +730,7 @@ struct Params {
     burn_look: [f32; 4],
     hits: [[f32; 4]; MAX_EMITTERS * crate::glow::HITS],
     hues: [[f32; 4]; crate::theme::STOPS],
+    bands: [[f32; 4]; MAX_EMITTERS],
 }
 
 /// A 2D image a pass writes and later passes sample.
@@ -1273,6 +1231,10 @@ pub struct Render {
     resting: bool,
     /// A blast's flash, the strength of the blasts set off this step.
     blast: f32,
+    /// Each jet's band's colour now as the sim has it, and as the draw
+    /// carries old matter over to it, eased, both as Oklab's a and b.
+    bands_to: [[f32; 2]; MAX_EMITTERS],
+    bands: [[f32; 2]; MAX_EMITTERS],
 
     /// The Depth of Field setting's strength, 0 for off; the focus's
     /// distance along the line of sight, eased after what it's on; and the
@@ -1455,6 +1417,8 @@ impl Render {
             burn: None,
             resting: false,
             blast: 0.0,
+            bands_to: [[0.0; 2]; MAX_EMITTERS],
+            bands: [[0.0; 2]; MAX_EMITTERS],
             depth: 0.0,
             focus_depth: 0.0,
             aperture: 0.0,
@@ -1528,7 +1492,7 @@ impl Render {
         if mode != self.mode && self.frame > 0 {
             let (from, to) = (self.mode.view(), mode.view());
             let inside = from == View::Inside || to == View::Inside;
-            let close = matches!(to, View::Inside | View::Around);
+            let close = matches!(to, View::Inside | View::Near);
             self.change = Some(Change {
                 since: 0.0,
                 dip: if inside { CHANGE_DIP } else { 0.0 },
@@ -1562,6 +1526,7 @@ impl Render {
         self.burn = sim.glow();
         self.resting = sim.resting();
         self.blast = sim.blast_flash();
+        self.bands_to = sim.bands_now();
     }
 
     /// The kicks travelling down the trails as [`crate::sim::Sim::waves`]
@@ -2114,15 +2079,24 @@ impl Render {
 
         // A pulse flashes at once and fades over a few frames. The level
         // rises fast and falls slower.
-        // In Blasts only a blast flashes, and harder, its bloom a short flare
-        // at the instant it goes off; the scene's kicks set nothing off on
-        // their own.
-        let pulse = if self.mode == Mode::Blasts {
+        // In the nebula only a blast flashes, and harder, its bloom a short
+        // flare at the instant it goes off; the scene's kicks set nothing off
+        // on their own.
+        let pulse = if self.mode == Mode::Nebula {
             (self.blast * BLAST_FLASH).clamp(0.0, BLAST_FLASH)
         } else {
             drive.pulse.clamp(0.0, 1.0)
         };
         self.flash = (self.flash * FLASH_DECAY).max(pulse);
+
+        // Old matter takes a new cover's colours over a few seconds, on top
+        // of the look's own second of easing, so a track change never
+        // pops the web or the scaffold to new colours.
+        let ease = 1.0 - (-FRAME / RECOLOUR_EASE).exp();
+        for (now, to) in self.bands.iter_mut().zip(&self.bands_to) {
+            now[0] += (to[0] - now[0]) * ease;
+            now[1] += (to[1] - now[1]) * ease;
+        }
         let level = drive.level.clamp(0.0, 1.0);
         let follow = if level > self.level { 0.5 } else { 0.08 };
         self.level += (level - self.level) * follow;
@@ -2365,6 +2339,7 @@ impl Render {
                 None => [[0.0; 4]; MAX_EMITTERS * crate::glow::HITS],
             },
             hues: self.look.hues(),
+            bands: self.bands.map(|ab| [ab[0], ab[1], 0.0, 0.0]),
         }
     }
 

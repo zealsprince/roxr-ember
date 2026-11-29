@@ -79,19 +79,19 @@ const DROP_EASE: f32 = 0.25;
 
 /// How each scene sits from sparse and calm, 0, to dense and loud, 1. A
 /// change goes to the scene nearest the music's own, give or take the
-/// seed's pick. Ribbons sits between. Fibres and Loom aren't among them:
-/// they're to be replaced, so Auto never goes to them, though either can
-/// still be picked in the Scene setting.
+/// seed's pick. Ribbons sits between, and the nebula on the calm side of
+/// it: a still web that a melody lights note by note reads best in sparse
+/// and middling music, and a dense wall only keeps all of it lit.
 const ENERGY: [(Mode, f32); 9] = [
     (Mode::Rings, 0.15),
     (Mode::Ink, 0.2),
+    (Mode::Nebula, 0.35),
     (Mode::Ribbons, 0.5),
     (Mode::Head, 0.6),
     (Mode::Circuit, 0.7),
     (Mode::Row, 0.75),
     (Mode::Vortex, 0.8),
     (Mode::Jets, 0.85),
-    (Mode::Blasts, 0.95),
 ];
 /// The scenes Auto goes to.
 pub const SCENES: [Mode; ENERGY.len()] = {
@@ -109,10 +109,10 @@ pub const SCENES: [Mode; ENERGY.len()] = {
 /// changes about half as often. And the scenes it never picks there:
 /// Circuit, whose fine tracks flicker under text and whose changes cut to
 /// dark, Row, whose meter stands along the bottom of the frame, where a
-/// backdrop is least sure to show, and Blasts, whose flashes and shoved
-/// smoke under text pull the eye off the panels.
+/// backdrop is least sure to show. The nebula goes off without its blasts
+/// there, a still web lit gently, so it stays among them.
 const CALM_STAY: f32 = 2.0;
-const CALM_SKIPS: [Mode; 3] = [Mode::Circuit, Mode::Row, Mode::Blasts];
+const CALM_SKIPS: [Mode; 2] = [Mode::Circuit, Mode::Row];
 
 /// How far the seed's pick may outweigh the fit, in the same units. Up, the
 /// journey wanders further from the music's mood; zero, it's the nearest
@@ -652,16 +652,14 @@ mod tests {
     }
 
     #[test]
-    fn it_never_goes_to_fibres_or_loom() {
+    fn it_goes_to_every_scene_it_lists_and_no_other() {
         for seed in 0..8 {
             let mut auto = Auto::new(Mode::Jets);
             auto.seed(seed);
             let changes = run(&mut auto, &song(1800.0, 20.0));
             assert!(changes.len() > 10);
             assert!(
-                changes
-                    .iter()
-                    .all(|(_, m)| !matches!(m, Mode::Fibres | Mode::Loom)),
+                changes.iter().all(|(_, m)| SCENES.contains(m)),
                 "{changes:?}"
             );
         }
@@ -779,7 +777,7 @@ mod tests {
 
     #[test]
     fn nothing_changes_while_the_music_is_paused() {
-        let mut auto = Auto::new(Mode::Loom);
+        let mut auto = Auto::new(Mode::Nebula);
         let mut music = song(300.0, 30.0);
         for heard in &mut music {
             heard.playing = false;
@@ -788,7 +786,7 @@ mod tests {
 
         // Paused partway, it carries on from where it was when the music
         // comes back: a pause doesn't count towards the floor.
-        let mut auto = Auto::new(Mode::Loom);
+        let mut auto = Auto::new(Mode::Nebula);
         let played = song(40.0, 30.0);
         assert!(run(&mut auto, &played).is_empty());
         let paused = vec![
@@ -799,13 +797,13 @@ mod tests {
             (600.0 / DT) as usize
         ];
         assert!(run(&mut auto, &paused).is_empty());
-        assert_eq!(auto.scene(), Mode::Loom);
+        assert_eq!(auto.scene(), Mode::Nebula);
         assert!(auto.held < FLOOR);
     }
 
     #[test]
     fn a_new_track_moves_it_on_after_the_track_floor_and_lands_on_a_beat() {
-        let mut auto = Auto::new(Mode::Fibres);
+        let mut auto = Auto::new(Mode::Circuit);
         let mut music = song(TRACK_FLOOR + 12.0, 1000.0);
         let at = music.len() - (10.0 / DT) as usize;
         music[at].track = true;
@@ -820,7 +818,7 @@ mod tests {
         assert!(music[step].hearing.beat, "landed off the beat");
 
         // Too soon after the last change, a new track holds.
-        let mut auto = Auto::new(Mode::Fibres);
+        let mut auto = Auto::new(Mode::Circuit);
         let mut music = song(TRACK_FLOOR - 5.0, 1000.0);
         let at = music.len() - 60;
         music[at].track = true;

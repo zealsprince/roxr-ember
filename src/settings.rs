@@ -418,11 +418,24 @@ mod tests {
         let mut chosen = Chosen::default();
         assert!(chosen.now().auto, "Auto is the default");
 
-        chosen.take(&values(r#"{"mode":"loom"}"#));
-        assert_eq!((chosen.now().auto, chosen.now().mode), (false, Mode::Loom));
+        chosen.take(&values(r#"{"mode":"nebula"}"#));
+        assert_eq!(
+            (chosen.now().auto, chosen.now().mode),
+            (false, Mode::Nebula)
+        );
 
         chosen.take(&values(r#"{"mode":"auto"}"#));
-        assert_eq!((chosen.now().auto, chosen.now().mode), (true, Mode::Loom));
+        assert_eq!((chosen.now().auto, chosen.now().mode), (true, Mode::Nebula));
+
+        // A scene the nebula replaced, saved before it, draws the nebula.
+        for retired in ["loom", "fibres", "blasts"] {
+            let mut chosen = Chosen::default();
+            chosen.take(&values(&format!(r#"{{"mode":"{retired}"}}"#)));
+            assert_eq!(
+                (chosen.now().auto, chosen.now().mode),
+                (false, Mode::Nebula)
+            );
+        }
 
         // An override pins its scene whatever the target says.
         let mut pinned = Chosen::with_overrides(Some(Mode::Ink), None);

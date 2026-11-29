@@ -742,8 +742,8 @@ fn stress(gpu: &Gpu, seconds: f32) {
             }),
         ),
         (
-            "blasts, full, pulse 1 every other step",
-            Mode::Blasts,
+            "nebula, full, pulse 1 every other step",
+            Mode::Nebula,
             Box::new(move |i, _| Drive {
                 pulse: if i.is_multiple_of(2) { 1.0 } else { 0.0 },
                 high_pulse: if i.is_multiple_of(3) { 1.0 } else { 0.0 },
@@ -821,8 +821,8 @@ fn stress(gpu: &Gpu, seconds: f32) {
             Box::new(random_drive),
         ),
         (
-            "loom, features on, pointer held stirring and clicking, full, pulse 1 every other step",
-            Mode::Loom,
+            "nebula, features on, pointer held stirring and clicking, full, pulse 1 every other step",
+            Mode::Nebula,
             Box::new(move |i, _| Drive {
                 pulse: if i.is_multiple_of(2) { 1.0 } else { 0.0 },
                 high_pulse: if i.is_multiple_of(3) { 1.0 } else { 0.0 },
@@ -830,8 +830,8 @@ fn stress(gpu: &Gpu, seconds: f32) {
             }),
         ),
         (
-            "loom, features on, pointer held stirring and clicking, random every step",
-            Mode::Loom,
+            "nebula, features on, pointer held stirring and clicking, random every step",
+            Mode::Nebula,
             Box::new(random_drive),
         ),
         (
@@ -849,27 +849,13 @@ fn stress(gpu: &Gpu, seconds: f32) {
             Box::new(random_drive),
         ),
         (
-            "fibres, features on, pointer held stirring and clicking, full, pulse 1 every other step",
-            Mode::Fibres,
-            Box::new(move |i, _| Drive {
-                pulse: if i.is_multiple_of(2) { 1.0 } else { 0.0 },
-                high_pulse: if i.is_multiple_of(3) { 1.0 } else { 0.0 },
-                ..full
-            }),
-        ),
-        (
-            "fibres, features on, pointer held stirring and clicking, random every step",
-            Mode::Fibres,
-            Box::new(random_drive),
-        ),
-        (
             "circuit, features on, rest",
             Mode::Circuit,
             Box::new(|_, _| Drive::default()),
         ),
         (
-            "fibres, features on, rest",
-            Mode::Fibres,
+            "nebula, features on, rest",
+            Mode::Nebula,
             Box::new(|_, _| Drive::default()),
         ),
     ];

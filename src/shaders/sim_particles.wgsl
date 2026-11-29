@@ -188,9 +188,6 @@ fn seeded(i: u32, picked: vec2<f32>) -> Particle {
     let width = params.jet_width / n;
     let speed_full = params.directions[e].w / n;
 
-    if (params.seed.x > 2.5) {
-        return fibre(e, local, r, energy);
-    }
     if (params.seed.x > 1.5) {
         return line(e, local, r, energy, dir, t1, t2);
     }
@@ -333,60 +330,6 @@ fn line(e: u32, local: f32, r: vec3<f32>, energy: f32, dir: vec3<f32>, t1: vec3<
 // way at all and streaks it out from the middle, which beaded every line.
 const STILL: f32 = 3e-5;
 
-// How far a pulse opens a string's braid, as a multiple of its thickness,
-// how far it throws the string aside, in sides, and how much brighter it
-// lights the fibres it passes. Up on the second, a hit plucks the string
-// into a visible kink that runs along it.
-const STRING_OPEN: f32 = 2.5;
-const STRING_THROW: f32 = 0.02;
-const STRING_LIGHT: f32 = 5.0;
-// How slowly the braid turns along its length, in turns a second.
-const STRING_TURN: f32 = 0.05;
-// How much of a string's length fades in at either anchor.
-const STRING_END: f32 = 0.06;
-
-// A particle of a fibre strung along its bundle: a curve from one anchor
-// to the other bending through the sag, the fibre wound round it in a braid,
-// and where one of the bundle's pulses is passing, the braid opened, the
-// string thrown aside and the fibre lit. Laid whole every step at `local`
-// along it, so neighbours along the fibre stay neighbours.
-fn fibre(e: u32, local: f32, r: vec3<f32>, energy: f32) -> Particle {
-    var q: Particle;
-    let n = f32(params.n);
-    let a = params.trails[e].xyz / n;
-    let c = params.sides[e].xyz / n;
-    let b = params.origins[e].xyz / n;
-    // Jittered within its own gap along the fibre, or every step would lay
-    // its particles on the last step's points and the fibre would bead.
-    let slice = f32((params.particles + params.lifetime - 1u) / params.lifetime);
-    let gap = 1.0 / max(slice * params.colours[e].w, 1.0);
-    let s = clamp(local + (r.x - 0.5) * gap, 0.0, 1.0);
-
-    let point = (1.0 - s) * (1.0 - s) * a + 2.0 * s * (1.0 - s) * c + s * s * b;
-    let along = normalize(2.0 * (1.0 - s) * (c - a) + 2.0 * s * (b - c) + vec3<f32>(1e-6, 0.0, 0.0));
-    let side = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(along.y) > 0.9);
-    let first = normalize(cross(along, side));
-    let second = cross(along, first);
-
-    // The two pulses where this particle lies, each a bump round its head.
-    let p = params.bends[e];
-    let width = params.seed.w;
-    let x = (s - p.x) / width;
-    let y = (s - p.z) / width;
-    let pulse = p.y * exp(-x * x) + p.w * exp(-y * y);
-
-    let turn = params.trails[e].w + 6.2831853 * (params.seed.z * s + STRING_TURN * params.time);
-    let radius = params.sides[e].w / n * (1.0 + STRING_OPEN * pulse);
-    let hair = (first * (r.y - 0.5) + second * (r.z - 0.5)) * params.seed.y / n;
-    q.position = point + (first * cos(turn) + second * sin(turn)) * radius + second * (STRING_THROW * pulse) + hair;
-
-    let ends = smoothstep(0.0, STRING_END, s) * smoothstep(1.0, 1.0 - STRING_END, s);
-    q.velocity = along * STILL;
-    q.energy = energy * (1.0 + STRING_LIGHT * pulse) * ends * params.shapes[e].w;
-    q.colour = pack2x16float(params.colours[e].xy);
-    return outside_dies(q);
-}
-
 // A particle laid past the cube's faces, or anywhere that isn't a number,
 // lays nothing: a spray near a face reaches past it, and the step would only
 // kill it there next time round. Not a number is told by the bits, since a
@@ -421,7 +364,7 @@ fn drifted(p: vec3<f32>, along: f32) -> vec3<f32> {
 }
 
 // The steady flow the particles ride on top of the gas, at p in sides: a
-// wind and slow curls drifting through it. Nothing but for the fibres.
+// wind and slow curls drifting through it. Nothing in any scene now.
 fn flow_at(p: vec3<f32>) -> vec3<f32> {
     let drift = params.time * params.flow_shape.y;
     let curls = textureSampleLevel(curl_noise, repeat, p / (8.0 * params.flow_shape.x) + vec3<f32>(0.21, 0.07, 0.13) * drift, 0.0).xyz;

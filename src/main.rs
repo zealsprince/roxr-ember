@@ -287,6 +287,7 @@ impl Ember {
         ember.render.set_calm(calm);
         ember.camera.set_calm(calm);
         ember.auto.set_calm(calm);
+        ember.sim.set_calm(calm);
         ember.set_mode(ember.scene());
         ember.steer();
         ember
@@ -299,9 +300,9 @@ impl Ember {
 
     /// Puts the settings that need no rebuilding onto the scene, as a
     /// backdrop has them: no sparks, a softer pulse through the gas, and
-    /// depth of field no stronger than Soft. Off there drew Circuit's and
-    /// Fibres' fine lines sharper under text than a panel does, so it keeps
-    /// the blur, which reads as soft light behind words.
+    /// depth of field no stronger than Soft. Off there drew Circuit's fine
+    /// lines sharper under text than a panel does, so it keeps the blur,
+    /// which reads as soft light behind words.
     fn steer(&mut self) {
         let calm = self.calm();
         self.camera.set_drift(self.settings.drift);
@@ -1222,19 +1223,25 @@ mod tests {
 
         // A scene picked holds it, and Auto picked again takes up from it
         // rather than jumping.
-        ember.wire.line(br#"{"settings":{"mode":"loom"}}"#);
+        ember.wire.line(br#"{"settings":{"mode":"nebula"}}"#);
         ember.frame().expect("a frame");
-        assert_eq!((ember.settings.auto, ember.sim.mode()), (false, Mode::Loom));
+        assert_eq!(
+            (ember.settings.auto, ember.sim.mode()),
+            (false, Mode::Nebula)
+        );
         ember.wire.line(br#"{"settings":{"mode":"auto"}}"#);
         ember.frame().expect("a frame");
-        assert_eq!((ember.settings.auto, ember.sim.mode()), (true, Mode::Loom));
-        assert_eq!(ember.camera.view(), Mode::Loom.view());
+        assert_eq!(
+            (ember.settings.auto, ember.sim.mode()),
+            (true, Mode::Nebula)
+        );
+        assert_eq!(ember.camera.view(), Mode::Nebula.view());
 
         // With nothing playing, a minute of frames changes nothing.
         for _ in 0..60 * 60 {
             ember.frame().expect("a frame");
         }
-        assert_eq!(ember.sim.mode(), Mode::Loom);
+        assert_eq!(ember.sim.mode(), Mode::Nebula);
     }
 
     #[test]

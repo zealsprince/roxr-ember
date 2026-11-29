@@ -17,10 +17,8 @@
     "description": "Jets of glowing gas out of a dark sphere, a spectrum around it, simulated and drawn on the GPU and coloured from the playing track's cover. Each jet follows its own part of the music's spectrum, kicks flare the bass jets and the kit's hats and snares flare the high ones.",
     "previews": [
       { "file": "previews/jets.webp", "caption": "Jets out of a hole, the spectrum round it", "theme": "dark" },
-      { "file": "previews/blasts.webp", "caption": "Blasts: hits set off explosions that shove the smoke of the last", "theme": "dark" },
+      { "file": "previews/nebula.webp", "caption": "Nebula: a dim web of filaments lit again along its strands where its band sounds", "theme": "dark" },
       { "file": "previews/circuit.webp", "caption": "Circuit: a dim scaffold lit again where its band sounds", "theme": "dark" },
-      { "file": "previews/fibres.webp", "caption": "Fibres: braided strings, each plucked by its part of the music", "theme": "dark" },
-      { "file": "previews/loom.webp", "caption": "Loom: three bands of strands folding through the frame", "theme": "dark" },
       { "file": "previews/ink-light.webp", "caption": "Ink blooming on a light theme", "theme": "light" }
     ]
   },
@@ -45,11 +43,9 @@
             { "value": "rings", "label": "Rings" },
             { "value": "head", "label": "Head" },
             { "value": "ribbons", "label": "Ribbons" },
-            { "value": "loom", "label": "Loom" },
             { "value": "circuit", "label": "Circuit" },
-            { "value": "fibres", "label": "Fibres" },
-            { "value": "ink", "label": "Ink" },
-            { "value": "blasts", "label": "Blasts" }
+            { "value": "nebula", "label": "Nebula" },
+            { "value": "ink", "label": "Ink" }
           ],
           "default": "auto",
           "apply": "line"

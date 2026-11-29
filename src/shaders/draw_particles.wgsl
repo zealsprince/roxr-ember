@@ -21,9 +21,10 @@ struct Particle {
 @group(0) @binding(1) var<storage, read> particles: array<Particle>;
 @group(0) @binding(2) var light: texture_3d<f32>;
 @group(0) @binding(3) var filtered: sampler;
-// How hot each jet's particles were born, a row of 64 for each step of the
-// ring: see `glow.rs`. Only the gas's own particles read it.
-@group(0) @binding(4) var<storage, read> births: array<f32>;
+// How hot each jet's particles were born and its band's colour then, a row
+// of 64 for each step of the ring: see `glow.rs`. Only the gas's own
+// particles read it.
+@group(0) @binding(4) var<storage, read> births: array<vec4<f32>>;
 
 // How far from the sphere a jet's root stays hot, in sides. Up, a longer
 // white stretch out of each vent; down, only the vent itself.
@@ -284,8 +285,20 @@ fn burning(i: u32, colour: u32) -> vec3<f32> {
     let jet = min((colour & 7u) | ((colour >> 16u) & 7u) << 3u, 63u);
     let cool = params.burn.x;
 
-    var heat = births[(i % lifetime) * 64u + jet] * exp(-age / cool);
+    let born = births[(i % lifetime) * 64u + jet];
+    var heat = born.x * exp(-age / cool);
+    // Carried from its band's colour as it was laid to its band's colour
+    // now, keeping how far its note walked it, so a new cover reaches old
+    // matter. A row no glowing scene wrote, w 0, leaves it as it was.
+    // The walk keeps as much of itself as the band keeps of its chroma, so
+    // a grey cover takes old matter to grey and not to the last cover's
+    // accent.
     var ab = unpack2x16float(colour);
+    if (born.w > 0.5) {
+        let now = params.bands[jet].xy;
+        let keep = clamp(length(now) / max(length(born.yz), 1e-3), 0.0, 1.0);
+        ab = now + (ab - born.yz) * keep;
+    }
     for (var k = 0u; k < 4u; k++) {
         let hit = params.hits[jet * 4u + k];
         // How old the particle was when the hit struck: one born since was

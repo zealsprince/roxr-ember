@@ -135,9 +135,10 @@ pub struct Fields {
     pub sparks: wgpu::Buffer,
     /// The motes, [`MOTES`] of the same.
     pub motes: wgpu::Buffer,
-    /// How hot each jet's particles were born, an f32 for each of the
-    /// emitters, a row for each step of the ring, which a particle finds by
-    /// its place in the ring: see `glow.rs`.
+    /// How hot each jet's particles were born and the colour of its band
+    /// then, as Oklab's a and b, four f32s for each of the emitters, a row
+    /// for each step of the ring, which a particle finds by its place in the
+    /// ring: see `glow.rs`.
     pub births: wgpu::Buffer,
 }
 
@@ -170,7 +171,7 @@ impl Fields {
             }),
             births: gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("births"),
-                size: BIRTH_STEPS * crate::mode::MAX_EMITTERS as u64 * 4,
+                size: BIRTH_STEPS * crate::mode::MAX_EMITTERS as u64 * 16,
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),

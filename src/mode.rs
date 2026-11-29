@@ -13,9 +13,8 @@
 //! two a slice, one on each side of the orb, and the circuit two heads a
 //! slice and their branches.
 //!
-//! The loom, the circuit and the fibres move on rules of their own
-//! (`loom.rs`, `circuit.rs`, `fibres.rs`), which the sim steps and hands here
-//! as the moment's tips.
+//! The circuit and the nebula move on rules of their own (`circuit.rs`,
+//! `nebula.rs`), which the sim steps and hands here as the moment's tips.
 
 use std::f32::consts::{PI, TAU};
 
@@ -51,21 +50,15 @@ pub enum Mode {
     /// One bright head on a slow path through the volume, its strands
     /// trailing behind it.
     Head,
-    /// A flat loom of twelve parallel strands, a band each side by side,
-    /// folding through sharp angles as one body, seen from round it.
-    Loom,
     /// Many heads laying thin straight traces that turn in fixed steps, a
     /// field of them seen from inside as the eye glides through.
     Circuit,
-    /// Fine fibres bursting out of points on hits and drifting, combed by a
-    /// slow flow, seen from close in.
-    Fibres,
+    /// A web of filaments filling the volume, dim at rest, its strands
+    /// lit again where their band sounds, and now and then a blast inside
+    /// it.
+    Nebula,
     /// Lit, opaque plumes that billow and fold like ink in water.
     Ink,
-    /// Explosions at random points in the volume, set off by hits: each a
-    /// shell of pressure that shoves the gas round it, a cluster of jets
-    /// burning out from its centre and the smoke they leave.
-    Blasts,
 }
 
 /// Where a jet leaves from and which way it points, in units of the cube's
@@ -95,7 +88,7 @@ pub struct Moment {
     /// The ribbons' heads, the same.
     pub strands: [Vec3; RIBBONS],
     pub strand_headings: [Vec3; RIBBONS],
-    /// The loom's strands, the circuit's heads or the fibres' bursts: where
+    /// The circuit's heads or the nebula's walkers: where
     /// each jet is, which way it points and its place along the spectrum.
     pub tips: [Vec3; MAX_EMITTERS],
     pub tip_headings: [Vec3; MAX_EMITTERS],
@@ -155,12 +148,6 @@ pub enum View {
     /// A slow orbit close in and low, so a field filling the volume runs
     /// off every edge of the frame.
     Near,
-    /// Round a point that follows a compact body, close enough that it
-    /// fills the middle of the frame with dark round it.
-    Around,
-    /// A slow drift round the middle that breathes in and out, now among
-    /// the blasts and now back far enough to take in the volume.
-    Roam,
 }
 
 /// The orb's radius in the rings, in sides: bigger than the jets' dark
@@ -273,20 +260,17 @@ const INK_SKEW: f32 = 1.1;
 
 impl Mode {
     /// In the order the Scene setting offers them: the bodies, the lines
-    /// and the fields, the ink, which lies on the theme's own ground, then
-    /// the blasts.
-    pub const ALL: [Mode; 11] = [
+    /// and the fields, then the ink, which lies on the theme's own ground.
+    pub const ALL: [Mode; 9] = [
         Mode::Jets,
         Mode::Row,
         Mode::Vortex,
         Mode::Rings,
         Mode::Head,
         Mode::Ribbons,
-        Mode::Loom,
         Mode::Circuit,
-        Mode::Fibres,
+        Mode::Nebula,
         Mode::Ink,
-        Mode::Blasts,
     ];
 
     pub fn name(self) -> &'static str {
@@ -297,16 +281,19 @@ impl Mode {
             Mode::Ribbons => "ribbons",
             Mode::Rings => "rings",
             Mode::Head => "head",
-            Mode::Loom => "loom",
             Mode::Circuit => "circuit",
-            Mode::Fibres => "fibres",
+            Mode::Nebula => "nebula",
             Mode::Ink => "ink",
-            Mode::Blasts => "blasts",
         }
     }
 
+    /// The mode `name` names. The scenes the nebula replaced, saved in a
+    /// setting from before it, name the nebula.
     pub fn from_name(name: &str) -> Option<Mode> {
-        Mode::ALL.into_iter().find(|m| m.name() == name)
+        match name {
+            "loom" | "fibres" | "blasts" => Some(Mode::Nebula),
+            _ => Mode::ALL.into_iter().find(|m| m.name() == name),
+        }
     }
 
     /// Every mode's name, joined by `|`, for usage lines and log messages.
@@ -343,11 +330,8 @@ impl Mode {
             Mode::Head => 8,
             // Six plumes: more and they crowd into one cloud.
             Mode::Ink => 6,
-            // The whole twelve: the loom's width is the spectrum, the
-            // circuit's heads pair off on them and each fibre burst is one.
-            Mode::Loom | Mode::Circuit | Mode::Fibres => 12,
-            // Every slice sets off blasts of its own.
-            Mode::Blasts => crate::blasts::BANDS,
+            // The whole twelve, four heads or walkers to each.
+            Mode::Circuit | Mode::Nebula => 12,
         }
     }
 
@@ -357,9 +341,7 @@ impl Mode {
         match self {
             Mode::Rings => 2 * self.jets(),
             Mode::Circuit => crate::circuit::SLOTS,
-            Mode::Fibres => crate::fibres::FIBRES,
-            Mode::Loom => crate::loom::LOOMS * crate::loom::STRANDS,
-            Mode::Blasts => MAX_EMITTERS,
+            Mode::Nebula => crate::nebula::SLOTS,
             _ => self.jets(),
         }
     }
@@ -374,10 +356,8 @@ impl Mode {
             | Mode::Ribbons
             | Mode::Head
             | Mode::Ink
-            | Mode::Loom
             | Mode::Circuit
-            | Mode::Fibres
-            | Mode::Blasts => 0.0,
+            | Mode::Nebula => 0.0,
         }
     }
 
@@ -410,10 +390,8 @@ impl Mode {
             Mode::Ribbons => View::Wide,
             Mode::Rings => View::Orbit,
             Mode::Head => View::Follow,
-            Mode::Loom => View::Around,
             Mode::Circuit => View::Inside,
-            Mode::Fibres => View::Near,
-            Mode::Blasts => View::Roam,
+            Mode::Nebula => View::Near,
         }
     }
 
@@ -446,7 +424,7 @@ impl Mode {
                 Mode::Rings => ring_place(i, slices, moment),
                 Mode::Head => head_place(i, slices, moment),
                 Mode::Ink => ink_place(i, slices, moment),
-                Mode::Loom | Mode::Circuit | Mode::Fibres | Mode::Blasts => tip_place(i, moment),
+                Mode::Circuit | Mode::Nebula => tip_place(i, moment),
             })
             .collect()
     }
@@ -509,15 +487,9 @@ impl Mode {
                     ..place
                 }
             }
-            // The loom, the circuit and the fibres bend on their own rules
-            // before they're placed, and the row's sources stay on the floor.
-            Mode::Jets
-            | Mode::Row
-            | Mode::Ink
-            | Mode::Loom
-            | Mode::Circuit
-            | Mode::Fibres
-            | Mode::Blasts => place,
+            // The circuit and the nebula bend on their own rules before
+            // they're placed, and the row's sources stay on the floor.
+            Mode::Jets | Mode::Row | Mode::Ink | Mode::Circuit | Mode::Nebula => place,
         }
     }
 }
@@ -561,7 +533,7 @@ fn row_place(f: f32, at: f32, moment: &Moment) -> Place {
         ROW_FLOOR,
         ROW_BOW * (1.0 - 2.0 * across * across),
     );
-    let lean = 0.15 * origin.x + 0.03 * (moment.clock * 0.4 + f * 1.3).sin();
+    let lean = 0.07 * origin.x + 0.015 * (moment.clock * 0.4 + f * 1.3).sin();
     let direction = Vec3::new(lean, 1.0, 0.0).normalize();
 
     Place {
@@ -876,7 +848,14 @@ mod tests {
         assert_eq!(Mode::from_name("bars"), None);
         assert_eq!(
             Mode::names(),
-            "jets|row|vortex|rings|head|ribbons|loom|circuit|fibres|ink|blasts"
+            "jets|row|vortex|rings|head|ribbons|circuit|nebula|ink"
         );
+    }
+
+    #[test]
+    fn a_retired_scene_saved_in_a_setting_draws_the_nebula() {
+        for name in ["loom", "fibres", "blasts"] {
+            assert_eq!(Mode::from_name(name), Some(Mode::Nebula), "{name}");
+        }
     }
 }

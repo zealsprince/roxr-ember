@@ -144,6 +144,10 @@ struct Params {
     // as a unit direction in Oklab's a and b, z 1 while it keeps to them, w 1
     // for a stop with a hue of its own and 0 for a grey.
     hues: array<vec4<f32>, 12>,
+    // Each jet's band's colour now as Oklab's a and b in xy, eased, which
+    // the matter of a scene that keeps its birth heat is carried over to
+    // from the band's colour it was laid in.
+    bands: array<vec4<f32>, 64>,
 }
 
 // The density below which particles fade faster than their count: a lone

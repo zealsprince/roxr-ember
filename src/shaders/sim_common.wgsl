@@ -124,9 +124,7 @@ struct Params {
     // cells; 2 for lines
     // laid along each jet's step, with y a line's thickness in cells, z how
     // much thicker its band at full makes it, as a share, and w how far the
-    // lines wander, as a share of the gap between two; 3 for fibres
-    // thrown from each jet's burst, with y a fibre's thickness in cells and
-    // z how many fibres a burst throws.
+    // lines wander, as a share of the gap between two.
     seed: vec4<f32>,
     // A flow the particles ride on top of the gas: xyz a steady wind in
     // sides a second, w how hard slow curls stir it, in sides a second.
@@ -147,17 +145,14 @@ struct Params {
     // How each jet's seeding moves: x the note in its slice, -1..1, eased; y
     // a gust, 0..1, that a rise in its band or a flare kicks and that
     // decays; z its own clock in radians, running faster the louder it is;
-    // w for lines and fibres how much a particle weighs for the line it has
-    // to cover, in sides a second.
+    // w for lines how much a particle weighs for the line it has to cover,
+    // in sides a second.
     shapes: array<vec4<f32>, 64>,
-    // What lines and fibres seed from. For lines: xyz where the jet was a
-    // step ago, in cells, w how many lines it lays side by side; for fibres:
-    // x its burst's age in seconds, y the burst's seed, z how far its fibres
-    // reach in sides, w how long its tips take to slow, to 1/e in seconds.
+    // What lines seed from: xyz where the jet was a step ago, in cells, w
+    // how many lines it lays side by side.
     trails: array<vec4<f32>, 64>,
     // For lines: xyz the unit line the jet's lines lie side by side along, w
-    // how far either side of the middle the outer ones lie, in cells; for
-    // fibres: xyz the way its burst leans, w how much of it goes every way.
+    // how far either side of the middle the outer ones lie, in cells.
     sides: array<vec4<f32>, 64>,
     // For lines: xyz the side line as it lay a step ago, so lines side by
     // side turn a corner without a gap; 0 for the same as now.
@@ -219,9 +214,15 @@ fn jet(e: u32, p: vec3<f32>) -> f32 {
     if (params.jet_reach > 0.0 && across > params.jet_reach) {
         return 0.0;
     }
-    let swell = select(0.0, 0.6 * params.jet_depth, params.radius <= 0.0);
+    // A row's source holds its column at full from just over the floor to
+    // most of its depth, so the column stands as a wall before the gas takes
+    // it; swelling in over most of the depth and fading from under half of
+    // it, the hold never reached full and the columns broke up a tenth of
+    // the way up the picture.
+    let row = params.seed.x > 0.5 && params.seed.x < 1.5;
+    let swell = select(0.0, select(0.6, 0.08, row) * params.jet_depth, params.radius <= 0.0);
     let start = smoothstep(-1.5, swell, along);
-    let end = 1.0 - smoothstep(0.4 * params.jet_depth, params.jet_depth, along);
+    let end = 1.0 - smoothstep(select(0.4, 0.7, row) * params.jet_depth, params.jet_depth, along);
     return exp(-across * across) * start * end;
 }
 

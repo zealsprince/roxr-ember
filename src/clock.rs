@@ -131,9 +131,14 @@ impl Clock {
         let music = going * (CREEP + (1.0 - CREEP) * self.hit.max(flow));
 
         // Held all the way, the music alone runs the clock. Held less, some
-        // of the wall's time always runs while it plays; once it stops the
-        // picture freezes from halfway along and drifts on below that.
-        let playing = 1.0 - self.hold * (1.0 - music);
+        // of the wall's time always runs while it plays, the share falling
+        // as the square of what's left of the setting, so the top of its
+        // range all but holds a lull: taken straight, 90 left a pads-only
+        // breakdown running at 0.15 of the pace and 100 alone held it. Once
+        // the music stops the picture freezes from halfway along and drifts
+        // on below that.
+        let lull = 1.0 - (1.0 - self.hold) * (1.0 - self.hold);
+        let playing = 1.0 - lull * (1.0 - music);
         let stopped = (1.0 - 2.0 * self.hold).max(0.0);
         let goal = going * playing + (1.0 - going) * stopped;
 
