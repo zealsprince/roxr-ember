@@ -6,8 +6,6 @@ edition = "2024"
 publish = false
 
 [dependencies]
-# The GPU: compute, 3D float textures and mapped readback on Vulkan, Metal
-# and DX12. GL and WebGPU are left out, nothing here runs on them.
 wgpu = { version = "30.0.2", default-features = false, features = [
     "std",
     "parking_lot",
@@ -16,21 +14,13 @@ wgpu = { version = "30.0.2", default-features = false, features = [
     "dx12",
     "wgsl",
 ] }
-# Blocks on wgpu's adapter and device requests, which are async.
 pollster = "1.0.3"
-# Uniform structs as bytes.
 bytemuck = { version = "1.25.2", features = ["derive"] }
-# Vectors and matrices for the camera.
 glam = "0.34.3"
-# rox's lines on stdin are JSON.
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-# wgpu reports through log; a few lines route it to stderr, which is rox's log.
 log = "0.4.35"
 
-# The preview's window, the audio file it decodes, plays and analyses. None
-# of it is in the renderer rox runs: these only build with `--features
-# preview`, and only roxr-ember-preview uses them.
 winit = { version = "0.30", optional = true }
 symphonia = { version = "0.6.1", optional = true, default-features = false, features = [
     "mp3",
@@ -45,9 +35,6 @@ symphonia = { version = "0.6.1", optional = true, default-features = false, feat
 ] }
 cpal = { version = "0.18.2", optional = true }
 realfft = { version = "3.5.1", optional = true }
-# The cover the preview themes from, from a file or the track's own art:
-# covers are JPEG or PNG. The renderer gets its cover from rox as pixels and
-# decodes nothing.
 zune-jpeg = { version = "0.5.15", optional = true }
 png = { version = "0.18.1", optional = true }
 
@@ -70,17 +57,12 @@ name = "roxr-ember-preview"
 path = "src/bin/preview/main.rs"
 required-features = ["preview"]
 
-# Mapping the frame block rox lends as fd 3, and the cover as fd 4.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
 
-# Importing the GPU texture rox lends, through wgpu-hal's Vulkan objects. The
-# same ash wgpu-hal is built on, so it adds no crate, only a name for it.
-# Only where the Vulkan backend is the one in use: Metal and DX12 builds
-# draw into the slots.
+# Must be the ash wgpu-hal is built on.
 [target.'cfg(all(unix, not(target_vendor = "apple")))'.dependencies]
 ash = { version = "0.38", default-features = false, features = ["std"] }
 
-# Mapping the section handle rox duplicates into the process.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Memory"] }

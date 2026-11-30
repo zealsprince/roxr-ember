@@ -1,16 +1,3 @@
-//! The playing track's cover, read from the second block rox lends, written
-//! from rox's renderers guide ("The cover mapping"). rox writes it and this
-//! process only reads it: the block is mapped read-only, and on Linux rox
-//! has sealed it against writes through any fd.
-//!
-//! The block is a 64-byte header and 256 by 256 RGBA8 pixels. rox stores an
-//! odd counter, the pixels, then the next even counter, so a read takes the
-//! counter, copies the pixels, and takes the counter again: the copy is one
-//! whole cover only if both are the same even number.
-//!
-//! Working the cover's colours out takes a few milliseconds, so it happens
-//! on a thread of its own and the frame loop never waits on it.
-
 use std::sync::atomic::{Ordering, fence};
 use std::sync::mpsc;
 
@@ -23,27 +10,21 @@ pub const SIDE: usize = 256;
 const HEADER: usize = 64;
 const SEQ: usize = 16;
 pub const PIXELS: usize = SIDE * SIDE * 4;
-/// The header and the pixels, rounded up to the layout's 4096-byte page.
+
 pub const BLOCK: usize = (HEADER + PIXELS).div_ceil(4096) * 4096;
 
-/// What a read of the block found.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Read {
-    /// The counter is 0: rox hasn't written a cover.
     Empty,
-    /// rox was writing, or wrote again during the copy. Read again later.
     Busy,
-    /// One whole cover, with the counter it was written under.
     Whole(u64, Vec<u8>),
 }
 
-/// A read-only view of the cover block.
 pub struct Mapping {
     base: *const u8,
 }
 
 impl Mapping {
-    /// Maps the block from hello's `cover` and checks its header.
     pub fn open(fd: Option<i32>, handle: Option<u64>) -> Result<Mapping, String> {
         let base = os::map("cover", fd, handle, BLOCK)?;
         let mapping = Mapping { base };
@@ -58,8 +39,7 @@ impl Mapping {
     }
 
     pub fn read(&self) -> Read {
-        // SAFETY: SEQ and the pixels are inside the BLOCK-byte view, and
-        // the counter is 8-aligned on a page-aligned map.
+        // SAFETY: SEQ and the pixels are inside the view, and the counter is 8-aligned.
         unsafe {
             let seq = self.base.add(SEQ).cast::<u64>();
             let before = u64::from_le(seq.read_volatile());
@@ -70,8 +50,7 @@ impl Mapping {
                 return Read::Busy;
             }
 
-            // The pixels are read after the counter, and the second read of
-            // the counter after the pixels.
+            // Seqlock: the copy is whole only if the even counter is unchanged after it.
             fence(Ordering::Acquire);
             let pixels = std::slice::from_raw_parts(self.base.add(HEADER), PIXELS).to_vec();
             fence(Ordering::Acquire);
@@ -100,17 +79,12 @@ fn header_matches(header: &[u8]) -> bool {
         && u32_at(12) == SIDE as u32
 }
 
-/// The cover's side of the main loop: the mapping, whether a `cover` line
-/// is waiting to be read, and the thread that works out the hues.
 pub struct Covers {
     mapping: Mapping,
-    /// A `cover` line named a counter that hasn't been read whole yet.
     pending: bool,
-    /// The counter of the last cover sent to the worker, 0 for none.
     last: u64,
     work: mpsc::Sender<(u64, Vec<u8>)>,
     done: mpsc::Receiver<(u64, Option<Hues>, u64)>,
-    /// The newest cover's pixels as a seed, 0 for none.
     print: u64,
 }
 
@@ -121,7 +95,6 @@ impl Covers {
 
         std::thread::spawn(move || {
             while let Ok(mut job) = jobs.recv() {
-                // Only the newest cover matters when several queued up.
                 while let Ok(newer) = jobs.try_recv() {
                     job = newer;
                 }
@@ -147,13 +120,10 @@ impl Covers {
         }
     }
 
-    /// The newest whole cover's pixels as Auto's seed, 0 with no cover.
     pub fn fingerprint(&self) -> u64 {
         self.print
     }
 
-    /// A `cover` line came: a counter, or `None` for no cover. Returns the
-    /// theme's cover when the line settles it at once.
     pub fn line(&mut self, seq: Option<u64>) -> Option<Option<Hues>> {
         match seq {
             Some(_) => {
@@ -169,9 +139,6 @@ impl Covers {
         }
     }
 
-    /// Reads a waiting cover if it's whole and hands it to the worker, and
-    /// returns the hues of one the worker finished, if any. Called once a
-    /// frame: a busy read is tried again next frame.
     pub fn poll(&mut self) -> Option<Option<Hues>> {
         if self.pending {
             match self.mapping.read() {
@@ -192,8 +159,6 @@ impl Covers {
             }
         }
 
-        // A result for a cover that's since been replaced, or taken away
-        // by a `null`, is dropped.
         let mut newest = None;
         while let Ok((seq, hues, print)) = self.done.try_recv() {
             if seq == self.last {
@@ -205,8 +170,6 @@ impl Covers {
     }
 }
 
-/// The block is the fd hello names on Unix. The spectrum's block is mapped
-/// the same way, so `what` names which one a failure is about.
 #[cfg(unix)]
 pub(crate) mod os {
     pub fn map(
@@ -229,8 +192,7 @@ pub(crate) mod os {
             ));
         }
 
-        // Read-only: rox sealed the block against writes, and this process
-        // has no business writing it.
+        // Read-only: rox seals the block against writes.
         // SAFETY: a fresh shared read-only mapping of an fd rox lent.
         let base = unsafe {
             libc::mmap(
@@ -255,8 +217,6 @@ pub(crate) mod os {
     }
 }
 
-/// The block is a section rox duplicated in with map read alone, its handle
-/// value in hello's `cover.handle`. Written from the guide, never compiled.
 #[cfg(windows)]
 pub(crate) mod os {
     use windows_sys::Win32::Foundation::HANDLE;
@@ -298,7 +258,6 @@ pub(crate) mod os {
 mod tests {
     use super::*;
 
-    /// A block laid out the way rox makes it, in a memfd this test writes.
     fn block() -> (i32, *mut u8) {
         // SAFETY: a fresh memfd, sized and mapped here, owned by the test.
         unsafe {
@@ -358,7 +317,6 @@ mod tests {
         let (fd, base) = block();
         let mut covers = Covers::new(Mapping::open(Some(fd), None).unwrap());
 
-        // A blue square, written the way rox writes one.
         set_seq(base, 1);
         // SAFETY: inside the test's own block.
         let pixels = unsafe { std::slice::from_raw_parts_mut(base.add(HEADER), PIXELS) };

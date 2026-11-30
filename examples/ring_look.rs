@@ -1,27 +1,3 @@
-//! Measures how the rings scene reads as a picture: where the image burns
-//! to white, how much colour it keeps, how many ribbons lie on each pixel
-//! round the orb's limb, and where the gas goes once it's left the orb.
-//!
-//! `cargo run --release --example ring_look -- [--kicks] [width height]`
-//!
-//! It runs the rings through the same steady drive `ring_flow` uses,
-//! loud and quiet bands side by side, draws it from the scene's own camera
-//! in Ember's own colours and samples five frames a second apart once the
-//! gas has filled in. Each table is by distance from the orb's centre on
-//! screen, in the orb's radii there.
-//!
-//! - white: the share of lit pixels whose every channel is at 235 or more.
-//! - chroma: the lit pixels' mean spread between their brightest and dimmest
-//!   channel, 0 grey to 255 a pure primary.
-//! - count: the particles on a pixel, each weighted by its brightness, the
-//!   sum the draw's density image holds before its streaks and blur.
-//! - bands: how many of the six bands put at least a tenth of that pixel's
-//!   count there, over the pixels with any count.
-//!
-//! The last table is the particles more than one and a half radii out, by
-//! latitude round the swirl's axis, with their share and mean radial and
-//! along-axis speed: where the gas that leaves the orb goes.
-
 use glam::{Vec3, Vec4Swizzles};
 use roxr_ember::camera::Camera;
 use roxr_ember::drive::{Drive, Jets};
@@ -35,18 +11,14 @@ use roxr_ember::theme::{Look, oklab};
 
 const DT: f32 = 1.0 / 60.0;
 
-/// The same loud and quiet bands as `ring_flow`.
 const BANDS: [f32; 6] = [0.9, 0.3, 0.8, 0.2, 0.7, 0.4];
 
-/// Steps before the first sample, and between samples.
 const WARMUP: u32 = 480;
 const EVERY: u32 = 60;
 const SAMPLES: u32 = 5;
 
-/// The screen's rings round the orb, in its radii there.
 const RINGS: [f32; 6] = [0.0, 0.9, 1.0, 1.3, 2.0, 3.0];
 
-/// The latitudes the far gas is binned by, in degrees, south to north.
 const LATITUDES: [f32; 7] = [-90.0, -50.0, -25.0, -8.0, 8.0, 25.0, 50.0];
 
 fn drive(step: u32, kicks: bool) -> Drive {
@@ -114,7 +86,6 @@ fn main() {
     render.set_look(&look);
     let mut camera = Camera::with_view(width as f32 / height as f32, mode.view());
 
-    // Each band's colour as the particles carry it, to tell them apart.
     let band_ab: Vec<(f32, f32)> = (0..BANDS.len())
         .map(|k| {
             let lab = oklab(look.jet((k as f32 + 0.5) / BANDS.len() as f32));
@@ -125,7 +96,7 @@ fn main() {
     let mut rings = [Ring::default(); RINGS.len()];
     let mut far = [Far::default(); LATITUDES.len()];
     let mut far_total = 0.0f64;
-    // Each band's latitude near the orb: weight, sum, sum of squares.
+
     let mut near = [[0.0f64; 3]; 6];
     let pixels = (width * height) as usize;
 
@@ -151,7 +122,6 @@ fn main() {
         let axis = sim.axis();
         let view_projection = camera.view_projection();
 
-        // The orb's centre and radius on screen, in pixels.
         let project = |p: Vec3| {
             let clip = view_projection * p.extend(1.0);
             let ndc = clip.xy() / clip.w;
@@ -169,8 +139,6 @@ fn main() {
             RINGS.iter().rposition(|&r| d >= r).unwrap_or(0)
         };
 
-        // The particles onto the pixels, by band, skipping those the orb
-        // hides as the draw does.
         let mut count = vec![[0.0f32; 6]; pixels];
         for p in particles.iter().filter(|p| p.energy > 0.0) {
             let to = p.position - camera.eye;
@@ -197,7 +165,6 @@ fn main() {
                 .map_or(0, |(k, _)| k);
             count[y as usize * width as usize + x as usize][band] += p.energy;
 
-            // Where the gas that left the orb goes, round the swirl's axis.
             let r = p.position.length();
             if r < 1.5 * radius {
                 let latitude = f64::from((p.position.dot(axis) / r).asin().to_degrees());
@@ -285,8 +252,6 @@ fn main() {
     }
 }
 
-/// Sets the tuning's fields `EMBER_TUNE` names, as `name=value,name=value`,
-/// for trying a change before it goes in.
 fn custom(t: &mut Tuning) {
     let Ok(pairs) = std::env::var("EMBER_TUNE") else {
         return;
@@ -316,7 +281,6 @@ fn custom(t: &mut Tuning) {
     }
 }
 
-/// The frame's rgba rows, unpadded.
 fn read(gpu: &Gpu, buffer: &wgpu::Buffer, width: u32, height: u32) -> Vec<u8> {
     let slice = buffer.slice(..);
     slice.map_async(wgpu::MapMode::Read, |result| result.expect("map"));

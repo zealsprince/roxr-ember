@@ -1,23 +1,3 @@
-//! Ember without rox: a window showing the scene driven by an audio file
-//! it plays and analyses itself, or by a synthetic piece with no file. The
-//! analysis imitates the five signals rox would send (see `signals.rs`),
-//! and they reach the scene through the renderer's own wire mapping.
-//!
-//! `--frames N --out DIR` renders N frames to numbered PPM images without
-//! a window or a sound card, on a clock of its own, so the same command
-//! works on any track. `--bursts` counts the bursts a track throws, with and
-//! without Ember's own beat, without drawing anything.
-//!
-//! `--set key=value` stands in for the target's settings as rox sends them,
-//! and in a render `--set key=value@SECONDS` and `--resize WxH@SECONDS`
-//! change a setting or the size partway through, as a `settings` or a
-//! `size` line would.
-//!
-//! The scene takes its colours from `--cover`, or else from the track's own
-//! embedded cover, the way the renderer takes them from rox's. It hears the
-//! spectrum rox would lend, worked out from the same FFT, unless
-//! `--no-spectrum` leaves it out.
-
 mod art;
 mod audio;
 mod bursts;
@@ -56,7 +36,6 @@ KEY:   mode (auto or a MODE), colours (cover, palette, own), colour_range (faith
 GESTURE: hover@S=X,Y  click@S=X,Y  stir@S=X,Y,X2,Y2,SECONDS  orbit@S=X,Y,X2,Y2,SECONDS
        scroll@S=LINES  reset@S  leave@S";
 
-/// What the command line asked for.
 struct Options {
     file: Option<PathBuf>,
     cover: Option<PathBuf>,
@@ -66,7 +45,6 @@ struct Options {
     reduce: roxr_ember::slices::Reduce,
     colours: roxr_ember::theme::Colours,
     palette: Option<roxr_ember::theme::Palette>,
-    /// The scene `--mode` pins, or none for the Scene setting's Auto.
     mode: Option<roxr_ember::mode::Mode>,
     bursts: bool,
     sections: bool,
@@ -78,20 +56,11 @@ struct Options {
     size: (u32, u32),
     start: f64,
     every: u32,
-    /// Settings from `--set`, each with the second of the render it comes
-    /// at, or none for the start.
     sets: Vec<(Option<f64>, Values)>,
-    /// Sizes from `--resize` and the second each comes at.
     resizes: Vec<(f64, (u32, u32))>,
-    /// Themes from `--palette ...@SECONDS` and the second each comes at.
     palettes: Vec<(f64, roxr_ember::theme::Palette)>,
-    /// How many frames apart the render's log lines come.
     log_every: u32,
-    /// Pointer gestures from `--pointer`, for a render.
     pointer: gesture::Script,
-    /// Spans of a render, in its seconds from `--start`, that the music is
-    /// paused for, as rox pausing playback: the track picks up after each
-    /// where it stopped.
     pauses: Vec<(f64, f64)>,
 }
 
@@ -222,10 +191,6 @@ fn options() -> Result<Options, String> {
     Ok(options)
 }
 
-/// A theme with this accent and highlight, standing in for the `palette`
-/// line rox sends: dark, or on the background a third colour gives, which
-/// is light when its lightness is over half. A background given is the
-/// stage too, as a Renderer panel at full Surface Opacity sends it.
 fn palette(text: &str) -> Result<roxr_ember::theme::Palette, String> {
     let colours: Vec<_> = text.split(',').map(roxr_ember::theme::hex).collect();
     let bad = || format!("--palette is #accent,#highlight[,#background] as #rrggbb, not {text}");
@@ -258,9 +223,6 @@ fn size(text: &str) -> Result<(u32, u32), String> {
     Ok((number(w)?, number(h)?))
 }
 
-/// `--set key=value[@SECONDS]` as one key of a settings line. A value that
-/// reads as JSON is taken as it reads, so `wild=80` is a number and
-/// `camera_drift=false` a bool; anything else is a string, so `mode=ink`.
 fn set(text: &str) -> Result<(Option<f64>, Values), String> {
     let (key, rest) = text
         .split_once('=')
@@ -330,8 +292,6 @@ fn run() -> Result<(), String> {
         },
     };
 
-    // The settings at the start go through the renderer's reading of
-    // hello's, so a key or a value it wouldn't take is said and left out.
     let mut chosen = Chosen::default();
     chosen.take(&scene::values(&setup.settings()));
     for (_, values) in options.sets.iter().filter(|(at, _)| at.is_none()) {
@@ -379,9 +339,6 @@ fn run() -> Result<(), String> {
     window::run(track, clock, setup)
 }
 
-/// The cover's hues: `--cover`'s image, or the track's own, or none. And
-/// its pixels as Auto's seed, 0 with no cover, as the renderer seeds it from
-/// the cover rox lends.
 fn cover(
     options: &Options,
     embedded: Option<Vec<u8>>,
@@ -435,10 +392,6 @@ fn cover(
     Ok((hues, seed))
 }
 
-/// Renders `frames` frames from `--start` to numbered PPM images in `out`,
-/// on a clock that's the frame count. The scene runs up to five seconds
-/// before the start first, so smoke from the music before it is there, and
-/// the mapper hears up to thirty before that.
 fn headless(
     track: &Track,
     options: &Options,
@@ -453,8 +406,6 @@ fn headless(
     eprintln!("{name}, {width}x{height}");
     let mut scene = Scene::new(&gpu, track, width, height, setup);
 
-    // A file stops three seconds after it ends, long enough to watch the
-    // scene settle.
     let frames = if track.looped {
         frames
     } else {
@@ -465,8 +416,6 @@ fn headless(
     let warm = (options.start.min(5.0) / f64::from(DT)).round() as u32;
     let first = options.start - f64::from(warm) * f64::from(DT);
 
-    // Up to thirty seconds before that the mapper listens alone, so a jet's
-    // range is the music's and not the render's own start.
     let listen = (first.min(30.0) / f64::from(DT)).round() as u32;
     for step in 0..listen {
         scene.listen(track, first - f64::from(listen - step) * f64::from(DT));
@@ -474,13 +423,10 @@ fn headless(
     let mut written = 0;
     let mut ranges = [(1.0f32, 0.0f32); 4];
     let started = Instant::now();
-    // GPU milliseconds of the sim and the draw, and the readback's, summed
-    // over the frames sampled, as the renderer's timing line reports them.
+
     let mut costs = [0.0f64; 4];
     let mut sampled = 0u32;
 
-    // What --resize and --set change partway through, in the render's
-    // seconds from --start, each taken at the first step at or past it.
     let mut resizes = options.resizes.iter().peekable();
     let mut palettes = options.palettes.iter().peekable();
     let mut script = options.pointer.clone();
@@ -490,8 +436,6 @@ fn headless(
         .filter_map(|(at, values)| Some((at.as_ref()?, values)))
         .peekable();
 
-    // Seconds the music has spent paused so far, which the track's own
-    // position doesn't move through.
     let mut held = 0.0;
     for step in 0..warm + frames {
         let into = first + f64::from(step) * f64::from(DT) - options.start;
@@ -520,7 +464,6 @@ fn headless(
             );
         }
 
-        // The pointer's gestures run from --start, with nothing before it.
         let mut pointer = scene::Pointer::default();
         if into >= -0.5 * f64::from(DT) {
             pointer = script.step(into, f64::from(DT));
@@ -546,7 +489,6 @@ fn headless(
         let (pixels, readback) = read(&gpu, buffer, width, height)?;
         written += 1;
 
-        // Reading the timestamps maps a buffer, so not every frame.
         if index.is_multiple_of(30)
             && let (Some(sim), Some((draw, particles))) = scene.timings()
         {
@@ -617,8 +559,6 @@ fn headless(
     Ok(())
 }
 
-/// The frame's rgba rows, unpadded, and the milliseconds the copy out of
-/// the mapped buffer took once the GPU was done.
 fn read(
     gpu: &Gpu,
     buffer: &wgpu::Buffer,

@@ -1,22 +1,3 @@
-//! Renders the scene without rox through a scripted piece of music, frame by
-//! frame, so its motion can be watched. The script is written as rox would
-//! send it: a pool line and one signals line a frame, with an onset that
-//! rings and decays the way rox's does, and nothing at all once the music
-//! has stopped for a second. Those lines go through Ember's own wire mapper,
-//! easing included, so what's drawn is what rox would get.
-//!
-//! `cargo run --release --example clip -- <script> [width height] [options]`
-//!
-//! - `--video`: raw rgb24 frames on stdout, for `ffmpeg -f rawvideo`.
-//! - `--every K`: only every Kth frame goes out, so 2 makes 30 fps.
-//! - `--stills DIR t1,t2,...`: a binary PPM at each of those seconds.
-//!
-//! The scripts are `show` (rest, a pad, a build, a drop, sparse hits, then
-//! the music stops), `kick` (a 120 bpm kick train between rests), `drag`
-//! (the camera dragged across and up, then let go) and `idle` (no music at
-//! all). A line a second goes to stderr with the drive the mapper made.
-//! `--mode NAME` picks the mode.
-
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -32,7 +13,6 @@ use roxr_ember::wire::{Mapper, PoolEntry};
 
 const DT: f32 = 1.0 / 60.0;
 
-/// The pool the script's values are in: the five signals Ember wants.
 const POOL: [&str; 5] = [
     "band 30-120 Hz",
     "band 250-2000 Hz",
@@ -41,11 +21,8 @@ const POOL: [&str; 5] = [
     "onset 30-120 Hz",
 ];
 
-/// How fast rox's onset at its default smoothing falls, a rate a second.
 const ONSET_DECAY: f32 = 7.8;
 
-/// One frame of the script: the raw values in pool order without the onset,
-/// whether a hit lands this frame and how hard, and the pointer.
 struct Moment {
     values: Option<[f32; 4]>,
     hit: f32,
@@ -70,14 +47,12 @@ impl Moment {
     }
 }
 
-/// A beat clock: 1 on the frame a beat lands, else 0.
 fn beat(t: f32, bpm: f32, offset: f32) -> bool {
     let period = 60.0 / bpm;
     let at = (t - offset).rem_euclid(period);
     at < DT
 }
 
-/// A decaying envelope since the last beat, 1 on it.
 fn since_beat(t: f32, bpm: f32, offset: f32, tau: f32) -> f32 {
     let period = 60.0 / bpm;
     (-(t - offset).rem_euclid(period) / tau).exp()
@@ -87,18 +62,14 @@ fn ramp(t: f32, from: f32, to: f32) -> f32 {
     ((t - from) / (to - from)).clamp(0.0, 1.0)
 }
 
-/// A small deterministic wobble, so held values aren't dead flat as no real
-/// signal is.
 fn wobble(t: f32, seed: f32) -> f32 {
     0.03 * ((t * 3.1 + seed).sin() + 0.6 * (t * 7.3 + seed * 2.0).sin())
 }
 
-/// Rest 4 s, a pad 6 s, a build 8 s, a drop 8 s, sparse hits 6 s, stopped 8 s.
 fn show(t: f32) -> Moment {
     match t {
         t if t < 4.0 => Moment::silent(),
 
-        // A pad: no transients, the bands swell slowly.
         t if t < 10.0 => {
             let swell = ramp(t, 4.0, 7.0);
             Moment::music(
@@ -112,7 +83,6 @@ fn show(t: f32) -> Moment {
             )
         }
 
-        // A build: everything climbs, and the hits come faster and harder.
         t if t < 18.0 => {
             let up = ramp(t, 10.0, 18.0);
             let bpm = 60.0 + 180.0 * up * up;
@@ -133,7 +103,6 @@ fn show(t: f32) -> Moment {
             )
         }
 
-        // The drop: a full 120 bpm four on the floor with hats between.
         t if t < 26.0 => {
             let kick = since_beat(t, 120.0, 18.0, 0.15);
             let hat = since_beat(t, 120.0, 18.25, 0.05);
@@ -149,7 +118,6 @@ fn show(t: f32) -> Moment {
             )
         }
 
-        // Sparse hits over near silence.
         t if t < 32.0 => {
             let hits = [26.5, 28.0, 28.4, 30.3];
             let since = hits
@@ -170,8 +138,6 @@ fn show(t: f32) -> Moment {
             )
         }
 
-        // Stopped: rox lets the values settle to nothing over a second, then
-        // sends no more.
         t if t < 33.0 => {
             let left = (-(t - 32.0) * 5.7).exp();
             Moment::music([0.1 * left, 0.12 * left, 0.06 * left, 0.12 * left], 0.0)
@@ -180,7 +146,6 @@ fn show(t: f32) -> Moment {
     }
 }
 
-/// Rest 3 s, a 120 bpm kick train 10 s, rest 5 s.
 fn kick(t: f32) -> Moment {
     if !(3.0..13.0).contains(&t) {
         return Moment::silent();
@@ -199,8 +164,6 @@ fn kick(t: f32) -> Moment {
     )
 }
 
-/// At rest, a camera button pressed and dragged right over two seconds, then up
-/// over one, then let go.
 fn drag(t: f32) -> Moment {
     let pointer = match t {
         t if t < 2.0 => None,
@@ -215,7 +178,6 @@ fn drag(t: f32) -> Moment {
     }
 }
 
-/// Nothing playing, for the scene at rest.
 fn idle(_: f32) -> Moment {
     Moment::silent()
 }
@@ -286,7 +248,6 @@ fn main() {
         let t = frame as f32 * DT;
         let moment = script(t);
 
-        // rox's onset: a hit sets it, then it falls at its rate.
         onset -= onset * (ONSET_DECAY * DT).min(1.0);
         onset = onset.max(moment.hit);
         if let Some([low, mid, high, level]) = moment.values {
@@ -327,7 +288,6 @@ fn main() {
                 saved += 1;
             }
         } else {
-            // Waits for the GPU, so the frames don't queue up unbounded.
             gpu.device
                 .poll(wgpu::PollType::wait_indefinitely())
                 .expect("poll");
@@ -343,7 +303,6 @@ fn main() {
     out.flush().expect("stdout");
 }
 
-/// The frame's rgba rows, unpadded.
 fn read(gpu: &Gpu, buffer: &wgpu::Buffer, width: u32, height: u32) -> Vec<u8> {
     let slice = buffer.slice(..);
     slice.map_async(wgpu::MapMode::Read, |result| result.expect("map"));

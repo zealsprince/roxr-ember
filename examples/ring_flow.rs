@@ -1,29 +1,3 @@
-//! Measures whether the rings scene winds: the gas's velocity round the
-//! orb in the orb's own frame, what the pressure solve does to it, and real
-//! particles traced from two ribbons' roots.
-//!
-//! `cargo run --release --example ring_flow -- [EXPERIMENT|all] [--kicks]`
-//!
-//! One experiment prints its tables and writes SVG plots to the directory
-//! in `EMBER_DUMP`, or `target/shots/em12`, named after the experiment and
-//! prefixed with `EMBER_TAG`. `all` runs every experiment and prints one
-//! summary line each. `--kicks` fires a kick every half second on top of
-//! the steady drive. Each experiment switches one thing off against the
-//! scene's own tuning; `custom` takes its changes from `EMBER_TUNE`, as
-//! `name=value,name=value`. `EMBER_ITERATIONS` sets the pressure solve's
-//! iterations, and with `EMBER_COAST` set the step taken apart runs with
-//! the swirl's grip at zero.
-//!
-//! Every speed is in sides of the cube a second, every radius in the orb's
-//! radii from its centre. Azimuthal is round the swirl's axis, positive the
-//! way the swirl turns; radial is out from the orb's centre; polar is along
-//! the orb's surface, positive towards the nearer pole.
-//!
-//! The experiments that switch a force off were run against the scene as it
-//! stood before the orb's flow, the jets' reach and the tracers went in, to
-//! find what stopped it winding. Against today's tuning they switch that
-//! one force off on top of those fixes.
-
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -36,52 +10,34 @@ use roxr_ember::sim::{Sim, Tuning, map, read_volume, tuning_for};
 
 const DT: f32 = 1.0 / 60.0;
 
-/// The orb's radius in sides, which the shells are measured in, with or
-/// without the orb in the grid.
 const ORB: f32 = 0.1;
 
-/// How long the drive runs before anything is measured, in steps.
 const WARMUP: u32 = 360;
 
-/// How long each traced particle is followed from its birth, in steps:
-/// short of a particle's lifetime, so none is respawned under its trace.
 const TRACE: u32 = 300;
 
-/// How many times particles are seeded, and how many steps apart.
 const BIRTHS: u32 = 8;
 const BIRTH_EVERY: u32 = 15;
 
-/// How many particles are traced from each ribbon.
 const TRACED: usize = 300;
 
-/// The ribbons traced: the loud bass ribbon just north of the equator and
-/// the quiet one next to it on the spectrum, just south of it.
 const LOUD: usize = 0;
 const QUIET: usize = 2;
 
-/// How far out a traced particle counts as having left the orb, in radii.
 const LEFT: f32 = 1.5;
 
-/// The shells the flow is averaged over, in radii, and the latitude bands,
-/// in degrees from the equator either way.
 const SHELLS: [f32; 7] = [1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 4.0];
 const LATITUDES: [f32; 5] = [0.0, 15.0, 30.0, 50.0, 90.0];
 
-/// Each band's loudness in the steady drive, bass first: loud and quiet in
-/// turn, so a loud ribbon and a quiet one sit side by side.
 const BANDS: [f32; 6] = [0.9, 0.3, 0.8, 0.2, 0.7, 0.4];
 
-/// The core along the axis that its profile averages over, in sides from
-/// it, and the profile's step out from the centre, in sides.
 const AXIS_CORE: f32 = 0.03;
 const AXIS_STEP: f32 = 0.05;
 
-/// A point in sides to a plot's two coordinates.
 type Projection = Box<dyn Fn(Vec3) -> (f32, f32)>;
 
 struct Experiment {
     name: &'static str,
-    /// What it does to the tuning, in words, for the summary.
     does: &'static str,
     iterations: u32,
     tune: fn(&mut Tuning),
@@ -342,7 +298,6 @@ fn main() {
     result.plot(&out, &tag);
 }
 
-/// Sets the tuning's fields `EMBER_TUNE` names, as `name=value,name=value`.
 fn custom(t: &mut Tuning) {
     let Ok(pairs) = std::env::var("EMBER_TUNE") else {
         return;
@@ -383,8 +338,6 @@ fn custom(t: &mut Tuning) {
     }
 }
 
-/// The steady drive: every band at its own loudness, the mids and the
-/// level up, music playing. With `kicks`, a kick every half second.
 fn drive(step: u32, kicks: bool) -> Drive {
     let mut energy = [0.0; MAX_JETS];
     energy[..BANDS.len()].copy_from_slice(&BANDS);
@@ -412,28 +365,20 @@ fn drive(step: u32, kicks: bool) -> Drive {
     }
 }
 
-/// One cell's flow, binned.
 #[derive(Clone, Copy, Default)]
 struct Bin {
     cells: f64,
     radial: f64,
     azimuthal: f64,
     polar: f64,
-    /// The same, each cell weighted by the gas it holds.
     gas: f64,
     gas_radial: f64,
     gas_azimuthal: f64,
     gas_polar: f64,
-    /// The pressure solve's push out from the axis, as an acceleration, and
-    /// the pull in a circle at the cell's own azimuthal speed would need.
     push: f64,
     needed: f64,
-    /// The divergence left after the solve against what it started from,
-    /// both as magnitudes summed.
     left: f64,
     before: f64,
-    /// What the projection did to the velocity this step, round the axis
-    /// and out from the orb, in sides a second.
     project_azimuthal: f64,
     project_radial: f64,
 }
@@ -448,39 +393,25 @@ impl Bin {
     }
 }
 
-/// What a traced particle did.
 struct Path3 {
     points: Vec<Vec3>,
-    /// The degrees it went round the axis before it was further out than
-    /// [`LEFT`], or before it died or the trace ended.
     wound: f32,
-    /// Whether it got further out than [`LEFT`].
     left: bool,
-    /// Seconds until it did, or it died, or the trace ended.
     seconds: f32,
 }
 
 struct Result {
-    /// Shell by latitude band, time-averaged.
     bins: Vec<Vec<Bin>>,
-    /// The swirl's target azimuthal speed at the middle of each shell on
-    /// the equator, from the tuning and the drive.
     targets: Vec<f32>,
-    /// Each emitter's direction against the swirl and the orb's normal at
-    /// its root, and the gas's velocity there.
     roots: Vec<String>,
-    /// Along the axis, in steps of [`AXIS_STEP`] out from the centre either
-    /// way: the speed towards the centre summed, the pressure summed, and
-    /// the cells.
     along: Vec<[f64; 3]>,
-    /// The paths of the loud and the quiet ribbon.
     paths: [Vec<Path3>; 2],
     axis: Vec3,
 }
 
 fn run(gpu: &Gpu, experiment: &Experiment, kicks: bool) -> Result {
     let mut fields = Fields::new(gpu);
-    // `EMBER_ITERATIONS` overrides the experiment's pressure iterations.
+
     let iterations = std::env::var("EMBER_ITERATIONS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -489,8 +420,7 @@ fn run(gpu: &Gpu, experiment: &Experiment, kicks: bool) -> Result {
         iterations,
         ..Tuning::default()
     };
-    // An experiment named for no orb runs the rings' tuning in a scene
-    // with no sphere, the ink's, so the swirl turns in open gas.
+
     let orb = !experiment.name.starts_with("no-orb");
     let mut sim = Sim::with(gpu, base, if orb { Mode::Rings } else { Mode::Ink });
     if !orb {
@@ -519,7 +449,6 @@ fn run(gpu: &Gpu, experiment: &Experiment, kicks: bool) -> Result {
         sim.step(&mut fields, &drive(step, kicks), DT);
         let axis = sim.axis();
 
-        // Follow every live trace one step, each until its own end.
         let live: Vec<usize> = (0..traced.len()).filter(|&k| traced[k].live).collect();
         if !live.is_empty() {
             let indices: Vec<u32> = live.iter().map(|&k| traced[k].index).collect();
@@ -534,8 +463,6 @@ fn run(gpu: &Gpu, experiment: &Experiment, kicks: bool) -> Result {
             }
         }
 
-        // A new seeding every so often, so the jets' turning chords are
-        // caught at many angles, not one.
         if t % BIRTH_EVERY == 0 && t / BIRTH_EVERY < BIRTHS {
             if roots.is_empty() {
                 roots = describe_roots(gpu, &fields, &sim);
@@ -578,19 +505,14 @@ fn run(gpu: &Gpu, experiment: &Experiment, kicks: bool) -> Result {
     }
 }
 
-/// A particle followed from its birth.
 struct Traced {
     index: u32,
-    /// 0 for the loud ribbon, 1 for the quiet.
     group: usize,
     points: Vec<Vec3>,
-    /// The swirl's axis at each point.
     axes: Vec<Vec3>,
     live: bool,
 }
 
-/// This step's newborn particles at the two traced ribbons' roots, spread
-/// evenly over each ribbon's chords.
 fn seed(gpu: &Gpu, fields: &Fields, sim: &Sim, step: u32, axis: Vec3) -> Vec<Traced> {
     let born: Vec<u32> = (0..PARTICLES).filter(|i| i % 360 == step % 360).collect();
     let seeds = read_some(gpu, fields, &born);
@@ -632,8 +554,6 @@ fn seed(gpu: &Gpu, fields: &Fields, sim: &Sim, step: u32, axis: Vec3) -> Vec<Tra
     out
 }
 
-/// Where each emitter points against the swirl and the orb's normal, and
-/// how the gas moves just off its root.
 fn describe_roots(gpu: &Gpu, fields: &Fields, sim: &Sim) -> Vec<String> {
     let tuning = sim.tuning();
     let axis = sim.axis();
@@ -661,8 +581,6 @@ fn describe_roots(gpu: &Gpu, fields: &Fields, sim: &Sim) -> Vec<String> {
         .collect()
 }
 
-/// How far round the axis a path went before it left, unwrapping the
-/// angle step by step, each step in the frame of the axis at its end.
 fn wind(points: Vec<Vec3>, axes: &[Vec3], radius: f32) -> Path3 {
     let mut wound = 0.0;
     let mut left = false;
@@ -694,16 +612,12 @@ fn wind(points: Vec<Vec3>, axes: &[Vec3], radius: f32) -> Path3 {
     }
 }
 
-/// The same frame round the axis the mode uses: two unit vectors across
-/// it, the second a quarter turn on from the first the way the swirl goes.
 fn across(axis: Vec3) -> (Vec3, Vec3) {
     let side = if axis.x.abs() > 0.9 { Vec3::Z } else { Vec3::X };
     let first = axis.cross(side).normalize();
     (first, axis.cross(first))
 }
 
-/// Adds one snapshot of the flow, the pressure and the divergence to the
-/// bins.
 fn accumulate(
     gpu: &Gpu,
     fields: &Fields,
@@ -730,7 +644,6 @@ fn accumulate(
                 let p = centre(c) / cells;
                 let r = p.length() / radius;
 
-                // The core along the axis, outside the orb.
                 let height = p.dot(axis);
                 let core = (p - axis * height).length();
                 let slot = (height.abs() / AXIS_STEP) as usize;
@@ -758,7 +671,7 @@ fn accumulate(
                 }
                 let around = around.normalize();
                 let latitude = normal.dot(axis).clamp(-1.0, 1.0).asin();
-                // around x normal points away from the north pole.
+
                 let poleward = -around.cross(normal) * latitude.signum();
                 let band = LATITUDES
                     .windows(2)
@@ -768,8 +681,6 @@ fn accumulate(
                     })
                     .unwrap_or(LATITUDES.len() - 2);
 
-                // The projection's gradient as it takes it: a neighbour in
-                // the orb mirrors this cell, one past a face is zero.
                 let own = pressure[i];
                 let at = |d: [i32; 3]| {
                     let n = [c[0] + d[0], c[1] + d[1], c[2] + d[2]];
@@ -789,15 +700,11 @@ fn accumulate(
                     );
                 let off = p - axis * p.dot(axis);
                 let outward = off.normalize_or_zero();
-                // In cells a second per step; over the step and the cells
-                // it's sides a second squared.
+
                 let push = -gradient.dot(outward) / cells / DT;
                 let azimuthal = v.dot(around);
                 let needed = azimuthal * azimuthal / off.length().max(1e-4);
 
-                // The divergence the final velocity still has, the same
-                // stencil as the divergence pass, against what the solve
-                // was given.
                 let flow = |d: [i32; 3]| {
                     let n = [c[0] + d[0], c[1] + d[1], c[2] + d[2]];
                     if solid(n) {
@@ -833,15 +740,9 @@ fn accumulate(
     }
 }
 
-/// One step taken apart: the azimuthal speed by shell before it, after
-/// the plain advection, before the projection (the final velocity with the
-/// pressure's gradient put back) and after, every cell averaged.
 fn stages(gpu: &Gpu, fields: &mut Fields, sim: &mut Sim, drive: &Drive) {
     let before = read_volume(gpu, fields.velocity.read());
 
-    // With `EMBER_COAST` set the step runs with the swirl's grip at zero,
-    // so where nothing else forces the gas the forced velocity is the
-    // corrected advection's, less a step of drag.
     let saved = sim.tuning();
     if std::env::var_os("EMBER_COAST").is_some() {
         sim.tune(|t| t.swirl_grip = 0.0);
@@ -849,8 +750,7 @@ fn stages(gpu: &Gpu, fields: &mut Fields, sim: &mut Sim, drive: &Drive) {
     sim.step(fields, drive, DT);
     sim.tune(|t| *t = saved);
     let advected = read_volume(gpu, &fields.advected_velocity);
-    // The projection read the forced velocity from the pair's back volume
-    // and nothing has written it since.
+
     let forced = read_volume(gpu, fields.velocity.write());
     let after = read_volume(gpu, fields.velocity.read());
     let tuning = sim.tuning();
@@ -863,7 +763,6 @@ fn stages(gpu: &Gpu, fields: &mut Fields, sim: &mut Sim, drive: &Drive) {
     let inside = |c: [i32; 3]| c.iter().all(|&v| (0..N as i32).contains(&v));
     let index = |c: [i32; 3]| ((c[2] as u32 * N + c[1] as u32) * N + c[0] as u32) as usize;
 
-    // Sums of the azimuthal speed at each stage, and the cells, by shell.
     let mut sums = vec![[0.0f64; 7]; SHELLS.len() - 1];
     for z in 1..N as i32 - 1 {
         for y in 1..N as i32 - 1 {
@@ -903,7 +802,6 @@ fn stages(gpu: &Gpu, fields: &mut Fields, sim: &mut Sim, drive: &Drive) {
                 let az = |v: &[f32; 4]| f64::from(Vec3::from_slice(&v[..3]).dot(around) / cells);
                 let final_az = az(&after[i]);
 
-                // The swirl's target here, as the forces pass works it out.
                 let across = (p - axis * p.dot(axis)).length();
                 let reach = if across < tuning.swirl_radius {
                     across / tuning.swirl_radius
@@ -943,13 +841,10 @@ fn stages(gpu: &Gpu, fields: &mut Fields, sim: &mut Sim, drive: &Drive) {
     }
 }
 
-/// A cell's centre from the cube's, in cells.
 fn centre(c: [i32; 3]) -> Vec3 {
     Vec3::new(c[0] as f32, c[1] as f32, c[2] as f32) + 0.5 - 0.5 * N as f32
 }
 
-/// The velocity at a point in sides from the centre, nearest cell, in sides
-/// a second.
 fn sample(velocity: &[[f32; 4]], p: Vec3) -> Vec3 {
     let c = (p * N as f32 + 0.5 * N as f32).floor();
     let c = c.clamp(Vec3::ZERO, Vec3::splat(N as f32 - 1.0)).as_uvec3();
@@ -957,8 +852,6 @@ fn sample(velocity: &[[f32; 4]], p: Vec3) -> Vec3 {
     Vec3::from_slice(&velocity[i][..3]) / N as f32
 }
 
-/// The positions and energies of the particles at `indices`, copied out
-/// one by one so a trace doesn't read the whole buffer every step.
 fn read_some(gpu: &Gpu, fields: &Fields, indices: &[u32]) -> Vec<(Vec3, f32)> {
     let size = indices.len().max(1) as u64 * PARTICLE_BYTES;
     let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -991,8 +884,6 @@ fn read_some(gpu: &Gpu, fields: &Fields, indices: &[u32]) -> Vec<(Vec3, f32)> {
         .collect()
 }
 
-/// An `R16Float` volume read back, x fastest. Its rows are padded to the
-/// copy's 256-byte alignment and unpadded here.
 fn read_scalar(gpu: &Gpu, texture: &wgpu::Texture) -> Vec<f32> {
     let row = (N * 2).next_multiple_of(256);
     let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -1046,8 +937,6 @@ fn half(bits: u16) -> f32 {
     }
 }
 
-/// The median, the quartiles and the shares past a quarter and a whole
-/// turn, of how far a group wound.
 struct Winding {
     median: f32,
     quartiles: (f32, f32),
@@ -1096,7 +985,6 @@ impl std::fmt::Display for Winding {
 }
 
 impl Result {
-    /// A shell's bins summed over latitude.
     fn shell(&self, s: usize) -> Bin {
         self.bins[s].iter().fold(Bin::default(), |mut a, b| {
             a.cells += b.cells;
@@ -1252,8 +1140,6 @@ impl Result {
         }
     }
 
-    /// The paths seen down the axis and from the side, and the flow by
-    /// shell as a chart, as SVG.
     fn plot(&self, out: &Path, tag: &str) {
         let (first, second) = across(self.axis);
         let views: [(&str, Projection); 2] = [
@@ -1320,8 +1206,6 @@ impl Result {
                 .expect("writing a plot");
         }
 
-        // The chart: by shell, the gas-weighted azimuthal and radial speed
-        // as bars and the swirl's target as a tick.
         let (w, h) = (720.0, 380.0);
         let shells = SHELLS.len() - 1;
         let top = 0.5f32;

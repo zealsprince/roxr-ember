@@ -1,130 +1,69 @@
-//! The circuit's heads: forty-eight of them, four to a slice of the
-//! spectrum, laying buses of straight tracks through the volume that turn
-//! only in steps of 45 degrees, like the tracks of a circuit board stacked in
-//! layers, or a city's streets and towers seen from above. The volume repeats
-//! every way, so a head that runs off one side comes in at the other and the
-//! eye can glide through the field forever.
-//!
-//! A head runs level until a change of note in its slice: up turns it to
-//! climb and down to dive, and the next note turns it level again, so a
-//! rising run of notes draws a staircase climbing and a falling run one
-//! going down. A climb that no note ends levels out on its own after a short
-//! riser. Every turn is cut by a 45 degree chamfer. A head with no note to
-//! turn on swings round a right angle on the level every few seconds. A kick
-//! throws short branches off the loudest heads, and a new section of the
-//! music turns the whole lattice a little, so the old tracks lie at an angle
-//! to the new. On the CPU alone, so it's tested without a GPU.
-
 use std::f32::consts::FRAC_PI_4;
 
 use glam::Vec3;
 
 use crate::hand::Touch;
 
-/// The heads, the branches, and every jet the circuit throws.
 pub const HEADS: usize = 48;
 pub const BRANCHES: usize = 16;
 pub const SLOTS: usize = HEADS + BRANCHES;
 
-/// The slices of the spectrum the heads share out.
 const BANDS: usize = 12;
 
-/// How far apart the copies of the field lie as it's drawn, in sides: the
-/// cube folded into a repeat half its side, so eight cubes' worth of tracks
-/// lie in each. What the pointer touches is found across the same repeat.
 pub const FOLD: f32 = 0.5;
 
-/// A head's speed at rest and what its band at full adds, in sides a second,
-/// and how long the speed takes to follow, to 1/e in seconds. Up on the
-/// second, a loud band races its bus across the field.
 const SPEED: f32 = 0.05;
 const MUSIC_SPEED: f32 = 0.18;
 const SPEED_EASE: f32 = 0.35;
 
-/// How far a note has to move across its slice to count as a new one, and
-/// how loud the band has to be. Up on the first, only leaps turn a head;
-/// down, a vibrato frays the bus into a zigzag.
 const NOTE_STEP: f32 = 0.22;
 const NOTE_FLOOR: f32 = 0.12;
 
-/// The shortest straight run between two turns, in sides, so a run of fast
-/// notes still draws steps an eye can count.
 const MIN_RUN: f32 = 0.012;
 
-/// How long a 45 degree chamfer runs at a right-angled turn, in sides. Up,
-/// the corners are cut wide; zero, they're square.
 const CHAMFER: f32 = 0.007;
 
-/// The longest a climb or a dive runs with no note to end it, in sides.
-/// Up, tall towers; down, low steps.
 const RISER: f32 = 0.05;
 
-/// How long a head with no note to turn on holds its line before it swings
-/// round a right angle on its own, at its slowest and quickest, in seconds.
 const IDLE_TURN: (f32, f32) = (2.0, 4.0);
 
-/// How long a branch a kick throws runs, at a soft kick and a full one, in
-/// seconds, and how much faster than its head. Up, a kick sprays long spurs
-/// across the field.
 const BRANCH_LIFE: (f32, f32) = (0.15, 0.4);
 const BRANCH_SPEED: f32 = 1.6;
-/// The least a branch runs at, in sides a second, so a quiet head's branch
-/// still leaves a spur.
+
 const BRANCH_FLOOR: f32 = 0.12;
 
-/// How far round the lattice turns at a new section, in radians, and the
-/// longest it holds without one, in seconds of music. A new section is the
-/// phrase rising well over the music round it after sinking under it.
 const SECTION_TURN: f32 = std::f32::consts::FRAC_PI_8;
 const SECTION_LONGEST: f32 = 40.0;
 const SECTION_RISE: f32 = 0.5;
 
-/// How near the pointer a head has to be for a drag to take its line, in
-/// sides, and how fast a drag has to move, in sides a second.
 const DRAG_REACH: f32 = 0.08;
 const DRAG_FLOOR: f32 = 0.05;
 
-/// One head or branch's trace.
 #[derive(Clone, Copy, Debug)]
 struct Trace {
     position: Vec3,
-    /// Where it was a step ago, as near it as the repeat allows, so the
-    /// stretch between is the step it ran, and its level way then.
     last: Vec3,
     last_level: i32,
-    /// Which of the eight level ways it heads in, in 45 degree steps round
-    /// the lattice's own, and how far it tilts off level, in 45 degree steps
-    /// from straight down (-2) to straight up (2). The level way a turn in
-    /// progress ends on, and the tilt; each turns through a chamfer at the
-    /// step between.
     level: i32,
     tilt: i32,
     level_goal: i32,
     tilt_goal: i32,
     chamfer: f32,
-    /// How far it has climbed or dived since it left the level.
     risen: f32,
-    /// The note it last turned on, seconds until it may turn again, and
-    /// seconds since it last did.
     held: f32,
     calm: f32,
     idle: f32,
     speed: f32,
-    /// Its slice of the spectrum, and for a branch how long it has left.
     band: usize,
     life: f32,
 }
 
 impl Trace {
-    /// Turns to climb (1) or dive (-1), or level again from either.
     fn step_note(&mut self, sign: i32) {
         let goal = if self.tilt_goal == 0 { 2 * sign } else { 0 };
         self.aim(self.level_goal, goal);
     }
 
-    /// Heads for the level way `level` and the tilt `tilt`, through a
-    /// chamfer when either is a right angle away. One turn at a time: a
-    /// change of tilt waits for the level way and the other way round.
     fn aim(&mut self, level: i32, tilt: i32) {
         self.level_goal = level;
         self.tilt_goal = tilt;
@@ -150,62 +89,48 @@ impl Trace {
         self.idle = 0.0;
     }
 
-    /// The unit way it heads.
     fn heading(&self, angle: f32) -> Vec3 {
         let tilt = self.tilt as f32 * FRAC_PI_4;
         level_way(angle, self.level) * tilt.cos() + Vec3::Y * tilt.sin()
     }
 }
 
-/// The level way `level`, 45 degree steps from `angle` round the vertical.
 fn level_way(angle: f32, level: i32) -> Vec3 {
     let a = angle + level as f32 * FRAC_PI_4;
     Vec3::new(a.cos(), 0.0, a.sin())
 }
 
-/// An octant's offset in -4..=3.
 fn wrap8(steps: i32) -> i32 {
     (steps + 4).rem_euclid(8) - 4
 }
 
-/// `p` brought into the volume, which repeats every way.
 fn wrap(p: Vec3) -> Vec3 {
     (p + 0.5).rem_euclid(Vec3::ONE) - 0.5
 }
 
-/// The shortest way from `a` to `b` round a repeat `period` sides long.
 fn between(a: Vec3, b: Vec3, period: f32) -> Vec3 {
     let d = b - a;
     d - (d / period).round() * period
 }
 
-/// What the music and the pointer say this step, as the circuit hears it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Hearing {
-    /// Each slice's loudness, 0..1, and its note, -1..1 across it.
     pub energy: [f32; BANDS],
     pub note: [f32; BANDS],
-    /// A kick's strength the step it fires, else 0.
     pub kick: f32,
-    /// How far the phrase sits above or below the music round it, -1..1.
     pub surge: f32,
-    /// Whether music plays.
     pub playing: bool,
     pub touch: Touch,
 }
 
-/// Where a jet of the circuit is this step.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tip {
     pub position: Vec3,
     pub last: Vec3,
     pub heading: Vec3,
-    /// Across its bus, level and square to its level way, now and a step
-    /// ago.
     pub side: Vec3,
     pub last_side: Vec3,
     pub at: f32,
-    /// Whether it lays a trace: a dead branch doesn't.
     pub alive: bool,
 }
 
@@ -213,13 +138,9 @@ pub struct Tip {
 pub struct Circuit {
     heads: [Trace; HEADS],
     branches: [Trace; BRANCHES],
-    /// How far round the lattice has turned, radians.
     angle: f32,
-    /// Seconds of music since the lattice last turned, and whether the
-    /// phrase has sunk below the music round it since.
     section: f32,
     sunk: bool,
-    /// Turns taken on their own so far, which way the next one goes.
     turns: u32,
 }
 
@@ -269,7 +190,6 @@ impl Default for Circuit {
 }
 
 impl Circuit {
-    /// Moves every head and branch on by `dt` seconds.
     pub fn advance(&mut self, hearing: &Hearing, dt: f32) {
         let dt = dt.clamp(0.0, 0.1);
         self.sections(hearing, dt);
@@ -279,8 +199,7 @@ impl Circuit {
             let band = self.heads[k].band;
             let energy = hearing.energy[band].clamp(0.0, 1.0);
             let note = hearing.note[band].clamp(-1.0, 1.0);
-            // Every other head on a slice turns the other way, so a band's
-            // heads draw its melody mirrored, one climbing as one dives.
+
             let mirror = if (k / BANDS).is_multiple_of(2) { 1 } else { -1 };
             let own = (k as f32 * 0.618_034).fract();
             let head = &mut self.heads[k];
@@ -290,9 +209,6 @@ impl Circuit {
             head.calm -= dt;
             head.idle += dt;
 
-            // A new note in a band that's sounding turns the head; a quiet
-            // band's note is followed silently, so it doesn't turn on the
-            // jump when the band comes back.
             let moved = note - head.held;
             if energy < NOTE_FLOOR {
                 head.held = note;
@@ -301,12 +217,10 @@ impl Circuit {
                 head.step_note(moved.signum() as i32 * mirror);
             }
 
-            // A riser no note ends levels out.
             if head.tilt_goal != 0 && head.risen > RISER && head.chamfer <= 0.0 {
                 head.aim(head.level_goal, 0);
             }
 
-            // Nothing to turn on for a while, it swings round on the level.
             let wait = IDLE_TURN.0 + (IDLE_TURN.1 - IDLE_TURN.0) * own;
             if head.idle > wait && head.chamfer <= 0.0 && head.tilt_goal == 0 {
                 let sign = if (k as u32 + self.turns).is_multiple_of(2) {
@@ -334,8 +248,6 @@ impl Circuit {
             }
         }
 
-        // A click throws a star of branches from where it lands, level each
-        // way and up and down.
         let touch = &hearing.touch;
         if touch.sparks > 0.0 && touch.reach > 0.0 {
             let point = wrap(touch.point);
@@ -362,8 +274,6 @@ impl Circuit {
         }
     }
 
-    /// Branches off the loudest heads on a kick, each a right angle off its
-    /// head's level way.
     fn branch(&mut self, hearing: &Hearing) {
         let mut order: Vec<usize> = (0..HEADS).collect();
         order.sort_by(|&a, &b| {
@@ -396,14 +306,12 @@ impl Circuit {
         }
     }
 
-    /// A dead branch's slot, or the one nearest its end.
     fn free_branch(&self) -> usize {
         (0..BRANCHES)
             .min_by(|&a, &b| self.branches[a].life.total_cmp(&self.branches[b].life))
             .unwrap_or(0)
     }
 
-    /// The head nearest `point` across the drawn repeat.
     fn nearest(&self, point: Vec3) -> Option<usize> {
         (0..HEADS).min_by(|&a, &b| {
             let d = |k: usize| between(point, self.heads[k].position, FOLD).length();
@@ -411,8 +319,6 @@ impl Circuit {
         })
     }
 
-    /// A held drag takes the level ways of the heads near the pointer the
-    /// way it moves, snapped to the lattice.
     fn steer_by_hand(&mut self, touch: &Touch) {
         let flat = Vec3::new(touch.stir.x, 0.0, touch.stir.z);
         if touch.grip <= 0.0 || touch.reach <= 0.0 || flat.length() < DRAG_FLOOR {
@@ -429,8 +335,6 @@ impl Circuit {
         }
     }
 
-    /// A new section turns the lattice: the phrase rising well over the
-    /// music round it after sinking below it, or long enough without one.
     fn sections(&mut self, hearing: &Hearing, dt: f32) {
         if hearing.playing {
             self.section += dt;
@@ -447,7 +351,6 @@ impl Circuit {
         }
     }
 
-    /// Every jet this step: the heads, then the branches.
     pub fn tips(&self) -> [Tip; SLOTS] {
         std::array::from_fn(|i| {
             let (trace, alive) = if i < HEADS {
@@ -469,13 +372,11 @@ impl Circuit {
         })
     }
 
-    /// How far round the lattice has turned, radians.
     pub fn angle(&self) -> f32 {
         self.angle
     }
 }
 
-/// Runs a trace on along its heading for `dt`, through its chamfer.
 fn run(trace: &mut Trace, angle: f32, dt: f32) {
     trace.last_level = trace.level;
     let step = trace.speed * dt;
@@ -531,8 +432,6 @@ mod tests {
                 }
                 assert!(step.length() < 0.01, "a jump of {}", step.length());
 
-                // Level along one of the lattice's eight ways, or tilted
-                // off it by a multiple of 45 degrees.
                 let level = Vec3::new(step.x, 0.0, step.z);
                 let tilt = step.y.atan2(level.length()) / FRAC_PI_4;
                 assert!((tilt - tilt.round()).abs() < 1e-3, "{tilt} at {tip:?}");
@@ -553,12 +452,10 @@ mod tests {
         let mut circuit = Circuit::default();
         let mut hearing = playing();
 
-        // The bottom note held quietly first, so the run starts from it.
         hearing.note = [-0.9; BANDS];
         circuit.advance(&hearing, DT);
         hearing.energy = [0.8; BANDS];
 
-        // A note a step higher every fifth of a second, in every slice.
         let mut climbed = 0.0f32;
         let mut tilts = Vec::new();
         let start = circuit.heads[0].position;
@@ -572,7 +469,7 @@ mod tests {
                 tilts.push(circuit.heads[0].tilt);
             }
         }
-        // Up, level, up, level: it climbs and never dives.
+
         assert!(tilts.contains(&2) && tilts.contains(&0), "{tilts:?}");
         assert!(tilts.iter().all(|&t| t >= 0), "{tilts:?}");
         assert!(climbed > 0.03, "{climbed} from {start}");
@@ -607,7 +504,6 @@ mod tests {
         circuit.advance(&hearing, DT);
         assert!((circuit.angle() - before - SECTION_TURN).abs() < 1e-5);
 
-        // Staying high doesn't turn it again.
         circuit.advance(&hearing, DT);
         assert!((circuit.angle() - before - SECTION_TURN).abs() < 1e-5);
     }

@@ -1,23 +1,4 @@
-//! Steps the simulation headless with a scripted drive and writes what it
-//! did: slices of the fields as binary PPM images, the GPU time of each
-//! pass, and a long stress run's bounds.
-//!
-//! `cargo run --release --example sim_dump -- [dump] [time [MODE]] [stress SECONDS] [auto [SECONDS]] [hash [new]]`
-//! with no arguments runs dump and time, the time in the jets. `stress` ends
-//! with Auto choosing the scenes for five times as long, twenty minutes at
-//! the least. `hash` runs every mode through
-//! the same scripted drive and prints a hash of its gas, its velocity and
-//! its particles, colours and jets included, so a change can be shown to
-//! leave a mode alone. `hash new` runs it again with the settings a sim
-//! doesn't start with on: trails by note, the beat pulse at its middle,
-//! sparks, and time follows music and emitter drift at their defaults. Images go to
-//! the directory in `EMBER_DUMP`, or `target/dump`.
-//!
-//! In a smoke slice red is heat, green density and blue the colour's
-//! chroma, each as the square root of its share of full so thin smoke
-//! shows. Full is 1 for heat, 0.5 for density and 0.3 for chroma. In a
-//! velocity slice red is the speed along x and z, green along +y and blue
-//! along -y, each the square root of its share of the speed limit.
+//! cargo run --release --example sim_dump -- [dump] [time [MODE]] [stress SECONDS] [auto [SECONDS]] [hash [new]]
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -43,7 +24,6 @@ fn main() {
         .position(|a| a == "time")
         .or(all.then_some(usize::MAX))
     {
-        // An optional mode after it: `time ribbons`.
         let mode = args
             .get(i.wrapping_add(1))
             .and_then(|name| Mode::from_name(name))
@@ -64,7 +44,7 @@ fn main() {
             .unwrap_or(120.0f32);
         auto(&gpu, (5.0 * seconds).max(1200.0));
     }
-    // Auto's run alone: `auto [SECONDS]`.
+
     if let Some(i) = args.iter().position(|a| a == "auto") {
         let seconds = args
             .get(i + 1)
@@ -77,10 +57,6 @@ fn main() {
     }
 }
 
-/// Every mode through ten seconds of a drive that moves every band, the
-/// spectrum's own slices included, with kicks and hits on the kit, then a
-/// hash of the whole state. Each mode runs twice, to show the run itself
-/// repeats.
 fn hash(gpu: &Gpu, new: bool) {
     use std::hash::{Hash, Hasher};
 
@@ -165,8 +141,6 @@ fn hash(gpu: &Gpu, new: bool) {
     }
 }
 
-/// The binary's device, with timestamp queries on so the sim times its
-/// passes.
 fn timed_gpu() -> Gpu {
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
@@ -189,8 +163,6 @@ fn timed_gpu() -> Gpu {
     Gpu { device, queue }
 }
 
-/// Rest, then a steady bass, then a run of pulses, with slices at the end
-/// of each and one just after a pulse.
 fn dump(gpu: &Gpu, out: &Path) {
     let mut fields = Fields::new(gpu);
     let mut sim = Sim::new(gpu);
@@ -216,7 +188,6 @@ fn dump(gpu: &Gpu, out: &Path) {
     }
     snapshot(gpu, &fields, &sim, out, "bass");
 
-    // Four onsets a second over a lighter bass, each one step long.
     let onsets = Drive {
         low: 0.3,
         mid: 0.4,
@@ -243,7 +214,6 @@ fn dump(gpu: &Gpu, out: &Path) {
     }
     snapshot(gpu, &fields, &sim, out, "pulses");
 
-    // The same pulses' smoke two seconds after the music stops.
     for _ in 0..120 {
         sim.step(&mut fields, &Drive::default(), dt);
     }
@@ -270,8 +240,6 @@ fn snapshot(gpu: &Gpu, fields: &Fields, sim: &Sim, out: &Path, name: &str) {
         [channel(v[0].hypot(v[2])), channel(v[1]), channel(-v[1])]
     };
 
-    // Through the centre front to back and side to side, and across above
-    // the sphere and at its equator.
     let half = N / 2;
     let above = half + (SPHERE_RADIUS * N as f32) as u32 + 12;
     write_ppm(
@@ -311,8 +279,6 @@ enum Axis {
     Z,
 }
 
-/// One N by N slice through a volume at `index` along `axis`, as rows of
-/// rgb. Vertical slices put up at the top, the horizontal one has z down.
 fn slice(
     volume: &[[f32; 4]],
     axis: Axis,
@@ -339,21 +305,14 @@ fn write_ppm(path: &Path, rgb: &[u8]) {
     std::fs::write(path, bytes).expect("writing a slice");
 }
 
-/// What a readback holds, in the cube's terms.
 struct Stats {
-    /// All the smoke as a share of a cube full at the most a cell holds.
     fill: f64,
-    /// Cells with visible smoke, as a share of the cube.
     smoky: f64,
     max_density: f32,
     max_heat: f32,
     max_speed: f32,
-    /// The smoke's centre of mass from the cube's centre, in sides.
     centre: [f64; 3],
-    /// Particles alive.
     particles: usize,
-    /// Whether every value, the particles' included, is finite and every
-    /// live particle inside the cube.
     finite: bool,
 }
 
@@ -423,8 +382,6 @@ impl std::fmt::Display for Stats {
     }
 }
 
-/// The GPU time of each pass, averaged over two seconds of a busy drive
-/// after the fluid has filled in.
 fn time(gpu: &Gpu, mode: Mode) {
     let mut fields = Fields::new(gpu);
     let mut sim = Sim::with(gpu, Tuning::from_env(), mode);
@@ -492,12 +449,6 @@ fn time(gpu: &Gpu, mode: Mode) {
     );
 }
 
-/// Auto choosing the scenes for `seconds` of simulated music against the
-/// random drive, with the step jittering as the stress runs' does: a new
-/// track every minute, each calm or dense by turns so every scene suits
-/// one, beats as often as the track is dense, and a pause partway that
-/// must change nothing. The bounds are checked every ten seconds, and every
-/// scene has to have been shown by the end.
 fn auto(gpu: &Gpu, seconds: f32) {
     use roxr_ember::auto::{Auto, Heard};
     use roxr_ember::drive::Hearing;
@@ -525,8 +476,6 @@ fn auto(gpu: &Gpu, seconds: f32) {
     while clock < seconds {
         let dt = 1.0 / 120.0 + random() * (1.0 / 30.0 - 1.0 / 120.0);
 
-        // A minute a track, its seed its number, calm and dense by turns
-        // through the moods between.
         let now_track = (clock / 60.0) as u32;
         let new_track = now_track != track;
         if new_track {
@@ -534,7 +483,7 @@ fn auto(gpu: &Gpu, seconds: f32) {
             auto.seed(u64::from(track) * 7919);
         }
         let mood = [0.1, 0.9, 0.4, 0.75, 0.2, 1.0, 0.55][track as usize % 7];
-        // Twenty seconds' pause in the third minute.
+
         let pausing = (150.0..170.0).contains(&clock);
         if pausing != paused {
             paused = pausing;
@@ -546,9 +495,7 @@ fn auto(gpu: &Gpu, seconds: f32) {
 
         let mut drive = random_drive(step, &mut random);
         drive.playing = Some(!paused);
-        // The spectrum about the mood's fullness, flickering as busily as
-        // the mood is dense: a band's jitter of `a` a step climbs `a / 6` a
-        // step on average, so this climbs 0.4 to 1.8 a second.
+
         let jitter = (0.4 + 1.4 * mood) * 6.0 * dt;
         for band in &mut tone {
             *band = 0.15 + 0.5 * mood + jitter * random();
@@ -588,8 +535,6 @@ fn auto(gpu: &Gpu, seconds: f32) {
         }
     }
 
-    // Every change came after the floor, or after the track floor on a
-    // new track.
     for pair in changes.windows(2) {
         let held = pair[1].0 - pair[0].0;
         assert!(
@@ -616,8 +561,6 @@ fn auto(gpu: &Gpu, seconds: f32) {
     );
 }
 
-/// Every signal at random, the spectrum's slices and their notes too, for
-/// the switching runs.
 fn random_drive(i: u32, r: &mut dyn FnMut() -> f32) -> Drive {
     let mut energy = [0.0; roxr_ember::mode::MAX_JETS];
     let mut pitch = [0.0; roxr_ember::mode::MAX_JETS];
@@ -643,13 +586,6 @@ fn random_drive(i: u32, r: &mut dyn FnMut() -> f32) -> Drive {
     }
 }
 
-/// Every extreme held for `seconds` of simulated time each, the step
-/// jittering between 120 and 30 a second, with the bounds checked every
-/// ten simulated seconds. A flare every other step holds the expansion,
-/// the swirl's kick and the stirring at their most. Every mode runs, and a
-/// last run switches between them every five seconds, as a mode changed
-/// while Ember runs would. The runs named with the pointer click, stir, turn
-/// and zoom at random through the camera and the hand as rox's lines would.
 fn stress(gpu: &Gpu, seconds: f32) {
     let full = Drive {
         low: 1.0,
@@ -860,8 +796,6 @@ fn stress(gpu: &Gpu, seconds: f32) {
         ),
     ];
 
-    // The rings handed to and from every other mode: rings, jets, rings,
-    // row, and so on, so each switch either way is run.
     let by_turns: Vec<Mode> = Mode::ALL
         .into_iter()
         .filter(|&m| m != Mode::Rings)
@@ -871,16 +805,14 @@ fn stress(gpu: &Gpu, seconds: f32) {
     for (name, mode, mut script) in scenarios {
         let mut fields = Fields::new(gpu);
         let mut sim = Sim::with(gpu, Tuning::from_env(), mode);
-        // The settings a sim doesn't start with, at their strongest: trails
-        // by note, the beat pulse at its top and sparks at their most.
+
         if name.contains("features on") {
             sim.set_trail_colour(roxr_ember::theme::TrailColour::Note);
             sim.set_beat(2.0);
             sim.set_sparks(2.0);
             sim.set_persistence(4.0);
         }
-        // The pointer, for the runs that have it: a camera to see through
-        // and the hand it drives.
+
         let pointer = name.contains("pointer");
         let mut camera = roxr_ember::camera::Camera::with_view(16.0 / 9.0, mode.view());
         let mut hand = roxr_ember::hand::Hand::default();
@@ -906,10 +838,6 @@ fn stress(gpu: &Gpu, seconds: f32) {
             let dt = 1.0 / 120.0 + random() * (1.0 / 30.0 - 1.0 / 120.0);
             let mut drive = script(step, &mut random);
             if pointer {
-                // Anywhere over the picture and a little past it, a click
-                // every fourth step, the left held most of the time and
-                // jumping across the picture, a camera drag now and then and
-                // scroll both ways.
                 let at = [1.2 * random() - 0.1, 1.2 * random() - 0.1];
                 drive.pointer = Some(at);
                 drive.poke = step.is_multiple_of(4).then_some(at);

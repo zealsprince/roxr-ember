@@ -1,45 +1,3 @@
-//! Measures what a jet's velocity floor does far from the jet, in the scenes
-//! that still run with a jet's cover uncut: the jets, the row, the head and
-//! the ink. A jet holds the gas it covers to at least its own speed along
-//! it, `v += dir * max(speed * w - dot(v, dir), 0)`, and its cover `w` only
-//! fades across it as a Gaussian, so that floor reaches across a slab as
-//! deep as the jet through the whole volume.
-//!
-//! `cargo run --release --example jet_floor -- [MODE...]`
-//!
-//! Each mode runs twice through the same scripted drive `sim_dump hash`
-//! uses, once as it ships and once with the cover cut at three widths, as
-//! the rings run. The cut is set on the sim in this example alone; the
-//! scenes' own tuning is untouched. After a warm-up the velocity is read
-//! back five times and the floor worked out again on the CPU, cell by cell,
-//! from the jets as they stood for that step.
-//!
-//! - slab: the share of the cells outside the sphere where some jet's cover
-//!   isn't zero although the cell is more than three widths off its axis.
-//!   Any cover at all counts: out there the target `speed * w` is next to
-//!   nothing, but the floor still lifts the flow along the jet to it, so it
-//!   deletes all of any flow running against the jet, however small `w`.
-//!   In f32 the Gaussian stays above zero out to some nine widths.
-//! - touched: the share where, out there, the floor actually adds speed.
-//! - added: the kinetic energy of what the floor adds out there in one step,
-//!   as a share of the whole field's.
-//! - against: the kinetic energy of the flow running against a jet that the
-//!   floor deletes out there in one step, as a share of the whole field's.
-//!
-//! In the run with the cut the floor never acts out there, so those columns
-//! say what it would take out of the flow that grew without it. The jets
-//! also run a third time on `jets_cut`, the cut with the scene retuned
-//! round it, which is what `EMBER_JETS_CUT=1` draws.
-//!
-//! Then the flow itself: its kinetic energy, the flux out and in through
-//! two spheres round the centre, the share of each sphere's cells where the
-//! gas runs inward, the mean curl, and the smoke-weighted mean distance of
-//! the gas from the centre, and the share of the gas past where the fade
-//! starts. Every speed is in sides a second. The floor is
-//! worked out on the velocity a step ends on, which the next step advects
-//! before its forces run, so it's close to what the next floor meets, not
-//! exactly it.
-
 use glam::Vec3;
 use roxr_ember::drive::{Drive, Jets};
 use roxr_ember::fields::{Fields, N};
@@ -49,22 +7,15 @@ use roxr_ember::sim::{Sim, Tuning, read_volume};
 
 const DT: f32 = 1.0 / 60.0;
 
-/// Steps before the first sample, and between samples.
 const WARMUP: u32 = 360;
 const EVERY: u32 = 30;
 const SAMPLES: u32 = 5;
 
-/// How far across the cut reaches, in widths.
 const REACH: f32 = 3.0;
 
-/// The spheres the flux is taken through, in sides from the centre, and
-/// how thick a shell of cells stands for each.
 const SPHERES: [f32; 2] = [0.15, 0.3];
 const SHELL: f32 = 0.0125;
 
-/// The drive `sim_dump hash` runs: every band moving on its own clock, the
-/// spectrum's slices too, a kick every 29 steps and a hit on the kit every
-/// 17.
 fn drive(step: u32, jets: usize) -> Drive {
     let t = step as f32 / 60.0;
     let mut energy = [0.0; MAX_JETS];
@@ -96,15 +47,12 @@ fn smoothstep(from: f32, to: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// A jet as the forces pass sees it, in cells and cells a second.
 struct Jet {
     origin: Vec3,
     direction: Vec3,
     speed: f32,
 }
 
-/// The cover of `jet` at `p` and how many widths off its axis `p` is, as
-/// `jet()` in `sim_common.wgsl` works them out with no cut.
 fn cover(jet: &Jet, p: Vec3, width: f32, depth: f32, open: bool) -> (f32, f32) {
     let d = p - jet.origin;
     let along = d.dot(jet.direction);
@@ -137,14 +85,10 @@ struct Totals {
     smoke_past: f64,
 }
 
-/// How a run's jets hold the gas.
 #[derive(Clone, Copy, PartialEq)]
 enum Cover {
-    /// As the scene ships.
     Ships,
-    /// Cut at [`REACH`], the scene's tuning otherwise untouched.
     Cut,
-    /// On the jets' cut tuning.
     Retuned,
 }
 
@@ -223,8 +167,6 @@ fn run(gpu: &Gpu, mode: Mode, cover_by: Cover) -> Totals {
                 totals.smoke_past += f64::from(s[0]);
             }
 
-            // The floor out past the cut, jet by jet in order, as the pass
-            // applies it.
             let mut floored = v;
             let mut in_slab = false;
             for jet in &jets {
@@ -251,7 +193,6 @@ fn run(gpu: &Gpu, mode: Mode, cover_by: Cover) -> Totals {
                 }
             }
 
-            // The flux through each sphere, from a shell of cells round it.
             for (k, sphere) in SPHERES.iter().enumerate() {
                 if (r / cells - sphere).abs() < SHELL {
                     let radial = v.dot(p / r);
@@ -265,7 +206,6 @@ fn run(gpu: &Gpu, mode: Mode, cover_by: Cover) -> Totals {
                 }
             }
 
-            // The curl, by central differences, away from the faces.
             let (xi, yi, zi) = (x as u32, y as u32, z as u32);
             if (1..N - 1).contains(&xi) && (1..N - 1).contains(&yi) && (1..N - 1).contains(&zi) {
                 let d = |a: [f32; 4], b: [f32; 4]| Vec3::new(a[0] - b[0], a[1] - b[1], a[2] - b[2]);

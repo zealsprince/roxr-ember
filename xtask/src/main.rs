@@ -1,24 +1,3 @@
-//! Ember's package tooling, run from anywhere in the repo:
-//!
-//!   cargo run --manifest-path xtask/Cargo.toml -- <command>
-//!
-//! `pack [--out DIR] [--complete] [--tag TAG] KEY=BINARY...` writes
-//! `DIR/roxr-ember.roxr` and `DIR/SHA256SUMS` (DIR is `dist` by default).
-//! Each KEY is a platform key rox looks a native build up under, such as
-//! `linux-x86_64`, and BINARY the build for it. The package's manifest is
-//! `renderer.json` with `entry.native` cut down to the keys given, so it
-//! never names a build the package doesn't hold. `--complete` refuses to
-//! pack unless every platform `renderer.json` lists is given, and `--tag`
-//! that the tag isn't `v` and the crate's version.
-//!
-//! `verify FILE [--rox ROX]` checks a `.roxr` against itself: every build
-//! its manifest names is inside and runs, and nothing under `bin/` is
-//! unnamed. With `--rox` it then asks rox's own `--check` and holds the
-//! report to what Ember's package has to be.
-//!
-//! `version [--tag TAG]` checks Cargo.toml and `renderer.json` agree, and
-//! the tag with them. `platform` prints this machine's platform key.
-
 mod zip;
 
 use std::collections::HashSet;
@@ -31,7 +10,7 @@ use sha2::{Digest, Sha256};
 use zip::Entry;
 
 const MANIFEST: &str = "renderer.json";
-/// rox's own name for the other kind's manifest, refused in a `.roxr`.
+
 const PLUGIN_MANIFEST: &str = "plugin.json";
 const SUMS: &str = "SHA256SUMS";
 
@@ -89,7 +68,6 @@ fn run(args: &[String]) -> Result<String, String> {
     }
 }
 
-/// The repo's root, which holds `renderer.json`, wherever this is run from.
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -97,7 +75,6 @@ fn repo() -> PathBuf {
         .to_path_buf()
 }
 
-/// rox's key for this machine, `manifest::platform()` in rox.
 fn platform() -> String {
     format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
 }
@@ -147,7 +124,6 @@ fn template(root: &Path) -> Result<Value, String> {
     serde_json::from_str(&text).map_err(|e| format!("{MANIFEST}: {e}"))
 }
 
-/// Writes the package and its checksum file, and answers the package's path.
 fn pack(root: &Path, asked: &Pack) -> Result<PathBuf, String> {
     let template = template(root)?;
     version(root, &template, asked.tag.as_deref())?;
@@ -160,7 +136,6 @@ fn pack(root: &Path, asked: &Pack) -> Result<PathBuf, String> {
         .as_object()
         .ok_or("renderer.json has no entry.native table")?;
 
-    // Every key given has to be one the manifest lists, once.
     let mut given = HashSet::new();
     for (key, _) in &asked.builds {
         if !listed.contains_key(key) {
@@ -182,7 +157,6 @@ fn pack(root: &Path, asked: &Pack) -> Result<PathBuf, String> {
         }
     }
 
-    // The table cut down to what's given, in the manifest's own order.
     let native: Map<String, Value> = listed
         .iter()
         .filter(|(key, _)| given.contains(key.as_str()))
@@ -225,8 +199,7 @@ fn pack(root: &Path, asked: &Pack) -> Result<PathBuf, String> {
     let out = asked.out.join(&file);
     std::fs::create_dir_all(&asked.out).map_err(io(&asked.out))?;
 
-    // Written whole or not at all, so a failed pack never leaves a package
-    // beside a checksum that doesn't match it.
+    // Written whole or not at all, so a package never sits beside a checksum that doesn't match it.
     write_whole(&out, &bytes)?;
     let sum = format!("{}  {file}\n", hex(&Sha256::digest(&bytes)));
     write_whole(&asked.out.join(SUMS), sum.as_bytes())?;
@@ -234,7 +207,6 @@ fn pack(root: &Path, asked: &Pack) -> Result<PathBuf, String> {
     Ok(out)
 }
 
-/// Cargo.toml's version, the manifest's, and the tag's when one is given.
 fn version(root: &Path, template: &Value, tag: Option<&str>) -> Result<String, String> {
     let path = root.join("Cargo.toml");
     let cargo = std::fs::read_to_string(&path).map_err(io(&path))?;
@@ -256,7 +228,6 @@ fn version(root: &Path, template: &Value, tag: Option<&str>) -> Result<String, S
     Ok(crate_version.to_string())
 }
 
-/// The `version` line under `[package]`.
 fn package_version(cargo: &str) -> Option<&str> {
     let mut in_package = false;
 
@@ -293,8 +264,6 @@ fn previews(manifest: &Value) -> Result<Vec<String>, String> {
         .collect()
 }
 
-/// A `.roxr` held to what Ember's package has to be. Answers a line naming
-/// what it holds.
 fn verify(file: &Path, rox: Option<&Path>) -> Result<String, String> {
     if file.extension().and_then(|ext| ext.to_str()) != Some("roxr") {
         return Err(format!("{} isn't a .roxr", file.display()));
@@ -316,7 +285,6 @@ fn verify(file: &Path, rox: Option<&Path>) -> Result<String, String> {
     Ok(said)
 }
 
-/// The platforms the package holds builds for, in the manifest's order.
 fn verify_bytes(bytes: &[u8]) -> Result<Vec<String>, String> {
     let entries = zip::read(bytes)?;
     let mut folded = HashSet::new();
@@ -355,14 +323,12 @@ fn verify_bytes(bytes: &[u8]) -> Result<Vec<String>, String> {
             format!("{MANIFEST} names {path} for {key}, and the package doesn't hold it")
         })?;
 
-        // rox unpacks a file without its bit as 0644, and it won't start.
         if !key.starts_with("windows-") && build.mode & 0o100 == 0 {
             return Err(format!("{path} for {key} isn't executable"));
         }
         named.insert(path);
     }
 
-    // A build nothing names is a manifest out of step with the package.
     if let Some(stray) = entries
         .iter()
         .find(|entry| entry.name.starts_with("bin/") && !named.contains(entry.name.as_str()))
@@ -384,8 +350,6 @@ fn verify_bytes(bytes: &[u8]) -> Result<Vec<String>, String> {
     Ok(native.keys().cloned().collect())
 }
 
-/// rox's own `--check` on the package, held to a sandboxed renderer that
-/// loads as a `.roxr`.
 fn ask_rox(rox: &Path, file: &Path) -> Result<String, String> {
     let output = std::process::Command::new(rox)
         .arg("--check")
@@ -462,7 +426,6 @@ mod tests {
             path
         }
 
-        /// A repo with Ember's own manifest and two made-up builds.
         fn repo(&self) -> PathBuf {
             let root = self.0.join("repo");
             std::fs::create_dir_all(root.join("previews")).unwrap();
@@ -549,7 +512,6 @@ mod tests {
         let asked = scratch.asked(&[("linux-x86_64", "linux")]);
         let first = std::fs::read(pack(&root, &asked).unwrap()).unwrap();
 
-        // A fresh mtime and a build that lost its bit on the way change nothing.
         let build = scratch.write("builds/linux", b"\x7fELF linux");
         std::fs::set_permissions(&build, std::fs::Permissions::from_mode(0o600)).unwrap();
         let second = std::fs::read(pack(&root, &asked).unwrap()).unwrap();

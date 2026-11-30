@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  # The dev shell's rustc at the flake.lock this was written against.
+  # The dev shell's rustc at flake.lock.
   RUST_VERSION: "1.100.0"
   CARGO_TERM_COLOR: always
 
@@ -24,7 +24,6 @@ jobs:
           rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt,clippy
           rustup default "$RUST_VERSION"
 
-      # ALSA for the preview's audio.
       - name: System libraries
         run: |
           sudo apt-get update
@@ -34,9 +33,7 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo clippy --locked --all-targets --features preview -- -D warnings
 
-      # The runner has no GPU. The sim's tests skip themselves without one,
-      # and these draw and can't. Mesa's software Vulkan runs them, but
-      # didn't get through the suite in 15 minutes on a desktop.
+      # No GPU on the runner. These draw, and Mesa's software Vulkan took over 15 minutes.
       - name: Test
         run: |
           skip=(

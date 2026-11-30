@@ -1,9 +1,3 @@
-//! Draws stills of the scene without rox: runs the simulation and the draw
-//! through a scripted drive (rest, the low band up, a pulse as it fires and
-//! a few frames after) and writes each as a binary PPM. Run it with
-//! `cargo run --release --example still -- [width height [dir]]`; the
-//! default is 1920x1080 into the current directory.
-
 use std::path::{Path, PathBuf};
 
 use roxr_ember::camera::Camera;
@@ -16,7 +10,6 @@ use roxr_ember::sim::Sim;
 
 const DT: f32 = 1.0 / 60.0;
 
-/// What the music does, frame by frame, and the frames that are saved.
 fn script(frame: u32, phase: f32) -> (Drive, Option<&'static str>) {
     let bass = Drive {
         low: 0.8,
@@ -49,7 +42,7 @@ fn main() {
     let mut sim = Sim::new(&gpu);
     let mut render = Render::new(&gpu, width, height);
     let mut camera = Camera::new(width as f32 / height as f32);
-    // Two minutes into a song, so whatever the phase winds up shows.
+
     let mut phase = 120.0;
 
     for frame in 0..306 {
@@ -70,7 +63,6 @@ fn main() {
     }
 }
 
-/// The frame's rgba rows, unpadded.
 fn read(gpu: &Gpu, buffer: &wgpu::Buffer, width: u32, height: u32) -> Vec<u8> {
     let slice = buffer.slice(..);
     slice.map_async(wgpu::MapMode::Read, |result| result.expect("map"));

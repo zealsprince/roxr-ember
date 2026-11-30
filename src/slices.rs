@@ -1,80 +1,33 @@
-//! Which part of the spectrum each jet hears. The jets lie along the mode's
-//! spiral or row from the bass to the highs, and each gets its own slice of
-//! rox's log row: the lowest two split everything under 150 Hz as sub and
-//! bass, and the rest share 150 Hz to 16 kHz evenly in pitch. Neighbouring
-//! slices overlap a little, so a note moving up the scale fades out of one
-//! jet as it fades into the next instead of jumping between them.
-//!
-//! The row can't resolve the low end as finely as its bins are drawn. Under
-//! about 400 Hz several log bins share one FFT bin of about 23 Hz, a tone
-//! lights its neighbours for about 45 Hz either side, and under 40 Hz
-//! everything reads as one hump around 35 Hz. So the sub slice is the whole
-//! of that hump, 20 to 65 Hz, and the bass slice 55 to 150 Hz: two FFT bins
-//! and four, about as fine as the row honestly tells apart.
-//!
-//! The top stops at 16 kHz: lossy files are cut off near there, and a slice
-//! above it would hold a jet dark on most of a library.
-
 use crate::spectrum::{LOG_BINS, bin_of, edge};
 
-/// The sub slice's top and the bass slice's bottom, in Hz. Their overlap is
-/// a little over one FFT bin, so a kick's fundamental lights the sub jet and
-/// only touches the bass jet, and a bass line an octave up does the reverse.
 const SUB: (f32, f32) = (20.0, 65.0);
 const BASS: (f32, f32) = (55.0, 150.0);
 
-/// Where the evenly spaced slices start and stop, in Hz.
 const SPREAD: (f32, f32) = (150.0, 16_000.0);
 
-/// How far each spread slice reaches past its own share into its
-/// neighbours', as a ratio of frequency: 1.12 is about two log bins either
-/// side. Up, neighbouring jets move more alike; at 1, a note crossing a
-/// boundary snaps from one jet to the next.
 const OVERLAP: f32 = 1.12;
 
-/// How much a bin at a slice's edge counts against one at its middle. The
-/// weight falls along a half cosine from the middle third out to this, so
-/// the bins a slice shares count less in each. Down, the handoff between
-/// jets gets smoother and each jet narrower; at 1, overlapping bins count
-/// whole in both jets.
 const EDGE_WEIGHT: f32 = 0.35;
 
-/// How a slice's bins become one value.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Reduce {
-    /// The loudest bin, weighted: a single note anywhere in the slice
-    /// lights the jet whole.
     Peak,
-    /// The weighted mean: the jet follows how much of its slice sounds.
     Mean,
-    /// The mean for the sub and bass slices and the peak above them. Under
-    /// 150 Hz the row is interpolated from a few FFT bins, so its peak is
-    /// one held bass note sitting at the top of the window on a loud
-    /// master, and the mean follows the kick's body moving under it. Above,
-    /// the peak lets a single note light its own jet.
+
     #[default]
     Mixed,
 }
 
-/// One jet's slice of the log row.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Slice {
     pub low_hz: f32,
     pub high_hz: f32,
-    /// The first bin and the bin after the last.
     pub bins: (usize, usize),
     weights: Vec<f32>,
-    /// What the guide's pink-noise correction adds at the slice's middle.
     tilt: f32,
 }
 
-/// A lift for the top of the row, per octave above 1 kHz. Below it nothing
-/// is taken away, so a soft bass note still reads.
-/// The guide measures pink noise, which most music roughly follows, falling
-/// from 0.65 at the row's bottom to 0.26 at its top, about 0.039 an octave
-/// over its ten. Ember adds this share of that slope back. At 1 a cymbal
-/// wash lights the top jets as hard as the bass lights the bottom ones; at
-/// 0 the top of the sphere sits dimmer than the bottom on most music.
+/// A share of pink noise's measured fall on the log row, 0.039 an octave, added back above 1 kHz.
 const TILT: f32 = 0.6;
 const TILT_PER_OCTAVE: f32 = 0.039;
 
@@ -83,8 +36,6 @@ impl Slice {
         let first = bin_of(low_hz);
         let end = (bin_of(high_hz) + 1).clamp(first + 1, LOG_BINS);
 
-        // In pitch, the middle third counts whole and the rest falls to
-        // EDGE_WEIGHT at the slice's ends.
         let span = (end - first) as f32;
         let weights = (first..end)
             .map(|i| {
@@ -105,7 +56,6 @@ impl Slice {
         }
     }
 
-    /// The slice's value in `row`, 0..1, before any easing.
     pub fn read(&self, row: &[f32; LOG_BINS], reduce: Reduce) -> f32 {
         let bins = &row[self.bins.0..self.bins.1];
         let clean = |v: f32| {
@@ -136,19 +86,12 @@ impl Slice {
             }
         };
 
-        // Silence stays silent: the tilt only lifts a slice that sounds.
         if value <= 0.0 {
             return 0.0;
         }
         (value + self.tilt).clamp(0.0, 1.0)
     }
 
-    /// Where the loudest note in the slice sits, -1 at its bottom edge to 1
-    /// at its top, or None for a silent slice. The bins are weighted as the
-    /// peak weighs them, so a note the slice only shares at its edge doesn't
-    /// win over one in its middle, and the loudest is placed between bins by
-    /// a parabola through it and its two neighbours, so a held note's
-    /// reading doesn't flick between two bins.
     pub fn pitch(&self, row: &[f32; LOG_BINS]) -> Option<f32> {
         let clean = |v: f32| {
             if v.is_finite() {
@@ -172,7 +115,6 @@ impl Slice {
             return None;
         }
 
-        // The neighbours may lie past the slice's edge: the row goes on.
         let at = |k: usize| row.get(k).copied().map_or(0.0, clean);
         let k = first + best;
         let (below, here, above) = (at(k.wrapping_sub(1)), at(k), at(k + 1));
@@ -189,7 +131,6 @@ impl Slice {
     }
 }
 
-/// The slices for `count` jets, from the bass up.
 pub fn slices(count: usize) -> Vec<Slice> {
     match count {
         0 => Vec::new(),
@@ -210,9 +151,6 @@ pub fn slices(count: usize) -> Vec<Slice> {
     }
 }
 
-/// The slice ranges for the sub-bass beat and the hats-and-snares beat.
-/// The kit's top half is mostly noise, so it's heard across the top two
-/// octaves the jets cover rather than in one jet.
 pub fn sub() -> Slice {
     Slice::new(SUB.0, SUB.1)
 }
@@ -239,13 +177,13 @@ mod tests {
 
             for pair in slices.windows(2) {
                 let (below, above) = (&pair[0], &pair[1]);
-                // Each overlaps the next by at least a bin, in bins and in Hz.
+
                 assert!(
                     above.bins.0 < below.bins.1,
                     "{count} jets: a gap between {below:?} and {above:?}"
                 );
                 assert!(above.low_hz < below.high_hz);
-                // And moves up: no slice sits inside its neighbour.
+
                 assert!(above.bins.0 > below.bins.0 && above.bins.1 > below.bins.1);
             }
         }
@@ -253,9 +191,6 @@ mod tests {
 
     #[test]
     fn the_low_jets_are_no_finer_than_the_row_resolves() {
-        // Under 400 Hz the row's honest resolution is an FFT bin, about 23
-        // Hz, with a tone lighting ±45 Hz: every slice there spans at least
-        // two FFT bins.
         for slice in slices(12).iter().filter(|s| s.low_hz < 400.0) {
             assert!(slice.high_hz - slice.low_hz >= 2.0 * 21.5, "{slice:?}");
         }
@@ -297,7 +232,6 @@ mod tests {
         let mut row = [0.0; LOG_BINS];
         assert_eq!(slice.pitch(&row), None);
 
-        // A tone in each of three bins, low, middle and high in the slice.
         let mut last = -2.0;
         for bin in [first + 2, (first + end) / 2, end - 3] {
             row = [0.0; LOG_BINS];
@@ -309,7 +243,6 @@ mod tests {
             last = pitch;
         }
 
-        // Lopsided neighbours put it between bins, towards the louder one.
         let middle = (first + end) / 2;
         row = [0.0; LOG_BINS];
         row[middle] = 0.8;

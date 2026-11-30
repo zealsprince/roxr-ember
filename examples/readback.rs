@@ -1,9 +1,3 @@
-//! Times reading a GPU-written frame back to the CPU through a `MAP_READ`
-//! buffer: a compute pass fills an rgba8 image, the image is copied into the
-//! buffer, and the mapped rows are copied out. Run it with
-//! `cargo run --release --example readback`. A cached memory type reads a
-//! 1080p frame in about a millisecond, an uncached one in tens to hundreds.
-
 use std::time::{Duration, Instant};
 
 const FILL: &str = r#"
@@ -160,8 +154,6 @@ fn measure(
         let copied = Instant::now();
         buffer.unmap();
 
-        // The pattern's red at (0, 0) is the frame number, so a stale read
-        // shows up here.
         assert_eq!(frame[0], (n % 256) as u8);
 
         if n >= warm {

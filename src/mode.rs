@@ -1,68 +1,26 @@
-//! The scenes Ember can draw. A mode here is the scene's layout: where its
-//! jets sit and which way they point, whether there's a sphere, how the
-//! swirl's axis moves and how the camera does. What the gas does in it is
-//! its tuning (`sim.rs`), how it's drawn its style (`render.rs`), and its own
-//! colours its spectrum (`theme.rs`). The passes are the same for every
-//! mode: each reads what its mode says, so a mode can change between two
-//! steps with no pipeline rebuilt.
-//!
-//! Each jet also has a place along the spectrum, 0 the bottom and 1 the
-//! top, which sets the band it answers (through [`crate::drive::Drive::energy`])
-//! and the colour it takes from the look. A mode hears the spectrum in
-//! [`Mode::jets`] slices, and may throw more jets than that: the rings throw
-//! two a slice, one on each side of the orb, and the circuit two heads a
-//! slice and their branches.
-//!
-//! The circuit and the nebula move on rules of their own (`circuit.rs`,
-//! `nebula.rs`), which the sim steps and hands here as the moment's tips.
-
 use std::f32::consts::{PI, TAU};
 
 use glam::Vec3;
 
-/// At most this many slices of the spectrum a mode hears, the size of the
-/// drive's arrays.
 pub const MAX_JETS: usize = 12;
 
-/// At most this many jets a mode throws, the size of the uniforms' arrays
-/// (`64` in the shaders). The circuit's heads and branches fill it.
+/// The size of the uniforms' jet arrays: `64` in the shaders.
 pub const MAX_EMITTERS: usize = 64;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
-    /// Jets out of a dark sphere in every direction, a spectrum around it.
     #[default]
     Jets,
-    /// A curved row of jets along the bottom, low to high, each throwing
-    /// its band's smoke upward. No sphere.
     Row,
-    /// The row bent into a ring round a whirlpool: each band thrown round
-    /// the rim and in, wound into a spiral and swallowed down a funnel
-    /// under the middle.
     Vortex,
-    /// Six heads, a band each, drawing long cords through still air on
-    /// paths of their own, climbing on high notes and diving on low ones.
     Ribbons,
-    /// The same orb wound in rings, one a band in its own colour with dark
-    /// between: the gas is held to the orb's spin and each band to its
-    /// latitude, so the ribbons wind round instead of whipping off.
     Rings,
-    /// One bright head on a slow path through the volume, its strands
-    /// trailing behind it.
     Head,
-    /// Many heads laying thin straight traces that turn in fixed steps, a
-    /// field of them seen from inside as the eye glides through.
     Circuit,
-    /// A web of filaments filling the volume, dim at rest, its strands
-    /// lit again where their band sounds, and now and then a blast inside
-    /// it.
     Nebula,
-    /// Lit, opaque plumes that billow and fold like ink in water.
     Ink,
 }
 
-/// Where a jet leaves from and which way it points, in units of the cube's
-/// side from its centre, and its place along the spectrum.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Place {
     pub origin: Vec3,
@@ -70,32 +28,21 @@ pub struct Place {
     pub at: f32,
 }
 
-/// What the places hang on this step: the jets' turn round the scene, the
-/// clock, the sphere, the swirl's axis, and the head's place and heading.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Moment {
-    /// Radians the jets have turned, from the clock and the music's phase.
     pub turn: f32,
-    /// Seconds on Ember's own clock, wrapped at an hour.
     pub clock: f32,
-    /// The sphere's radius in sides, 0 for none.
     pub radius: f32,
-    /// The unit axis the swirl turns round.
     pub axis: Vec3,
-    /// The head's place in sides and its unit heading, for the head mode.
     pub head: Vec3,
     pub heading: Vec3,
-    /// The ribbons' heads, the same.
     pub strands: [Vec3; RIBBONS],
     pub strand_headings: [Vec3; RIBBONS],
-    /// The circuit's heads or the nebula's walkers: where
-    /// each jet is, which way it points and its place along the spectrum.
     pub tips: [Vec3; MAX_EMITTERS],
     pub tip_headings: [Vec3; MAX_EMITTERS],
     pub tip_at: [f32; MAX_EMITTERS],
 }
 
-/// How many heads draw the ribbons, a band of the spectrum each.
 pub const RIBBONS: usize = 6;
 
 impl Default for Moment {
@@ -116,151 +63,63 @@ impl Default for Moment {
     }
 }
 
-/// How the camera moves in a mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
-    /// A slow tumble round the centre: with no up, any side will do.
     Tumble,
-    /// In front, swaying a little, so the row's left to right reads as low
-    /// to high.
     Front,
-    /// A slow orbit round the centre a little above the equator, so an axis
-    /// near the vertical stays near it on screen.
     Orbit,
-    /// A slow orbit from further out, a little above, so a cloud of plumes
-    /// fits whole with ground round it.
     Drift,
-    /// Round a point that follows the head, so the head and its trail stay
-    /// in frame.
     Follow,
-    /// A slow orbit low over the middle, close enough that cords roaming
-    /// the volume fill the frame, so a climb reads as up.
     Wide,
-    /// Above a whirlpool looking down into it at a slant, not turning, so
-    /// the bass keeps its place on the rim; closer in a wide picture so the
-    /// rim fills the width, and steeper in a tall one so it fills the
-    /// height.
     Funnel,
-    /// From inside the volume, gliding forward through it and looking a
-    /// little down, the field round the eye repeating so the glide never
-    /// meets an edge.
     Inside,
-    /// A slow orbit close in and low, so a field filling the volume runs
-    /// off every edge of the frame.
     Near,
 }
 
-/// The orb's radius in the rings, in sides: bigger than the jets' dark
-/// sphere, so it reads as the body the rings wind round.
 const ORB_RADIUS: f32 = 0.1;
 
-/// How far behind its head a cord leaves, in sides, so the head reads as
-/// the cord's bright tip.
 pub const RIBBON_ROOT: f32 = 0.006;
 
-/// How far a flare tips a cord off straight back, in radians. Up, a kick
-/// whips every cord out sideways in a flick; down, it only brightens them.
 const RIBBON_FLICK: f32 = 0.6;
 
-/// How far either side of the middle the row's sources stand, in sides, how
-/// far the middle stands nearer the eye than the ends, and the floor they
-/// stand on, below the centre. Up on the first, the row spans more of the
-/// frame; the draw's boxy fade starts at 0.37.
 pub const ROW_HALF: f32 = 0.31;
 const ROW_BOW: f32 = 0.06;
 pub const ROW_FLOOR: f32 = -0.27;
 
-/// A source's half width across the row and its half depth, in sides: as
-/// wide as its share of the row less a seam, so the twelve columns stand
-/// side by side, and shallow, so each is a sheet of matter seen face on.
 pub const ROW_SOURCE: (f32, f32) = (0.022, 0.008);
 
-/// The rim the vortex's bands sit round, in sides from its axis, and how
-/// far above the middle. Up on the rim, the bands sit wider round the
-/// frame; the fade starts at 0.37.
 const VORTEX_RIM: f32 = 0.33;
 const VORTEX_HEIGHT: f32 = 0.03;
 
-/// Where round the rim the bass sits, in radians from the camera's right
-/// towards the back, and how much of the circle the twelve bands take. The
-/// bass sits at the back left and the bands run down the left, across the
-/// front and up the right, so the spectrum reads left to right as the row
-/// does, and the gap left over is at the back between the highs and the
-/// bass.
 const VORTEX_START: f32 = 2.0;
 const VORTEX_SPAN: f32 = 5.6;
 
-/// How far in from the rim's tangent a band is thrown, in radians. Up,
-/// the arms dive straight for the middle; down, they run round the rim.
 const VORTEX_IN: f32 = 0.55;
 
-/// How far a quiet band's arm leans in again, and how much a loud one
-/// takes back, in radians: a loud band runs further round the rim before
-/// it winds in, so it draws a longer arm.
 const VORTEX_LEAN: f32 = 0.25;
 
-/// How far from the orb's equator the bass ring's jets leave and how far
-/// the highest's do, in radians of latitude. Up, the rings spread towards
-/// the poles; down, they crowd the equator into one band. The top bands' jets
-/// leave along a straight tangent, which carries them back towards the
-/// equator, so the highest winds at about 50 degrees, not the 72 here.
 const RING_LATITUDE: (f32, f32) = (0.14, 1.25);
 
-/// How far a quiet ribbon's jet leans off the orb's surface, and how much
-/// of that its band at full takes back, in radians. The orb's spin outruns
-/// the jets at its skin, so this shows at the roots, where up, the ribbons
-/// leave the skin at a steeper angle. What peels a quiet ribbon off is
-/// [`RING_LIFT`].
 const RING_LEAN: f32 = 0.25;
 const RING_HUG: f32 = 0.2;
 
-/// How far off the orb's skin a silent ribbon's root sits, in sides; a
-/// band's loudness brings it down to the skin as its square. The orb holds
-/// the gas near its skin and lets go further out, so up, quiet ribbons peel
-/// off at once and only the loud ones wind; zero, every ribbon winds alike.
 const RING_LIFT: f32 = 0.05;
 
-/// How far a flare tips a ribbon off the orb, in radians at a full flare,
-/// for the bass ribbons at the equator; the higher a ribbon sits on the
-/// spectrum the less of it it takes, so a hat doesn't spout the polar ones
-/// straight up and down. Up, a kick spouts the bass ribbons off the orb,
-/// and the one on the near side hangs below the orb in the picture as a
-/// tail; down, a kick only brightens them. The ring a kick throws off the
-/// equator is the gas's own, `ring_speed` in the tuning.
 const RING_THROW: f32 = 0.5;
 
-/// How wide the head's strands open round its trail, at the bottom of the
-/// spectrum and at the top, in radians from straight back. Up, the trail
-/// splays into a fan; down, it's one thick tail.
 const HEAD_CONE: (f32, f32) = (0.22, 0.75);
 
-/// How fast the head's strands spin round its heading, radians a second.
-/// Up, the trail twists into a corkscrew; zero, each strand stays on its
-/// side of the trail.
 const HEAD_SPIN: f32 = 0.9;
 
-/// How far a full flare opens the head's strands, in radians. Up, a kick
-/// bursts the head outward like a firework; down, it only brightens.
 const HEAD_BURST: f32 = 0.7;
 
-/// How far ahead of the head's centre its jets leave, in sides, so their
-/// roots sit on the core's skin instead of all in one point.
 const HEAD_ROOT: f32 = 0.012;
 
-/// Where the ink's plumes enter, in sides from the centre: well out, so
-/// each has room to roll before it meets the others.
 const INK_REACH: f32 = 0.33;
 
-/// How far each plume is aimed past the centre, in radians off straight
-/// in, the upper ring one way round and the lower the other. Up, the two
-/// rings shear past each other and the plumes roll in the gap between;
-/// down, they meet in the middle and squeeze out along the axis as a
-/// column.
 const INK_SKEW: f32 = 1.1;
 
 impl Mode {
-    /// In the order the Scene setting offers them: the bodies, the lines
-    /// and the fields, then the ink, which lies on the theme's own ground.
     pub const ALL: [Mode; 9] = [
         Mode::Jets,
         Mode::Row,
@@ -287,8 +146,6 @@ impl Mode {
         }
     }
 
-    /// The mode `name` names. The scenes the nebula replaced, saved in a
-    /// setting from before it, name the nebula.
     pub fn from_name(name: &str) -> Option<Mode> {
         match name {
             "loom" | "fibres" | "blasts" => Some(Mode::Nebula),
@@ -296,13 +153,10 @@ impl Mode {
         }
     }
 
-    /// Every mode's name, joined by `|`, for usage lines and log messages.
     pub fn names() -> String {
         Mode::ALL.map(Mode::name).join("|")
     }
 
-    /// The mode `EMBER_MODE=name` names, or the jets. A name Ember doesn't
-    /// know is said in the log and the jets drawn.
     pub fn from_env_value(name: &str) -> Mode {
         Mode::from_name(name.trim()).unwrap_or_else(|| {
             log::info!(
@@ -313,30 +167,18 @@ impl Mode {
         })
     }
 
-    /// How many slices of the spectrum the mode's jets hear, each its own.
     pub fn jets(self) -> usize {
         match self {
-            // Three to a band: enough that the bands read as sides of the
-            // sphere, few enough that each jet has room to curl.
             Mode::Jets => 9,
             Mode::Row | Mode::Vortex => 12,
-            // Six cords, so each has room to roam and the eye can follow
-            // one; six bands of ring, so each has room on the orb.
             Mode::Ribbons => RIBBONS,
             Mode::Rings => 6,
-            // Eight strands to the head's trail: enough that the trail's
-            // colour follows where the music sits, few enough that each
-            // strand is a strand.
             Mode::Head => 8,
-            // Six plumes: more and they crowd into one cloud.
             Mode::Ink => 6,
-            // The whole twelve, four heads or walkers to each.
             Mode::Circuit | Mode::Nebula => 12,
         }
     }
 
-    /// How many jets the mode throws: one a slice, but two for the rings,
-    /// one on each side of the orb, and the circuit's heads and branches.
     pub fn emitters(self) -> usize {
         match self {
             Mode::Rings => 2 * self.jets(),
@@ -346,7 +188,6 @@ impl Mode {
         }
     }
 
-    /// The sphere's radius as a share of the cube's side, 0 for none.
     pub fn sphere(self, radius: f32) -> f32 {
         match self {
             Mode::Jets => radius,
@@ -361,9 +202,6 @@ impl Mode {
         }
     }
 
-    /// The swirl's share in this mode. The row's smoke is meant to stand in
-    /// columns, so it has none. The others set its strength in their
-    /// tuning.
     pub fn swirl(self) -> f32 {
         match self {
             Mode::Row => 0.0,
@@ -371,9 +209,6 @@ impl Mode {
         }
     }
 
-    /// The norm everything fades out by towards the cube's faces: 2 is a
-    /// sphere round the jets; the row's is a box with rounded corners, so
-    /// its columns end along the top instead of on a disc's edge.
     pub fn fade_power(self) -> f32 {
         match self {
             Mode::Row => 8.0,
@@ -395,14 +230,9 @@ impl Mode {
         }
     }
 
-    /// The axis the swirl turns round, `time` seconds in, for a swirl that
-    /// tumbles at `tumble` radians a second. The jets' wanders over the
-    /// sphere; the orb's stays near the vertical, so its ribbons wind round
-    /// a pole the camera can find.
     pub fn axis(self, time: f32, tumble: f32) -> Vec3 {
         let clock = time * tumble;
         match self {
-            // The whirlpool turns round the vertical, always.
             Mode::Vortex => Vec3::Y,
             Mode::Ribbons | Mode::Rings => {
                 Vec3::new(0.3 * clock.sin(), 1.0, 0.3 * (clock * 0.73).cos())
@@ -412,7 +242,6 @@ impl Mode {
         .normalize()
     }
 
-    /// Each jet's place this step.
     pub fn places(self, moment: &Moment) -> Vec<Place> {
         let slices = self.jets();
         (0..self.emitters())
@@ -429,13 +258,8 @@ impl Mode {
             .collect()
     }
 
-    /// A jet's place bent by how loud it is, 0..1, and its flare: a loud
-    /// ribbon hugs the orb and a flare throws it off, a flare bursts the
-    /// head's strands open. The jets and the row don't bend.
     pub fn steer(self, place: Place, moment: &Moment, energy: f32, flare: f32) -> Place {
         match self {
-            // A flare flicks a cord out sideways, round its head's heading,
-            // each band its own way round.
             Mode::Ribbons => {
                 let back = place.direction;
                 let (first, second) = across(back);
@@ -447,7 +271,7 @@ impl Mode {
                     ..place
                 }
             }
-            // A loud band runs further round the rim before it winds in.
+
             Mode::Vortex => {
                 let inward = -(place.origin - moment.axis * place.origin.dot(moment.axis))
                     .normalize_or(Vec3::X);
@@ -487,27 +311,18 @@ impl Mode {
                     ..place
                 }
             }
-            // The circuit and the nebula bend on their own rules before
-            // they're placed, and the row's sources stay on the floor.
+
             Mode::Jets | Mode::Row | Mode::Ink | Mode::Circuit | Mode::Nebula => place,
         }
     }
 }
 
-/// Two unit vectors across `axis`, turning smoothly as it does while it
-/// stays away from x.
 fn across(axis: Vec3) -> (Vec3, Vec3) {
     let side = if axis.x.abs() > 0.9 { Vec3::Z } else { Vec3::X };
     let first = axis.cross(side).normalize();
     (first, axis.cross(first))
 }
 
-/// Along a spiral from pole to pole in order of the spectrum, the bass at
-/// one end and the highs at the other, winding a turn and a third so each
-/// jet's neighbours on the spectrum are its neighbours on the sphere. It
-/// covers the whole sphere: the jets pump gas out, and the air that comes
-/// back in to replace it has to come through the gaps between them, not
-/// down a bare pole as a clear column. Each sways on its own slow clock.
 fn jet_place(f: f32, at: f32, moment: &Moment) -> Place {
     let (turn, clock) = (moment.turn, moment.clock);
     let around = TAU * 1.35 * at + turn + 0.12 * (clock * 0.19 + f * 1.7).sin();
@@ -523,9 +338,6 @@ fn jet_place(f: f32, at: f32, moment: &Moment) -> Place {
     }
 }
 
-/// Along the floor of the picture from one side to the other, bass on the
-/// left, the ends curving away from the eye: each source points up off the
-/// floor and leans a little out from the middle so the columns fan.
 fn row_place(f: f32, at: f32, moment: &Moment) -> Place {
     let across = 2.0 * at - 1.0;
     let origin = Vec3::new(
@@ -543,8 +355,6 @@ fn row_place(f: f32, at: f32, moment: &Moment) -> Place {
     }
 }
 
-/// Each cord leaves straight back out of its head, so the head lays the
-/// cord down behind it as it goes.
 fn ribbon_place(i: usize, slices: usize, moment: &Moment) -> Place {
     let k = i.min(RIBBONS - 1);
     let back = -moment.strand_headings[k];
@@ -555,7 +365,6 @@ fn ribbon_place(i: usize, slices: usize, moment: &Moment) -> Place {
     }
 }
 
-/// Where the moment's tip `i` is, pointing as it heads.
 fn tip_place(i: usize, moment: &Moment) -> Place {
     let i = i.min(MAX_EMITTERS - 1);
     Place {
@@ -565,17 +374,12 @@ fn tip_place(i: usize, moment: &Moment) -> Place {
     }
 }
 
-/// Round the rim of a disc across the vertical, the bass at
-/// [`VORTEX_START`] and the highs most of the way round from it, each thrown
-/// round the rim the way the spin turns and in towards the middle; a loud
-/// band leans in less, see [`Mode::steer`]. The rim doesn't turn, so a band
-/// keeps its place in the picture; each root sways a little on its own.
 fn vortex_place(f: f32, at: f32, moment: &Moment) -> Place {
     let angle = VORTEX_START + VORTEX_SPAN * at + 0.03 * (moment.clock * 0.3 + f * 1.7).sin();
     let out = Vec3::new(angle.cos(), 0.0, -angle.sin());
     let origin =
         out * VORTEX_RIM + Vec3::Y * (VORTEX_HEIGHT + 0.01 * (moment.clock * 0.4 + f).sin());
-    // The swirl turns round +y as cross(y, out).
+
     let round = Vec3::Y.cross(out);
     let direction = (round * VORTEX_IN.cos() - out * VORTEX_IN.sin()).normalize();
 
@@ -586,12 +390,6 @@ fn vortex_place(f: f32, at: f32, moment: &Moment) -> Place {
     }
 }
 
-/// Two ribbons a band on opposite sides of the orb at one latitude, so the
-/// pair winds into one ring of the band's colour. The bands alternate north
-/// and south of the equator, the bass nearest it and the highs towards the
-/// poles, so each hemisphere holds three rings with dark between them. Each
-/// leaves along the surface the way the swirl turns, leaning a little off
-/// it; [`Mode::steer`] sets the lean from the music.
 fn ring_place(i: usize, slices: usize, moment: &Moment) -> Place {
     let band = i / 2;
     let hemisphere = if band.is_multiple_of(2) { 1.0 } else { -1.0 };
@@ -603,8 +401,7 @@ fn ring_place(i: usize, slices: usize, moment: &Moment) -> Place {
         * (RING_LATITUDE.0
             + (RING_LATITUDE.1 - RING_LATITUDE.0) * share
             + 0.04 * (moment.clock * 0.21 + f * 1.3).sin());
-    // The bands step round by the golden angle so no two roots line up,
-    // and a band's second ribbon sits opposite its first.
+
     let longitude = moment.turn
         + band as f32 * 2.39996
         + if i.is_multiple_of(2) { 0.0 } else { PI }
@@ -622,10 +419,6 @@ fn ring_place(i: usize, slices: usize, moment: &Moment) -> Place {
     }
 }
 
-/// Every strand leaves the head's skin pointing back along its path, spread
-/// round its trail and turning slowly, the bass close to straight back and
-/// the highs splayed wider, so the trail's core is the low end and its
-/// fringe the top.
 fn head_place(i: usize, slices: usize, moment: &Moment) -> Place {
     let at = (i as f32 + 0.5) / slices as f32;
     let back = -moment.heading;
@@ -643,10 +436,6 @@ fn head_place(i: usize, slices: usize, moment: &Moment) -> Place {
     }
 }
 
-/// Round a ring well out from the centre, alternately above and below it,
-/// each aimed in past the centre, the upper ones one way round and the
-/// lower ones the other, so the plumes shear past one another and roll.
-/// The ring turns slowly with the music's phase.
 fn ink_place(i: usize, slices: usize, moment: &Moment) -> Place {
     let at = (i as f32 + 0.5) / slices as f32;
     let f = i as f32;
@@ -689,8 +478,7 @@ mod tests {
             assert!(places.len() <= MAX_EMITTERS);
             assert!(mode.jets() <= mode.emitters());
             for place in places {
-                // The draw's fade starts at 0.37 by the mode's norm: a root
-                // past it would show cut.
+                // The draw's fade starts at 0.37 by the mode's norm: a root past it would show cut.
                 let o = place.origin.abs() / 0.5;
                 let k = mode.fade_power();
                 let norm = 0.5 * (o.x.powf(k) + o.y.powf(k) + o.z.powf(k)).powf(1.0 / k);
@@ -703,8 +491,7 @@ mod tests {
 
     #[test]
     fn every_slice_has_a_jet_at_its_own_place() {
-        // Drive::energy reads slice k at (k + 0.5) / slices, so a jet off
-        // those places would hear a blend of two slices.
+        // Drive::energy reads slice k at (k + 0.5) / slices, so a jet off those places hears a blend.
         for mode in Mode::ALL {
             let slices = mode.jets();
             let places = mode.places(&moment(mode));
@@ -747,7 +534,6 @@ mod tests {
         let moment = moment(mode);
         let places = mode.places(&moment);
 
-        // Bass at the back left, highs at the back right, across the front.
         assert!(places[0].origin.x < 0.0 && places[0].origin.z < 0.0);
         assert!(places[11].origin.x > 0.0 && places[11].origin.z < 0.0);
         assert!(places[6].origin.z > 0.0);
@@ -755,7 +541,7 @@ mod tests {
         for place in &places {
             let out = Vec3::new(place.origin.x, 0.0, place.origin.z).normalize();
             assert!(place.direction.dot(out) < 0.0, "{place:?}");
-            // A loud band runs further round before it winds in.
+
             let loud = mode.steer(*place, &moment, 1.0, 0.0).direction.dot(out);
             let quiet = mode.steer(*place, &moment, 0.0, 0.0).direction.dot(out);
             assert!(loud > quiet, "{place:?}");
@@ -783,7 +569,6 @@ mod tests {
             let normal = place.origin.normalize();
             assert!((place.origin.length() - ORB_RADIUS).abs() < 1e-5);
 
-            // Along the surface the way the swirl turns, leaning off it.
             let swirl = moment.axis.cross(normal);
             assert!(place.direction.dot(swirl) > 0.0, "{place:?}");
             let quiet = mode.steer(place, &moment, 0.0, 0.0).direction.dot(normal);
@@ -791,7 +576,6 @@ mod tests {
             let thrown = mode.steer(place, &moment, 1.0, 1.0).direction.dot(normal);
             assert!(loud < quiet, "a loud ribbon should hug the orb");
 
-            // A quiet ribbon's root sits off the skin, a loud one's on it.
             let height =
                 |energy: f32| mode.steer(place, &moment, energy, 0.0).origin.length() - ORB_RADIUS;
             assert!(
@@ -809,8 +593,6 @@ mod tests {
 
     #[test]
     fn a_rings_band_pairs_opposite_at_one_latitude() {
-        // A band's two ribbons sit on opposite sides of the orb at the same
-        // height, and the bands take turns north and south.
         let mode = Mode::Rings;
         let moment = moment(mode);
         let places = mode.places(&moment);

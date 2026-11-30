@@ -1,7 +1,3 @@
-//! The windowed preview: Ember at the window's size, stepped at 60 Hz on
-//! the audio clock and shown through a surface. The pointer plays with the
-//! gas and turns the camera as it does over a render target in rox.
-
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -16,7 +12,6 @@ use roxr_ember::gpu::Gpu;
 use crate::audio::{Clock, Track};
 use crate::scene::{DT, Pointer, Scene, Setup};
 
-/// The most steps one redraw catches up on.
 const MAX_STEPS: u32 = 3;
 
 pub fn run(track: Arc<Track>, clock: Clock, setup: Setup) -> Result<(), String> {
@@ -47,13 +42,11 @@ struct State {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
-    /// The surface's format without the sRGB curve, which the blit draws to.
     view_format: wgpu::TextureFormat,
     gpu: Gpu,
     scene: Scene,
     present: Present,
     pointer: Pointer,
-    /// Where a camera button went down, to tell a click from a drag.
     orbit_from: Option<[f32; 2]>,
     due: Instant,
     report: Instant,
@@ -98,7 +91,7 @@ impl ApplicationHandler for App {
                             .unwrap_or(0);
                         state.set_mode(all[(at + 1) % all.len()]);
                     }
-                    // 1 to 9 pick a mode.
+
                     Key::Character(c) => {
                         let picked = c
                             .parse::<usize>()
@@ -126,8 +119,6 @@ impl ApplicationHandler for App {
                 state.orbit_from = None;
             }
 
-            // The left button plays with the gas, the middle and the right
-            // turn the camera, as under rox.
             WindowEvent::MouseInput {
                 state: pressed,
                 button,
@@ -171,8 +162,6 @@ impl ApplicationHandler for App {
         }
     }
 
-    // Steps on its own 60 Hz clock, as the renderer does in rox, whatever
-    // the display's rate.
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let Some(state) = &self.state else {
             return;
@@ -259,7 +248,6 @@ impl State {
         })
     }
 
-    /// Switches the running scene to `mode`, without a restart.
     fn set_mode(&mut self, mode: roxr_ember::mode::Mode) {
         eprintln!("mode {}", mode.name());
         self.scene.pin(mode);
@@ -284,10 +272,6 @@ impl State {
             return Ok(());
         }
 
-        // A redraw waits for the compositor, which can let a step's slot
-        // pass. The steps that are due all run, each at its own moment of
-        // the music, and the last is drawn. Further behind than that, the
-        // clock starts again from now.
         let step = Duration::from_secs_f32(DT);
         let due = (now - self.due).as_secs_f32() / DT;
         let steps = (due as u32 + 1).min(MAX_STEPS);
@@ -296,7 +280,7 @@ impl State {
         for i in (0..steps).rev() {
             let at = at.map(|at| at - f64::from(i) * f64::from(DT));
             drive = self.scene.step(track, at, &self.pointer);
-            // A click, a scroll and a reset are the step's that saw them.
+
             self.pointer.poke = false;
             self.pointer.scroll = 0.0;
             self.pointer.reset = false;
@@ -306,8 +290,7 @@ impl State {
         let texture = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(texture)
             | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => texture,
-            // Lost or outdated with the window: configure again and skip
-            // this frame.
+
             _ => {
                 self.surface.configure(&self.gpu.device, &self.config);
                 return Ok(());
@@ -325,7 +308,6 @@ impl State {
         self.window.pre_present_notify();
         self.gpu.queue.present(texture);
 
-        // A line every ten seconds, as the renderer logs in rox.
         self.frames += 1;
         if self.report.elapsed() >= Duration::from_secs(10) {
             let (sim, draw) = self.scene.timings();
@@ -347,7 +329,6 @@ impl State {
     }
 }
 
-/// A pass that draws the final image over the whole window.
 struct Present {
     pipeline: wgpu::RenderPipeline,
     group: wgpu::BindGroup,
@@ -385,7 +366,6 @@ impl Present {
                 cache: None,
             });
 
-        // The image is drawn at the window's size, so nearest is exact.
         let nearest = gpu.device.create_sampler(&Default::default());
         let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("present"),

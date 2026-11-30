@@ -1,27 +1,7 @@
-// The particles, the step's last pass. Each step of the ring a slice of the
-// buffer respawns at the jets' roots, one particle in every `lifetime`, so
-// each particle lives at most that many steps and the buffer is reused in a
-// ring with no counters. The ring moves on the music's clock, so a held
-// scene respawns nothing and its particles keep their age. The rest ride the gas: they take up its velocity
-// at their drag, a fine curl noise sampled where they are adds the curls
-// finer than the grid, they dim as they go and die past the fade or on
-// leaving the cube.
-//
-// The draw shows how densely they lie, never one alone, so what matters is
-// that neighbours stay neighbours. A frame's new particles are laid in
-// order along a few chords across each jet's root, so every chord leaves
-// a line of them each frame and the flow draws those lines out into thin
-// sheets, which fold and roll where the gas does. Nothing here is random
-// per particle except where along its frame's slice of motion it starts.
-//
-// Positions are in sides of the cube from its centre and velocities in
-// sides a second, unlike the grid's cells.
-
 struct Particle {
     position: vec3<f32>,
     energy: f32,
     velocity: vec3<f32>,
-    // Oklab's a and b, as two halves.
     colour: u32,
 }
 
@@ -33,70 +13,35 @@ struct Particle {
 
 const PI: f32 = 3.141593;
 
-// The seed lines across a jet's root that its particles leave from, each
-// the edge of a sheet. More, a jet fills in towards a solid fan; fewer, a
-// few bold sheets with dark gaps between them.
 const SHEETS: u32 = 4u;
-// How far a seed line wanders off the root's centre, as a share of the
-// jet's width, quiet and at full. Up, the sheets cross less at the axis and
-// a loud jet splits into separate sheets; down, every sheet runs through
-// the core and the jet stays one bundle.
+
 const CHORD_WANDER: vec2<f32> = vec2<f32>(0.3, 0.75);
-// How thick a sheet leaves, as a share of the jet's width. Down, sheets are
-// knife-thin and face-on they break into dots; up, they blur into slabs.
+
 const SHEET_THICKNESS: f32 = 0.04;
-// How much faster a line's middle leaves than its ends. Up, each sheet
-// bows forward into a tongue; zero, it leaves as a flat front.
+
 const BOW: f32 = 0.35;
 
-// How a seed line's length breathes, as a share of the jet's width either
-// side of the root, at its shortest and longest. Its ends are where a
-// sheet's edges start, so with a fixed length every sheet had the same two
-// edges forever. Down on the first, a line shrinks to a tuft at times.
 const LINE_REACH: vec2<f32> = vec2<f32>(0.5, 1.15);
-// How far a seed line bends, as the share of a full circle its arc takes:
-// at rest, and what a note at either end of the slice adds. A straight line
-// draws a flat sheet with straight edges; bent, the sheet leaves as a
-// curled shell, and at 1 the line closes into a ring and the jet leaves as
-// a tube. Up on the note, a melody curls its jet's sheets as it climbs.
+
 const BEND: f32 = 0.35;
 const BEND_NOTE: f32 = 0.4;
-// How hard a gust gathers each line into strands, 0..1, and how many. Up,
-// a hit breaks its jet's sheets into filaments with dark between; zero, a
-// sheet leaves whole whatever plays.
+
 const CLUMP: f32 = 0.85;
 const CLUMPS: f32 = 5.0;
-// How fast a line's points leave across the jet as well as along it, as a
-// share of the jet's speed: at rest, and what the band at full and a gust
-// add. It ripples along the line, so the sheet folds and tears into strands
-// close to the root while neighbours stay together. Up, the jets fray at
-// once; zero, the sheets leave flat and the gas alone folds them.
+
 const TEAR: vec3<f32> = vec3<f32>(0.03, 0.07, 0.2);
-// How many ripples run along a line.
+
 const TEAR_WAVES: f32 = 2.5;
-// How far the root itself wanders off its place, as a share of the jet's
-// width at full. Up, a loud jet's root slews about and the jet whips; zero,
-// it leaves from one point.
+
 const WOBBLE: f32 = 0.45;
-// How unevenly a line's ends stop, as a share of its length, one particle
-// to the next. Up, a sheet's edges fray into a fringe; zero, an edge is the
-// path of one point and runs as one smooth curve.
+
 const FRAY: f32 = 0.15;
 
-// How many sheets a row's source lays side by side across its width, each
-// rising as a curtain of matter, and how far each wanders across its own
-// gap on the source's clock. Up on the first, a column fills in solid;
-// down, it's a few ribbons with dark between.
 const SOURCE_SHEETS: f32 = 14.0;
 const SOURCE_WANDER: f32 = 0.2;
-// How much of the gap between two sheets each scatters across. Up to 1, the
-// column is an even wall; down, distinct curtains.
+
 const SOURCE_FILL: f32 = 1.0;
 
-// A point on a seed line bent into an arc that takes `bend` of a full
-// circle, at `s` from -1 to 1 along it, with `reach` either side: x along
-// the line, y off it. The arc's length stays the same however far it bends,
-// and its middle sits on the root.
 fn arc(s: f32, reach: f32, bend: f32) -> vec2<f32> {
     let half = PI * bend;
     if (abs(half) < 1e-3) {
@@ -109,11 +54,6 @@ fn arc(s: f32, reach: f32, bend: f32) -> vec2<f32> {
     return vec2<f32>(radius * sin(angle), radius * (1.0 - cos(angle)) - middle);
 }
 
-// Where along the frame's slice a particle is, how its jet is picked, and
-// where within the jet's share it falls, 0..1.
-//
-// The shares may add up to less than the whole slice, when the music is too
-// quiet to throw it all: a particle past them is left dead, x -1.
 fn pick(i: u32) -> vec2<f32> {
     let slice = (params.particles + params.lifetime - 1u) / params.lifetime;
     let u = (f32(i / params.lifetime) + 0.5) / f32(slice);
@@ -127,8 +67,7 @@ fn pick(i: u32) -> vec2<f32> {
         }
         start += share;
     }
-    // Shares that make the whole slice may round short of its last
-    // particle, which the last jet takes as it always did.
+
     if (e == params.count) {
         if (start < 0.999) {
             return vec2<f32>(-1.0, 0.0);
@@ -146,9 +85,6 @@ fn spawn(i: u32) -> Particle {
         return q;
     }
 
-    // Where this particle stands in its frame's slice: the slice is laid
-    // in order over the jets by their shares, and within a jet over its
-    // lines, so neighbouring indices land next to each other.
     let picked = pick(i);
     if (picked.x < 0.0) {
         return q;
@@ -180,9 +116,6 @@ fn seeded(i: u32, picked: vec2<f32>) -> Particle {
     let clock = shape.z;
     let fe = f32(e);
 
-    // The only randomness: where in the step's slice of motion it starts,
-    // so one step's line joins the next instead of leaving rungs, a hair
-    // of thickness, and how far short of the line's end it stops.
     let generation = params.frame / params.lifetime;
     let r = random3(vec3<u32>(i, generation, 0x9e37u));
     let width = params.jet_width / n;
@@ -195,17 +128,11 @@ fn seeded(i: u32, picked: vec2<f32>) -> Particle {
         return source(e, local, r, dir);
     }
 
-    // On a hit each line gathers into strands: its points bunch up along
-    // it in a few knots, with gaps between, and they spread out again as
-    // the gust dies.
     let chord = floor(local * f32(SHEETS));
     let even = 2.0 * fract(local * f32(SHEETS)) - 1.0;
     let gather = CLUMP * gust;
     let s = even - gather * sin(PI * CLUMPS * even) / (PI * CLUMPS);
 
-    // Each line keeps turning, wandering off the centre, breathing and
-    // bending on the jet's own clock, which runs faster the louder the jet,
-    // so no two moments seed the same shape.
     let k = clock + chord * 1.618 + fe * 0.37;
     let angle = clock * 0.5 + fe * 1.7 + chord * PI / f32(SHEETS) + 0.6 * sin(clock * 0.5 + chord * 2.3 + fe);
     let along_chord = t1 * cos(angle) + t2 * sin(angle);
@@ -215,7 +142,6 @@ fn seeded(i: u32, picked: vec2<f32>) -> Particle {
     let lean = select(-1.0, 1.0, (u32(chord) & 1u) == 0u);
     let bend = clamp(BEND * sin(k * 0.7 + chord * 2.1) + BEND_NOTE * shape.x * lean, -1.0, 1.0);
 
-    // A fringe at the ends, and the root's own wander.
     let end = 1.0 - FRAY * r.z;
     let point = arc(s * end, reach * width, bend);
     let wobble = (t1 * sin(clock * 1.1 + fe) + t2 * cos(clock * 0.83 + 2.0 * fe)) * WOBBLE * band * width;
@@ -228,9 +154,6 @@ fn seeded(i: u32, picked: vec2<f32>) -> Particle {
         position = normalize(position) * max(length(position), radius * 1.01);
     }
 
-    // Out along the axis, rippling across it along the line, so the sheet
-    // folds as it leaves. The line's ends are dimmer, so a sheet's edge fades
-    // instead of stopping.
     let ripple = sin(PI * TEAR_WAVES * s + k * 2.0 + chord * 1.3);
     let tear = (TEAR.x + TEAR.y * band + TEAR.z * gust) * speed_full;
     q.position = position;
@@ -240,11 +163,6 @@ fn seeded(i: u32, picked: vec2<f32>) -> Particle {
     return q;
 }
 
-// A particle of a row's source: matter leaving a flat patch on the floor
-// straight up, in sheets side by side across the patch, each wandering a
-// little across its gap. It leaves at one weight, whatever its band does:
-// how hot it was born is the draw's to light, so a quiet band's matter is
-// the same column, dark.
 fn source(e: u32, local: f32, r: vec3<f32>, dir: vec3<f32>) -> Particle {
     var q: Particle;
     let n = f32(params.n);
@@ -254,8 +172,7 @@ fn source(e: u32, local: f32, r: vec3<f32>, dir: vec3<f32>) -> Particle {
     let sheet = min(floor(local * SOURCE_SHEETS), SOURCE_SHEETS - 1.0);
     let along = fract(local * SOURCE_SHEETS);
     let wander = SOURCE_WANDER * sin(clock * 0.6 + sheet * 2.3 + fe * 1.7);
-    // Scattered across a share of its gap, so the sheets fill the column in
-    // instead of hatching it with lines.
+
     let x = ((sheet + 0.5 + wander + SOURCE_FILL * (r.y - 0.5)) / SOURCE_SHEETS * 2.0 - 1.0) * params.seed.z / n;
     let z = (2.0 * along - 1.0) * params.seed.w / n;
 
@@ -263,17 +180,13 @@ fn source(e: u32, local: f32, r: vec3<f32>, dir: vec3<f32>) -> Particle {
     let base = params.origins[e].xyz / n;
     q.position = base + vec3<f32>(x, 0.0, z) + dir * (speed * params.clock.y * r.x);
     q.velocity = dir * speed;
-    // The sheet's edges thin, so a column's sides fade instead of stopping.
+
     let edge = abs(2.0 * (sheet + 0.5) / SOURCE_SHEETS - 1.0);
     q.energy = select(0.0, 1.0 - 0.4 * edge * edge, params.origins[e].w > 0.0);
     q.colour = pack2x16float(params.colours[e].xy);
     return outside_dies(q);
 }
 
-// A particle of the lines a jet lays along the stretch it moved this step:
-// side by side along its side line, each a thin thread, filling the whole
-// stretch so one step's lines join the next with no gap however fast the jet
-// moves. A jet that has stopped lays its lines in one place.
 fn line(e: u32, local: f32, r: vec3<f32>, energy: f32, dir: vec3<f32>, t1: vec3<f32>, t2: vec3<f32>) -> Particle {
     var q: Particle;
     let n = f32(params.n);
@@ -283,23 +196,17 @@ fn line(e: u32, local: f32, r: vec3<f32>, energy: f32, dir: vec3<f32>, t1: vec3<
     let lines = max(trail.w, 1.0);
     let which = min(floor(local * lines), lines - 1.0);
     let even = select(0.0, 2.0 * which / max(lines - 1.0, 1.0) - 1.0, lines > 1.5);
-    // Each line wanders towards and away from its neighbours and brightens
-    // and dims on its jet's own clock, so a brush never lays the same comb
-    // of strands twice; up to `seed.w` of the gap between two lines.
+
     let clock = params.shapes[e].z;
     let fe = f32(e);
     let wander = params.seed.w * sin(clock * 0.7 + which * 2.3 + fe * 1.1) / max(lines - 1.0, 1.0);
     let across = even + wander;
     let glint = 1.0 - params.seed.w * 0.4 * (0.5 + 0.5 * sin(clock * 0.9 + which * 1.7 + fe));
 
-    // A thread is round, its particles scattered across it, thicker the
-    // louder its jet.
     let band = min(energy, 1.0);
     let thick = params.seed.y * (1.0 + params.seed.z * band) / n;
     let fuzz = (t1 * (r.y - 0.5) + t2 * (r.z - 0.5)) * thick;
 
-    // Each end lies off the middle along the side line as it lay then, so
-    // lines side by side meet across a corner instead of jumping.
     let bend = params.bends[e].xyz;
     let before = select(side.xyz, bend, dot(bend, bend) > 0.25);
     let start = trail.xyz / n + before * (across * side.w / n);
@@ -310,30 +217,20 @@ fn line(e: u32, local: f32, r: vec3<f32>, energy: f32, dir: vec3<f32>, t1: vec3<
         position = wrapped(position);
     }
 
-    // A line that doesn't ride the gas lies still, but it still streaks
-    // along its own length up close, never across it.
     let laid = to - start;
     let along = select(dir, laid / max(length(laid), 1e-9), dot(laid, laid) > 1e-14);
     q.position = position;
     q.velocity = select(dir * (params.directions[e].w / n), along * STILL, params.directions[e].w <= 0.0);
-    // In a scene whose matter keeps its birth heat, a line weighs only for
-    // the stretch it covers: how hot its band was is the draw's to light.
+
     let lit = select(energy, select(0.0, 1.0, energy > 0.0), params.clock.z > 0.5);
     q.energy = lit * (1.0 - 0.25 * even * even) * glint * params.shapes[e].w;
     q.colour = pack2x16float(params.colours[e].xy);
     return outside_dies(q);
 }
 
-// How fast a laid line that doesn't ride the gas drifts along itself, in
-// sides a second: too slow to see in its life, but enough to say which way
-// its streaks lie. The draw takes a particle slower than 1e-5 as having no
-// way at all and streaks it out from the middle, which beaded every line.
 const STILL: f32 = 3e-5;
 
-// A particle laid past the cube's faces, or anywhere that isn't a number,
-// lays nothing: a spray near a face reaches past it, and the step would only
-// kill it there next time round. Not a number is told by the bits, since a
-// compiler may fold a NaN comparison away.
+// NaN is told by the bits, since a compiler may fold a NaN comparison away.
 fn outside_dies(p: Particle) -> Particle {
     var q = p;
     let bits = bitcast<vec4<u32>>(vec4<f32>(q.position, q.energy)) & vec4<u32>(0x7f800000u);
@@ -346,12 +243,6 @@ fn outside_dies(p: Particle) -> Particle {
     return q;
 }
 
-// How far the gas and the flow have carried a particle laid `along` the way
-// through this step's stretch since its moment in the step went by: the
-// particles a step earlier were carried that far by the time this step's
-// were laid, so without it every joint between two steps' stretches opened
-// by the drift and a line laid in a wind came out dashed. Nothing for
-// particles that don't ride the gas.
 fn drifted(p: vec3<f32>, along: f32) -> vec3<f32> {
     var v = vec3<f32>(0.0);
     if (params.trace > 0.0) {
@@ -363,17 +254,12 @@ fn drifted(p: vec3<f32>, along: f32) -> vec3<f32> {
     return v * (1.0 - along) * params.clock.y;
 }
 
-// The steady flow the particles ride on top of the gas, at p in sides: a
-// wind and slow curls drifting through it. Nothing in any scene now.
 fn flow_at(p: vec3<f32>) -> vec3<f32> {
     let drift = params.time * params.flow_shape.y;
     let curls = textureSampleLevel(curl_noise, repeat, p / (8.0 * params.flow_shape.x) + vec3<f32>(0.21, 0.07, 0.13) * drift, 0.0).xyz;
     return params.flow.xyz + curls * params.flow.w;
 }
 
-// A tracer's velocity over the step: the gas's at the step's midpoint, so
-// in a curved flow it keeps to its circle instead of stepping off it along
-// the tangent every step.
 fn tracer(position: vec3<f32>, dt: f32, n: f32) -> vec3<f32> {
     let here = textureSampleLevel(velocity_in, trilinear, position + 0.5, 0.0).xyz / n;
     let mid = position + 0.5 * dt * here;
@@ -387,9 +273,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
-    // Once the music stops, a slot the thinning stream leaves empty keeps
-    // the particle already flying in it, and once nothing is thrown at all
-    // every slot does, so a pause's gas lives on as long as it glows.
     let born_now = params.clock.x > 0.5 && params.frame % params.lifetime == i % params.lifetime;
     if (born_now && params.tempo.y < 0.75) {
         let born = spawn(i);
@@ -407,8 +290,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let n = f32(params.n);
     let dt = params.dt;
 
-    // Take up the gas's motion at the particle's drag, or as a tracer
-    // ride it exactly.
     var v: vec3<f32>;
     if (params.trace > 0.0) {
         v = tracer(q.position, dt, n);
@@ -417,11 +298,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         v = mix(q.velocity, gas, 1.0 - exp(-params.particle_drag * dt));
     }
 
-    // A spinning orb pumps gas in at its poles and flings it out round its
-    // equator, which carries every ribbon into the equator's plane as one
-    // sheet. Near the orb a particle keeps the gas's speed round and out
-    // but not across the circles of latitude, so each band spirals out
-    // along a cone of its own. The gas itself still flows as it must.
     if (params.latitude_hold > 0.0 && params.radius > 0.0) {
         let r = length(q.position);
         let axis = params.swirl_axis.xyz;
@@ -433,9 +309,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
 
-    // A kick's wave shoves the gas it passes along its way, so the trail
-    // surges as the wave runs down it. A tracer takes the gas's velocity
-    // whole each step, so it only lights.
     if (params.shove > 0.0) {
         let speed = length(v);
         if (speed > 1e-5) {
@@ -443,8 +316,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
 
-    // The fine curls, drifting, finer than the grid can hold. Sampled where
-    // the particle is, so neighbours get the same push and stay together.
     let drift = params.time * 0.4;
     let fine = textureSampleLevel(curl_noise, repeat, q.position / (8.0 * params.particle_scale) + vec3<f32>(0.13, 0.29, 0.07) * drift, 0.0).xyz;
     var position = q.position + (v + fine * params.particle_turbulence) * dt;
@@ -455,8 +326,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         position = wrapped(position);
     }
 
-    // Into the drain, where it has one: a particle the inflow brings to the
-    // hole vanishes there instead of sliding round it.
     let heart = select(-params.swirl_axis.xyz * params.drain.z / n, vec3<f32>(0.0), params.radius > 0.0);
     if (params.drain.w > 0.0 && drained(position * n) > 0.3 && dot(v, heart - position) > 0.0) {
         q.energy = 0.0;
@@ -466,7 +335,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
-    // Off the sphere's surface, never into it.
     let radius = params.radius / n;
     let r = length(position);
     if (radius > 0.0 && r < radius * 1.005) {
@@ -475,20 +343,13 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         v -= normal * min(dot(v, normal), 0.0);
     }
 
-    // Every particle dims at the same rate, faster in the fade, so a
-    // sheet dims as one.
-    // A volume that repeats takes none of the fade, or every trace would dim
-    // where it crosses a face. Worked out apart so the other scenes' sum is
-    // the one it always was, to the bit.
+    // Worked out apart so the other scenes' sum stays bit-identical.
     var rate = params.particle_decay + params.fade_decay * faded(position * n);
     if (params.flow_shape.z < 1.0) {
         rate = params.particle_decay + params.fade_decay * params.flow_shape.z * faded(position * n);
     }
     var energy = q.energy * exp(-rate * dt);
 
-    // Gone once it's dim, leaves the cube, or anything isn't finite. A laid
-    // line's particles weigh up to a few tens, see the sim's laying, and
-    // energy only ever decays, so the bound is for what isn't a number.
     let sane = all(abs(position) <= vec3<f32>(0.5)) && all(abs(v) <= vec3<f32>(8.0)) && energy <= 64.0;
     if (!sane || energy < 0.003) {
         energy = 0.0;

@@ -1,12 +1,5 @@
-//! Getting a drawn frame from the GPU into rox's slot. The draw writes an
-//! rgba8 storage image and copies it into a `MAP_READ` buffer. Mapping that
-//! buffer waits for the GPU, and its rows are copied into the slot inside
-//! `Writer::frame`, so the slot's counter stays odd only for the copy.
-//!
-//! The buffer lands in host-cached memory: wgpu asks gpu-allocator for
-//! `GpuToCpu` on a read-only mapped buffer. On a Radeon RX 6800 XT with
-//! resizable BAR, uncached memory reads a 1080p frame in 82 to 328 ms, and
-//! this buffer copies it in 1.4 to 2.7 ms.
+//! The readback buffer must stay host-cached: on an RX 6800 XT with resizable BAR, uncached memory
+//! read a 1080p frame in 82 to 328 ms, this buffer in 1.4 to 2.7 ms.
 
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -14,17 +7,13 @@ use std::time::{Duration, Instant};
 use crate::frames::Writer;
 use crate::gpu::Gpu;
 
-/// The format the draw writes. Storage images can't be sRGB, so the last
-/// pass applies the sRGB curve itself.
+/// Storage images can't be sRGB, so the last pass applies the curve itself.
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
-/// A copy's rows start on 256 bytes, so a width that isn't a multiple of 64
-/// pads each row.
 pub fn padded_row(width: u32) -> u32 {
     (width * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT
 }
 
-/// The image a draw writes and the buffer it's read back through.
 pub struct Output {
     pub texture: wgpu::Texture,
     pub view: wgpu::TextureView,
@@ -46,7 +35,6 @@ impl Output {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: FORMAT,
-            // Sampled too, so the preview can show it in a window.
             usage: wgpu::TextureUsages::STORAGE_BINDING
                 | wgpu::TextureUsages::COPY_SRC
                 | wgpu::TextureUsages::TEXTURE_BINDING,
@@ -70,8 +58,6 @@ impl Output {
         }
     }
 
-    /// Records the copy of the image into the readback buffer. The draw's
-    /// last command before it submits.
     pub fn copy(&self, encoder: &mut wgpu::CommandEncoder) {
         encoder.copy_texture_to_buffer(
             self.texture.as_image_copy(),
@@ -92,16 +78,12 @@ impl Output {
     }
 }
 
-/// How long a frame waited on the GPU and on the copy into the slot.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Cost {
     pub gpu: Duration,
     pub copy: Duration,
 }
 
-/// Waits for `buffer`, which the draw submitted a copy of a `width` by
-/// `height` frame into, and writes it to rox's slot as frame `n` at that
-/// size. Returns the slot and what it cost.
 pub fn publish(
     gpu: &Gpu,
     buffer: &wgpu::Buffer,

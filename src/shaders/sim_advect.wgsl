@@ -1,10 +1,3 @@
-// Advection, the step's first pass. Traces each cell back along the
-// velocity over one step, with a midpoint estimate so the swirl doesn't
-// spiral outward, and samples velocity and smoke there. Reads velocity and
-// smoke, writes both as sampled, which the correction passes then sharpen.
-// A trace that starts outside the cube brings in clear air, so the faces
-// are open. Cells inside the sphere are written as zero.
-
 @group(0) @binding(1) var velocity_in: texture_3d<f32>;
 @group(0) @binding(2) var smoke_in: texture_3d<f32>;
 @group(0) @binding(3) var trilinear: sampler;
@@ -24,8 +17,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
-    // Positions here are in cells from the grid's corner, which over n is
-    // the texture coordinate.
     let size = f32(params.n);
     let here = vec3<f32>(id) + 0.5;
     let now = textureLoad(velocity_in, id, 0).xyz;

@@ -1,12 +1,3 @@
-//! The settings a user picks for Ember on each render target, as
-//! `renderer.json` declares them under `capabilities.renderer.settings`. rox
-//! sends every one in `hello` and again, the whole set, on a `settings` line
-//! whenever the user moves one, and each applies on the next step.
-//!
-//! `EMBER_MODE` and `EMBER_COLOURS` stay as a developer's overrides: set,
-//! they win over what the target says, since reaching Ember at all takes
-//! listing them in rox's `ROX_PLUGIN_ENV` on purpose.
-
 use std::collections::HashSet;
 
 use crate::drive::Drive;
@@ -15,40 +6,24 @@ use crate::sim::Sim;
 use crate::theme::{ColourRange, Colours, Ground, Theme, TrailColour};
 use crate::wire::Values;
 
-/// Where Calm to Wild sits unless the target says otherwise: the scene as
-/// Ember draws it with no setting at all.
 pub const WILD: f32 = 50.0;
 
-/// Where Trail Length and Beat Pulse sit unless the target says otherwise:
-/// the trails as Ember drew them before either setting, and the pulse as
-/// designed.
 pub const TRAILS: f32 = 50.0;
 pub const PULSE: f32 = 50.0;
-/// Sparks' middle, where a full kick throws as many as Ember is tuned for,
-/// and where it starts: under the middle, since a shower on every kick wears
-/// on a busy track.
+
 pub const SPARKS: f32 = 50.0;
 pub const SPARKS_DEFAULT: f32 = 30.0;
 
-/// Time Follows Music's default: the music clearly holds the clock, a lull
-/// hanging nearly still and each hit stepping the picture on, while a
-/// little of the clock always runs so a sparse passage never stops dead.
 pub const MUSIC_CLOCK: f32 = 90.0;
-/// Emitter Drift's default, a slight wander, and the value it's measured
-/// against: at this much the sim's roots wander as far as it's tuned for.
+
 pub const EMITTER_DRIFT: f32 = 20.0;
 
-/// How out of focus the scenes that have depth of field draw what's off
-/// their focus: the Depth of Field setting.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DepthOfField {
-    /// Sharp throughout, as Ember drew before it had any.
     Off,
-    /// Each scene's own blur, as it's tuned.
+
     #[default]
     Soft,
-    /// Deeper: the near and far melt into wide discs and only a slab round
-    /// the focus stays sharp.
     Strong,
 }
 
@@ -68,9 +43,6 @@ impl DepthOfField {
         DepthOfField::ALL.into_iter().find(|d| d.name() == name)
     }
 
-    /// The aperture against each scene's own, 0 for none. Strong opens it
-    /// by this much: up, the far particles of a scene go to discs too faint
-    /// to read; down, it's hard to tell from Soft.
     pub fn strength(self) -> f32 {
         match self {
             DepthOfField::Off => 0.0,
@@ -80,40 +52,22 @@ impl DepthOfField {
     }
 }
 
-/// The Scene setting's value for letting Ember pick.
 pub const AUTO: &str = "auto";
 
-/// What the target picked, with the defaults the manifest declares.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
-    /// Whether Ember picks the scene itself as the music goes, the Scene
-    /// setting's Auto. Off, it draws `mode`, which is also the scene Auto
-    /// starts on.
     pub auto: bool,
     pub mode: Mode,
     pub colours: Colours,
-    /// How far the colours range from what they come from.
     pub range: ColourRange,
-    /// What the scene lies on: the theme's ground, or the dark.
     pub ground: Ground,
-    /// Calm to Wild, 0 to 100: how hard the music moves the scene, and how
-    /// loud it has to be to open it fully.
     pub wild: f32,
-    /// Time Follows Music, 0 to 100: how much the music holds the
-    /// simulation's clock, from always flowing at 0 to moving only on the
-    /// music at 100.
     pub music_clock: f32,
-    /// What colours a jet's trail along its length.
     pub trail: TrailColour,
-    /// Trail Length, 0 to 100.
     pub trails: f32,
-    /// Beat Pulse, 0 to 100.
     pub pulse: f32,
-    /// Sparks, 0 to 100: how many a hit throws, none at 0.
     pub sparks: f32,
-    /// Emitter Drift, 0 to 100: how far the jets' roots wander, none at 0.
     pub emitter_drift: f32,
-    /// Whether the camera moves on its own between drags.
     pub drift: bool,
     pub depth: DepthOfField,
 }
@@ -140,40 +94,22 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// How hard the music moves the scene: 1 at the middle of Calm to
-    /// Wild, halving towards Calm and doubling towards Wild.
     pub fn response(&self) -> f32 {
         2f32.powf((self.wild.clamp(0.0, 100.0) - WILD) / WILD)
     }
 
-    /// How loud the music has to be for the scene to open fully, 0 to 100,
-    /// 50 at a mastered track's loudness: Calm to Wild again. Towards Wild
-    /// a quiet master opens the scene too, as Wild lifts a quiet passage;
-    /// towards Calm only loud music does. Sensitivity was a setting of its
-    /// own, but it moved the same thing a person reaches for Calm to Wild
-    /// for, and two sliders for one wish were one too many.
     pub fn sensitivity(&self) -> f32 {
         self.wild.clamp(0.0, 100.0)
     }
 
-    /// How long the trails last against how Ember drew them before the
-    /// setting: 1 at the middle of Trail Length, halving towards Short and
-    /// doubling towards Long. The gas and the particles fade at its inverse.
     pub fn persistence(&self) -> f32 {
         2f32.powf((self.trails.clamp(0.0, 100.0) - TRAILS) / TRAILS)
     }
 
-    /// How hard a hit pulses through the gas already in flight and the
-    /// volume breathes with the music, 0 for neither, 1 at the middle of
-    /// Beat Pulse and 2 at its top.
     pub fn beat(&self) -> f32 {
         self.pulse.clamp(0.0, 100.0) / PULSE
     }
 
-    /// Puts the settings that need no rebuilding onto the scene's parts,
-    /// from the next step on: the ground eases over the theme's fade, and
-    /// the rest change what the gas does from here while what's already in
-    /// flight carries on as it left.
     pub fn steer(&self, sim: &mut Sim, theme: &mut Theme) {
         theme.set_ground(self.ground);
         theme.set_range(self.range);
@@ -185,7 +121,6 @@ impl Settings {
         sim.set_sparks(self.sparks.clamp(0.0, 100.0) / SPARKS);
     }
 
-    /// One line for the log saying every setting.
     pub fn describe(&self) -> String {
         format!(
             "mode {}, colours from {} {}, ground {}, calm to wild {:.0}, time follows music {:.0}, trail colour by {}, trail length {:.0}, beat pulse {:.0}, sparks {:.0}, emitter drift {:.0}, camera drift {}, depth of field {}",
@@ -206,8 +141,6 @@ impl Settings {
     }
 }
 
-/// The settings as they stand, the overrides from the environment, and the
-/// keys and values already said in the log, so each is said once.
 #[derive(Debug, Default)]
 pub struct Chosen {
     picked: Settings,
@@ -217,7 +150,6 @@ pub struct Chosen {
 }
 
 impl Chosen {
-    /// The defaults, under whatever `EMBER_MODE` and `EMBER_COLOURS` say.
     pub fn from_env() -> Chosen {
         let read = |name: &str| std::env::var(name).ok();
         Chosen::with_overrides(
@@ -234,9 +166,6 @@ impl Chosen {
         }
     }
 
-    /// What the scene draws with: the target's settings, the mode and the
-    /// colours replaced by an override where one is set. An override pins
-    /// its scene, Auto or not.
     pub fn now(&self) -> Settings {
         Settings {
             auto: self.picked.auto && self.mode.is_none(),
@@ -246,15 +175,9 @@ impl Chosen {
         }
     }
 
-    /// Takes in a set of settings from rox: hello's, or a `settings` line,
-    /// which is always the whole set. A key Ember doesn't declare and a
-    /// value it can't take are each said in the log once and left alone,
-    /// and the setting keeps what it had.
     pub fn take(&mut self, values: &Values) {
         for (key, value) in values {
             let taken = match key.as_str() {
-                // Auto leaves the scene it last pinned where it was, as the
-                // one it starts on.
                 "mode" => match value.as_str() {
                     Some(AUTO) => {
                         self.picked.auto = true;
@@ -286,7 +209,7 @@ impl Chosen {
                     .map(|trail| self.picked.trail = trail),
                 "trail_length" => number(value).map(|trails| self.picked.trails = trails),
                 "pulse" => number(value).map(|pulse| self.picked.pulse = pulse),
-                // A switch before it was a slider: on is the default amount.
+
                 "sparks" => number(value)
                     .or_else(|| {
                         value
@@ -314,8 +237,6 @@ impl Chosen {
             }
         }
 
-        // An override is said once, the first time a setting it hides
-        // comes in.
         let hidden = [
             (
                 "EMBER_MODE",
@@ -334,8 +255,6 @@ impl Chosen {
     }
 }
 
-/// A slider's value as rox sends it, held to 0..100. JSON doesn't tell an
-/// integer from a float, so either reads.
 fn number(value: &serde_json::Value) -> Option<f32> {
     value
         .as_f64()
@@ -344,12 +263,6 @@ fn number(value: &serde_json::Value) -> Option<f32> {
 }
 
 impl Drive {
-    /// The drive as Calm to Wild has it move the scene, by `response` from
-    /// [`Settings::response`]. A level or a jet's energy is raised to the
-    /// power `1 / response`, so Wild lifts a quiet passage towards loud and
-    /// Calm sinks it, and silence and full stay where they are. A pulse is
-    /// scaled, so Calm makes a kick's flare smaller and lets a soft hit
-    /// under the flare's threshold, and Wild makes a soft hit flare too.
     pub fn shaped(&self, response: f32) -> Drive {
         if response == 1.0 || !response.is_finite() || response <= 0.0 {
             return *self;
@@ -427,7 +340,6 @@ mod tests {
         chosen.take(&values(r#"{"mode":"auto"}"#));
         assert_eq!((chosen.now().auto, chosen.now().mode), (true, Mode::Nebula));
 
-        // A scene the nebula replaced, saved before it, draws the nebula.
         for retired in ["loom", "fibres", "blasts"] {
             let mut chosen = Chosen::default();
             chosen.take(&values(&format!(r#"{{"mode":"{retired}"}}"#)));
@@ -437,7 +349,6 @@ mod tests {
             );
         }
 
-        // An override pins its scene whatever the target says.
         let mut pinned = Chosen::with_overrides(Some(Mode::Ink), None);
         pinned.take(&values(r#"{"mode":"auto"}"#));
         assert_eq!((pinned.now().auto, pinned.now().mode), (false, Mode::Ink));
@@ -459,8 +370,6 @@ mod tests {
 
     #[test]
     fn the_manifest_offers_every_scene_and_only_those() {
-        // A scene missing from the Scene setting can't be picked in rox, and
-        // a choice Ember doesn't know would draw the jets.
         let manifest: serde_json::Value =
             serde_json::from_str(include_str!("../renderer.json")).expect("renderer.json");
         let settings = &manifest["capabilities"]["renderer"]["settings"];
@@ -484,8 +393,6 @@ mod tests {
 
     #[test]
     fn the_manifests_defaults_are_the_settings_defaults() {
-        // Every setting the manifest declares is one Ember reads, and its
-        // default is the one Ember starts with before hello says otherwise.
         let manifest: serde_json::Value =
             serde_json::from_str(include_str!("../renderer.json")).expect("renderer.json");
         let declared = manifest["capabilities"]["renderer"]["settings"]
@@ -503,9 +410,7 @@ mod tests {
         chosen.take(&defaults);
         assert_eq!(chosen.now(), Settings::default());
         assert!(chosen.said.is_empty(), "{:?}", chosen.said);
-        // rox takes up to 32. Fourteen is already a list that's searched
-        // rather than read through: past it, the list wants grouping or two
-        // settings should become one.
+
         assert!(declared.len() <= 14, "a list past fourteen wants grouping");
     }
 
@@ -577,8 +482,6 @@ mod tests {
 
     #[test]
     fn the_manifests_version_is_the_crates() {
-        // rox shows the manifest's version on the card and a release is
-        // tagged with the crate's, so the two can't drift apart.
         let manifest: serde_json::Value =
             serde_json::from_str(include_str!("../renderer.json")).expect("renderer.json");
         assert_eq!(manifest["version"], env!("CARGO_PKG_VERSION"));

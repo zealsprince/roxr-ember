@@ -1,11 +1,3 @@
-// The velocity's divergence, what the pressure solve cancels. Reads
-// velocity, writes the divergence into a scalar volume. The sphere is a
-// wall at rest, so a neighbour inside it counts as zero velocity. Past the
-// cube's faces the flow carries on as it is, so the faces are open.
-//
-// A flaring jet takes some divergence away at its root, which the solve
-// then keeps as an outward push: a hit throws the gas out.
-
 @group(0) @binding(1) var velocity_in: texture_3d<f32>;
 @group(0) @binding(2) var divergence_out: texture_storage_3d<r16float, write>;
 
@@ -49,15 +41,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
 
-    // A click bursts the gas apart round the line of sight under the
-    // pointer, as a flare throws it out of a root.
     if (params.hand.x > 0.0) {
         divergence -= params.hand.x * hand_at(p);
     }
 
-    // A blast's shell: a source at its centre the solve turns into a push
-    // outward through the whole volume, falling off with the distance, so
-    // the gas already there, older blasts' smoke too, is shoved and torn.
     for (var b = 0u; b < u32(params.tempo.z); b++) {
         let blast = params.blasts[b];
         let r = max(params.blast_fire[b].x, 2.0);
@@ -65,8 +52,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         divergence -= blast.w * exp(-d * d);
     }
 
-    // The drain draws the gas in: a sink the solve feeds from all round,
-    // kept off the jets' roots so they still leave whole.
     let sink = drained(p);
     if (sink > 0.0) {
         var cover = 0.0;

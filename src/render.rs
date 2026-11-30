@@ -1,14 +1,4 @@
-//! The draw: the particles added up into a density image, a blurred copy
-//! of it for the veil, a light volume, the volume march into an HDR image
-//! with the particles' light resolved from their density, a bloom chain and
-//! the post pass into the rgba8 image the readback maps. Everything but the
-//! particles is compute, each step in a pass of its own, since wgpu puts no
-//! barrier between dispatches in one pass. The particles are lines in a
-//! render pass, blended additively into the density image.
-//!
-//! The sphere at the centre is dark. The jets light it at their vents and
-//! light the smoke near their roots, each in its own colour, and the gas
-//! glows by its heat in the colour its jet gave it.
+//! wgpu puts no barrier between dispatches in one pass, so each compute step is a pass of its own.
 
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
@@ -22,271 +12,136 @@ use crate::readback::Output;
 use crate::sim::{Emitter, Focus};
 use crate::theme::{EXPOSURE, Look};
 
-/// The light volume's cells a side: half the grid's.
 const LIGHT_N: u32 = N / 2;
 
-/// The bloom chain's levels, the first at half the output's size.
 const BLOOM_LEVELS: usize = 5;
 
-/// The HDR image and the bloom chain.
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
-/// The main loop steps at 60 Hz and draws once a step.
 const FRAME: f32 = 1.0 / 60.0;
 
-/// How much of a pulse's flash is left after each frame.
 const FLASH_DECAY: f32 = 0.8;
 
-/// One grid cell, in units of the cube's side.
 const CELL: f32 = 1.0 / N as f32;
 
-/// The march's step: a cell and a half. The trilinear lookup already blurs
-/// over a cell, and each ray's random start hides the steps as grain. Down
-/// to one cell costs a third more on the march for no detail an eye finds.
 const STEP: f32 = 1.5 * CELL;
 
-// The look. Each says what an eye sees change when it moves.
-
-/// How bright gas glows per unit of heat. Up, the volume's haze brightens
-/// against the particles' strands; down, it sinks behind them.
 const EMISSION: f32 = 3.0;
-/// What a pulse's flash adds to `EMISSION` for its few frames.
+
 const FLASH_EMISSION: f32 = 3.0;
-/// How steeply brightness follows heat. Higher, only the jets' hot cores
-/// show and their trails go dark early; lower, the trails glow evenly.
+
 const EMISSION_EXPONENT: f32 = 2.0;
-/// Heat to a place on the ramp. Up, more of a jet climbs to its full hue
-/// and towards white; down, it stays deep.
+
 const RAMP_SCALE: f32 = 0.9;
-/// How much light glowing gas throws on the smoke round it.
+
 const FIRE_LIGHT: f32 = 0.6;
-/// How brightly the vents light the smoke round them.
+
 const VENT_LIGHT: f32 = 0.5;
-/// How bright a vent shines on the sphere. Up, the roots blaze; down, the
-/// sphere stays a dark body with the jets alone bright.
+
 const VENT_GLOW: f32 = 2.2;
-/// How much light smoke scatters rather than absorbs.
+
 const ALBEDO: f32 = 0.6;
-/// How quickly smoke blocks light, per unit of density. Low: the volume is
-/// a thin veil under the strands rather than fog over them.
+
 const EXTINCTION: f32 = 9.0;
-/// A particle's weight in the density image at 1080 lines, scaled with the
-/// image's height so the count per pixel is the same at any size. Up, it's
-/// as if there were more of them: strands brighten and more of them pass
-/// the knees towards white; down, the thin ones sink into the dark.
+
 const PARTICLE_WEIGHT: f32 = 0.05;
-/// How bright a unit of particle density shines. Up, every strand
-/// brightens and the faint veils between folds come up out of the dark;
-/// down, only the folds and the roots show.
+
 const DENSITY_GLOW: f32 = 2.6;
-/// The density past which strands burn towards white, and how fast. Down,
-/// whole jets wash out pale; up, only the root and the densest crossings
-/// go white and the body keeps its colour.
+
 const WHITE_FROM: f32 = 1.2;
 const WHITE_GAIN: f32 = 1.2;
-/// How bright the veil, the blurred density, is added back. Up, a soft
-/// glow fills the gaps between strands; down, the gaps go black.
+
 const VEIL: f32 = 0.3;
-/// How long a streak is, in seconds of the particle's motion. Up, fast
-/// particles at the root draw long rays; down, everything is short dashes.
+
 const STREAK: f32 = 0.012;
-/// The place on the ramp a particle's colour is taken at. Up, paler and
-/// brighter; down, deeper and darker. White comes from density instead.
+
 const PARTICLE_RAMP: f32 = 0.9;
-/// Where the draw's fade towards the cube's faces starts and where it's
-/// full, in sides by the mode's norm. Down, the gas and the strands die out
-/// closer in; up, they run towards the frame's edges.
+
 const FADE: (f32, f32) = (0.37, 0.485);
-/// Where bloom starts, in HDR brightness, and how soft the start is. Down,
-/// more of the picture glows; up, only the roots do.
+
 const BLOOM_THRESHOLD: f32 = 0.9;
 const BLOOM_KNEE: f32 = 0.5;
-/// How much bloom is added, at rest and on a pulse's flash. Up, a halo
-/// round every jet; too far and the picture goes misty.
+
 const BLOOM: f32 = 0.06;
 const FLASH_BLOOM: f32 = 0.06;
-/// How hard a full blast flashes against a kick's flash elsewhere. The flash
-/// fades by `FLASH_DECAY` a frame, so it's gone in a fifth of a second. Up,
-/// a blast whites out the frame for its moment; down, it's a kick's flash.
+
 const BLAST_FLASH: f32 = 3.0;
 
-/// How long the matter of a scene that keeps its birth heat takes to follow
-/// its band's colour when the colours change, to 1/e in seconds, on top of
-/// the look's own easing. Up, a track change drifts slowly to its colours;
-/// down, it follows the look's one second.
 const RECOLOUR_EASE: f32 = 2.5;
 
-// Lit smoke, the ink's. Each says what an eye sees change.
-
-/// How quickly ink blocks light, per unit of density. Up, the plumes go
-/// solid and their shadows black; down, they're a tinted fog you see the
-/// ground through.
 const INK_EXTINCTION: f32 = 110.0;
-/// The key light's strength and the ambient's. Up on the key, the lit side
-/// of each plume brightens against its shadow; up on the ambient, the
-/// shadows open up and the plume flattens.
+
 const INK_KEY: f32 = 2.2;
 const INK_AMBIENT: f32 = 0.07;
-/// The ink's lightness before it's lit, in Oklab. Down, the dye is deep
-/// and reads as ink on a pale ground; up, it's pale smoke that needs a dark
-/// one.
+
 const INK_LIGHTNESS: f32 = 0.5;
-/// How fast the particles cover what's behind them, per unit of their
-/// density. Up, the plumes' edges go crisp and solid; down, the grid's soft
-/// volume shows through and the edges blur.
+
 const INK_COVER: f32 = 0.6;
-/// How much more light a plume sends on when it's between the eye and the
-/// light, 0..1. Up, plumes against the light get bright rims; zero, the
-/// light scatters evenly.
+
 const INK_FORWARD: f32 = 0.35;
-/// Where the key light comes from, in the camera's frame: x to the right,
-/// y up, z towards the eye. From the upper left and a little in front, so
-/// each plume's left face is lit and its right side and folds fall into
-/// its own shadow.
+
 const INK_LIGHT: [f32; 3] = [-0.8, 0.55, 0.3];
 
-// The print, how a glowing scene lies on a light theme's ground. The light
-// the scene would give on the dark is turned to pigment: its hue absorbs the
-// rest of the spectrum from the ground, its brightness sets how much, and the
-// hottest of it, which burns white on the dark, burns dark on paper. Each
-// says what an eye sees change.
-
-/// How much a spark weighs in the density image. A particle of gas is far
-/// too faint to see alone and the resolve sinks a thin scatter of them into
-/// the dark; a spark is drawn to show alone, a line a pixel wide at any
-/// size, so its weight is past that knee and doesn't follow the image's
-/// height. Up, each spark is a bright stroke and a shower blazes white;
-/// down, they sink into the gas.
 const SPARK_WEIGHT: f32 = 0.7;
-/// How long a spark's streak is against a particle's at the same speed. Up,
-/// sparks draw long thin rays; down, dashes. At 8 they ran a tenth of the
-/// cube's side and read as scratches.
+
 const SPARK_STREAK: f32 = 2.5;
-/// The place on the ramp a spark's colour is taken at: a little up from its
-/// jet's colour, so it reads hot but keeps its hue instead of white.
+
 const SPARK_RAMP: f32 = 1.0;
-/// How much brighter a kick's wave makes the gas it passes, at full strength
-/// and the middle of Beat Pulse. Up, a ring of light runs down every trail
-/// on a kick; zero, the wave only shoves.
+
 const WAVE_GLOW: f32 = 0.9;
 
-/// How hard the jets' hole bends light: the deflection, in radians, of a
-/// ray grazing a point a side from its centre, so a ray grazing the hole's
-/// rim bends by this over its radius. Up, the gas behind the hole wraps
-/// round its rim in a wider ring and the far side shows through it; down,
-/// the hole is a plain dark disc.
 const LENS: f32 = 0.05;
-/// How bright the gas spiralling down the hole's throat glows, in the colours
-/// of the jets round it. Up, the void fills with dim curling arms falling
-/// in; zero, it's black.
+
 const THROAT: f32 = 0.1;
-/// How bright the photon ring round the hole burns, in its jets' colours,
-/// and how much a kick and the level lift it. Up, a hard bright circle
-/// marks the rim; down, the rim is drawn by the bent gas alone.
+
 const PHOTON_RING: f32 = 0.5;
 const PHOTON_KICK: f32 = 1.5;
-/// How much a mote weighs in the density image, a speck alone, and how much
-/// of its brightness the highs lift. Up on the weight, the dust is a haze;
-/// up on the twinkle, the highs make it sparkle.
+
 const MOTE_WEIGHT: f32 = 0.12;
 const MOTE_TWINKLE: f32 = 2.0;
-/// How far round a hovering pointer the particles light up, as a share of
-/// the picture's height. The glow's strength is the particles' shader's.
+
 const HOVER_REACH: f32 = 0.07;
-/// How long a mote's streak is, in seconds of its motion. Up, the dust draws
-/// lines and round the hole they read as hair; down, specks.
+
 const MOTE_STREAK: f32 = 0.004;
-/// How near the eye the gas fades out, from gone to full, in sides: far
-/// enough that a jet aimed at the camera doesn't smear the frame with the
-/// grid's cells, which close up are wider than a hand.
+
 const NEAR: (f32, f32) = (0.4, 0.62);
-/// How far from the eye inside the volume a pixel's width is measured, for
-/// the shortest streak, in sides: about where the near traces lie.
+
 const INSIDE_PIXEL_AT: f32 = 0.5;
-/// How far apart the copies of the circuit's field lie, in sides: the
-/// volume's own side halved, `circuit.rs`'s `FOLD`.
+
 const CIRCUIT_REPEAT: f32 = crate::circuit::FOLD;
 
-// Depth of field. Each says what an eye sees change.
-
-/// The blur radius of the three out-of-focus layers, as shares of the
-/// picture's height, so a scene blurs alike at any size. A particle between
-/// two radii is shared between their layers. Up on the last, the farthest
-/// and nearest particles melt into wider, fainter discs; down, the blur
-/// stops sooner and the depths flatten.
 const DOF_LAYERS: [f32; 3] = [0.004, 0.011, 0.026];
-/// The blur under which a particle stays wholly sharp, in pixels. Up, a
-/// thicker slab round the focus is untouched; down, even a particle a hair
-/// off it softens.
+
 const DOF_SHARP: f32 = 0.7;
-/// How many working texels a layer's radius may span before the layer is
-/// worked at half the size again. Up, rounder discs at more cost; down, the
-/// blur turns to a plain smear.
+
 const DOF_TEXELS: f32 = 2.5;
-/// The picture height past which depth of field draws lean, in lines: the
-/// sharp particles take their own knee rather than reading every layer's
-/// at each pixel, and the veil comes from the sharp ones alone. At 2160
-/// lines that's about 0.4 ms of the draw back, and the difference shows
-/// only where a faint strand passes from sharp to blurred.
+
 const DOF_LEAN: u32 = 1600;
-/// How long the focus takes to follow what it's on, to 1/e in seconds. Up,
-/// a head racing off leaves the focus behind it for a moment; down, the
-/// focus snaps after every turn.
+
 const FOCUS_EASE: f32 = 0.6;
-/// How long the blur takes to come in or go out, when the setting changes
-/// or a scene with it hands to one without, to 1/e in seconds.
+
 const APERTURE_EASE: f32 = 0.5;
-/// How much the level opens the aperture either side of its middle. Up, a
-/// loud passage visibly deepens the blur round the focus; zero, it holds.
+
 const DOF_BREATHE: f32 = 0.2;
-/// The nearest the focus comes to the eye, in sides, so a subject passing
-/// through the camera doesn't blur the whole frame.
+
 const FOCUS_NEAREST: f32 = 0.05;
 
-// A change of scene. The gas and the particles carry over and the camera
-// glides, which hands most scenes to the next well. A camera that ends up
-// close in or inside the field lands in the old scene's gas, though, and a
-// cut into the field shows its first second of tracks still being laid.
-// Each says what an eye sees change.
-
-/// Into or out of the field: the picture cuts to dark on the change and
-/// comes up over this many seconds while the new scene lays its first
-/// lines. Up, a slow fade from black; down, the half-laid field shows.
 const CHANGE_DIP: f32 = 1.0;
-/// To a camera close in or inside the field: the gas eases in over this
-/// many seconds, and gas near the lens with it, so the old scene's smoke
-/// round the lens never fogs the frame; and the old scene's particles fade
-/// out over the second.
+
 const CHANGE_HAZE: f32 = 4.0;
 const CHANGE_OLD: f32 = 0.8;
 
-// The backdrop. Text sits over it at partial opacity, so the scene there is
-// dimmer and softer: fainter strands over a fuller veil, fewer white-hot
-// cores, little bloom and a flash a third as strong. The ground is left
-// exactly as it is, so the window round the panels still matches it. Each
-// is a multiple of the panel's look; 1 everywhere is the panel's.
-
-/// Multiples of the look, see above.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Calm {
-    /// The particles' weight: down, the strands fade towards the veil.
     particles: f32,
-    /// The veil, the blurred density: up, a soft glow takes the strands'
-    /// place, which reads under text where fine strands flicker.
     veil: f32,
-    /// How fast dense strands burn white.
     white: f32,
-    /// The gas's own glow, and the bloom.
     emission: f32,
     bloom: f32,
-    /// A pulse's flash, everywhere it shows.
     flash: f32,
-    /// The jets' photon ring.
     ring: f32,
-    /// The motes' weight and how much the highs make them twinkle.
     motes: f32,
     twinkle: f32,
-    /// The highs' shimmer and a line's bright tip.
     shimmer: f32,
     tip: f32,
 }
@@ -321,8 +176,6 @@ impl Calm {
     };
 }
 
-/// How a particle's hot root is found: by the sphere's skin, by the
-/// nearest jet, fading in from the nearest jet, or not at all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Roots {
     Sphere = 0,
@@ -331,97 +184,48 @@ enum Roots {
     None = 3,
 }
 
-/// How a mode draws, on top of the shared look above.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Style {
-    /// How bright the sphere burns itself. 0 is the jets' dark sphere.
     orb: f32,
-    /// Lit smoke in place of glowing gas.
     lit: bool,
     roots: Roots,
-    /// How bright the head's core burns. 0 for no core.
     core: f32,
-    /// How much of the light round it the smoke scatters, as a multiple of
-    /// the shared albedo. Down, smoke is dark and only shows against what
-    /// glows behind it.
     albedo: f32,
-    /// Multiples of the particles' weight, the gas's emission, the veil
-    /// and the bloom, and the vignette itself.
     particles: f32,
     emission: f32,
     veil: f32,
     bloom: f32,
     vignette: f32,
-    /// A multiple of how fast dense strands burn towards white.
     white: f32,
-    /// The brightest the particles' light gets however densely they lie, in
-    /// units of their density, or 0 for no limit.
     shoulder: f32,
-    /// The density below which particles fade faster than their count, or
-    /// 0 for the march's own.
     knee: f32,
-    /// The place on the ramp the particles' colour is taken at, as a
-    /// multiple of the shared one.
     ramp: f32,
-    /// A multiple of the orb's hot heart, which goes half towards white.
     heart: f32,
-    /// A mote's weight and its streak, in seconds of its motion: specks
-    /// for dust, or streaks for debris whose fall should read as motion.
     motes: (f32, f32),
-    /// How hard the sphere bends the light passing it, as the deflection
-    /// it gives a ray grazing a point a side from its centre, in radians;
-    /// 0 for none. Bending light, the sphere is a hole: it draws as a void
-    /// with what's behind it smeared round its rim.
     lens: f32,
-    /// On paper: how hard the light's hue soaks out the rest of the ground's
-    /// colour; how much every bit of light darkens it whatever its hue; how
-    /// dark what burns white on the dark goes; how dark the sphere's body
-    /// prints, 0 for not at all; and a multiple of the bloom, which on
-    /// paper is the pigment bleeding into it.
     print: Print,
-    /// Seen from inside a volume that repeats: how far apart the copies
-    /// lie, in sides, each particle drawn at its copy nearest the eye, 0 for
-    /// none; and how far the eye sees, in sides, past which everything has
-    /// faded out, 0 for no limit.
     repeat: f32,
     sight: f32,
-    /// How near the eye the gas fades out, from gone to full, in sides.
     near: (f32, f32),
-    /// Where the fade towards the faces starts and where it's full, in
-    /// sides by the mode's norm.
     fade: (f32, f32),
-    /// How much the highs make the particles shimmer, 0 for not at all.
     shimmer: f32,
-    /// How much brighter the newest particles are, and for how long, in
-    /// seconds: the bright tip of a line still being laid.
     tip: (f32, f32),
-    /// Where the depth of field focuses and how strongly, or none for a
-    /// scene drawn sharp throughout.
     depth: Option<Depth>,
 }
 
-/// A scene's depth of field.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Depth {
     subject: Subject,
-    /// A particle's blur as a share of the picture's height for each unit
-    /// of |1 - focus / depth|: a particle twice as far as the focus blurs by
-    /// half this, one at half the distance by all of it.
     aperture: f32,
 }
 
-/// What the focus sits on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Subject {
-    /// The orb or the head the sim centres on.
     Body,
-    /// The jets, by how loud each is: where the music is happening.
     Jets,
-    /// This far ahead of the eye, in sides.
     Ahead(f32),
 }
 
-/// How a glowing scene prints on a light ground. See [`Style::print`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Print {
     ink: f32,
@@ -432,9 +236,6 @@ struct Print {
 }
 
 impl Print {
-    /// The jets', which the others start from. A dense saturated print with
-    /// dark cores where the roots burn white, and the dark sphere a ball of
-    /// ink in the ground's own deepest shade, so it keeps its darkness.
     const SHARED: Print = Print {
         ink: 2.6,
         grey: 0.12,
@@ -475,10 +276,6 @@ impl Style {
         };
 
         match mode {
-            // The sphere is a hole: it bends what's behind it round its rim
-            // and draws as a void. On paper it's the ground deepened in its
-            // own hue towards the middle, ringed by the pigment its photon
-            // ring prints, never a black disc punched in the page.
             Mode::Jets => Style {
                 lens: LENS,
                 print: Print {
@@ -487,43 +284,21 @@ impl Style {
                 },
                 ..shared
             },
-            // A row of columns of matter, each lit by the heat it left its
-            // source with.
             Mode::Row => Style {
-                // The columns stand on the floor at full light, as the meter's
-                // bars did: matter is born there, so nothing hides its start.
                 roots: Roots::None,
-                // The sources never stop smoking, so the gas's own glow and the
-                // veil would fill the frame with a coloured fog; dimmed, the
-                // smoke reads as strands, dark but where a hit lit it. Up,
-                // the frame fogs over; down, the smoke is strands alone.
                 emission: 0.7,
                 veil: 0.8,
-                // Lighter particles: the smoke is the gas's own soft sheets
-                // with the particles drawing their folds, where at full
-                // weight the particles' grain was the smoke.
                 particles: 0.8,
-                // A lower knee, so the dark smoke off a quiet bar still shows
-                // its strands instead of sinking whole into the dark.
                 knee: 0.3,
                 ..shared
             },
-            // The debris streaks as it spirals in, so the whirl reads even
-            // where the arms have thinned out.
             Mode::Vortex => Style {
                 roots: Roots::Open,
                 motes: (2.5 * MOTE_WEIGHT, 6.0 * MOTE_STREAK),
                 ..shared
             },
-            // Cords of light: each head a white-hot tip, the cord behind it
-            // in its colour, heavy enough that one cord on its own reads as
-            // a line. The shoulder keeps crossing cords in their own colours
-            // instead of burning white where they cross.
             Mode::Ribbons => Style {
                 roots: Roots::Jets,
-                // The focus on the loudest heads, the cords off it softening
-                // into the dark. Up, only the cords at the focus keep their
-                // strands; down, the frame flattens to one plane.
                 depth: Some(Depth {
                     subject: Subject::Jets,
                     aperture: 0.025,
@@ -532,7 +307,6 @@ impl Style {
                 shoulder: 0.9,
                 white: 0.5,
                 bloom: 1.0,
-                // On paper, strokes of dye with the heads' tips the deepest.
                 print: Print {
                     ink: 2.3,
                     bleed: 0.4,
@@ -540,52 +314,26 @@ impl Style {
                 },
                 ..shared
             },
-            // Coils of every band lie edge on at the orb's limb, and summed
-            // as the jets are drawn they burned to one white ring there.
             Mode::Rings => Style {
-                // A dim glass the ribbons are seen across. Up, the strands
-                // in front of it vanish into its face.
                 orb: 0.3,
-                // Its heart dims with it, so it doesn't burn white through
-                // the glass.
                 heart: 0.3,
-                // No white-hot roots: the coils wind over them, so a white
-                // root whitened the whole limb.
                 roots: Roots::None,
-                // Heavy, so a strand that has peeled off still shows. The
-                // shoulder caps how bright piled coils get, so they keep
-                // their hue; up, the limb burns pale again. The knee sinks
-                // the thin scatter between strands into the dark; down, it
-                // reads as haze.
                 particles: 1.6,
                 shoulder: 0.35,
                 knee: 2.0,
-                // Up, the densest crossings go pale; down, never.
                 white: 0.1,
-                // Low on the ramp, so each band is a deep dye; up, the
-                // coils go pastel and run together.
                 ramp: 0.75,
-                // The shared bloom: more turned the limb into a halo.
-                // On paper, softer pigment, so the coils edge on at the
-                // limb print as deep bands rather than one black ring.
                 print: Print {
                     ink: 2.2,
                     core: 1.0,
-                    // The dim glass prints smoky, half inked, so the rings
-                    // read wound round a body and not a hole in the paper.
                     body: 0.55,
                     ..Print::SHARED
                 },
                 ..shared
             },
-            // The head is a point of light dragging its strands: the core
-            // burns, and the trail's particles weigh more since there's one
-            // trail to fill instead of a sphere of jets.
             Mode::Head => Style {
                 roots: Roots::Jets,
                 core: 1.0,
-                // The focus on the head, the trail going soft as it falls
-                // away. Up, the trail melts to a glow behind a sharp head.
                 depth: Some(Depth {
                     subject: Subject::Body,
                     aperture: 0.03,
@@ -593,31 +341,18 @@ impl Style {
                 particles: 1.4,
                 emission: 1.2,
                 bloom: 1.4,
-                // On paper the core is a drop of ink with its colour round
-                // it, and the trail a brush stroke dragged behind.
                 print: Print {
                     bleed: 0.45,
                     ..Print::SHARED
                 },
                 ..shared
             },
-            // Thin bright traces in the dark, seen from among them: the
-            // field round the eye repeats, the far traces fade into it, and
-            // a trace still being laid burns at its head. On paper, fine
-            // ruled lines.
             Mode::Circuit => Style {
                 roots: Roots::None,
-                // A slab of the field a short way ahead of the glide is
-                // sharp, the tracks passing under the eye and the far ones
-                // blurring. Up on the distance, the sharp slab moves off
-                // into the far tracks; up on the aperture, it thins.
                 depth: Some(Depth {
                     subject: Subject::Ahead(0.1),
                     aperture: 0.022,
                 }),
-                // The cube's traces folded into a repeat half its side, so
-                // the field is eight times as dense as the heads alone lay
-                // it; the eye sees just short of where a copy would show.
                 repeat: CIRCUIT_REPEAT,
                 sight: 0.48 * CIRCUIT_REPEAT,
                 near: (0.0, 0.05),
@@ -636,10 +371,6 @@ impl Style {
                 },
                 ..shared
             },
-            // A web of fine strands in the dark: soft, the shoulder keeping
-            // the bands' colours where strands pile up at a node, the knee
-            // sinking the loose scatter, and a lens that softens the near
-            // strands into wide faint glows and keeps the far ones fine.
             Mode::Nebula => Style {
                 roots: Roots::None,
                 depth: Some(Depth {
@@ -653,9 +384,6 @@ impl Style {
                 white: 0.5,
                 bloom: 1.2,
                 veil: 0.6,
-                // The blast's fireball is the gas's own glow: a short hot
-                // core, the flash doing the rest. At 1.4 it hung over the web
-                // as a soft disc for a couple of seconds.
                 emission: 0.8,
                 albedo: 0.25,
                 print: Print {
@@ -665,15 +393,12 @@ impl Style {
                 },
                 ..shared
             },
-            // No glow at all: the ground may be pale, and bloom on a pale
-            // ground is a fog. A lighter vignette, so it stays a ground.
             Mode::Ink => Style {
                 lit: true,
                 roots: Roots::None,
                 particles: 0.8,
                 bloom: 0.0,
                 vignette: 0.15,
-                // The plumes have the volume nearly to its faces.
                 fade: (0.42, 0.49),
                 ..shared
             },
@@ -733,7 +458,6 @@ struct Params {
     bands: [[f32; 4]; MAX_EMITTERS],
 }
 
-/// A 2D image a pass writes and later passes sample.
 struct Image {
     _texture: wgpu::Texture,
     view: wgpu::TextureView,
@@ -754,7 +478,6 @@ impl Image {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: HDR,
-            // A render target too, for the particles' density.
             usage: wgpu::TextureUsages::STORAGE_BINDING
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -771,7 +494,6 @@ impl Image {
     }
 }
 
-/// One compute dispatch, recorded in a pass of its own.
 struct Step<'a> {
     label: &'static str,
     pipeline: &'a wgpu::ComputePipeline,
@@ -779,13 +501,10 @@ struct Step<'a> {
     groups: [u32; 3],
 }
 
-/// Workgroups of 8x8 over an image.
 fn tiles(width: u32, height: u32) -> [u32; 3] {
     [width.div_ceil(8), height.div_ceil(8), 1]
 }
 
-/// The bloom chain's sizes: each half the last, flooring at one texel, and
-/// ending early once a level is a single texel.
 fn bloom_sizes(width: u32, height: u32) -> Vec<(u32, u32)> {
     let mut sizes = Vec::with_capacity(BLOOM_LEVELS);
     let (mut w, mut h) = (width, height);
@@ -800,8 +519,6 @@ fn bloom_sizes(width: u32, height: u32) -> Vec<(u32, u32)> {
     sizes
 }
 
-/// The jets the draw shows until it's told others: the jets mode's, at
-/// rest, in the own spectrum.
 fn default_emitters() -> Vec<Emitter> {
     let moment = Moment {
         radius: SPHERE_RADIUS,
@@ -821,12 +538,8 @@ fn default_emitters() -> Vec<Emitter> {
         .collect()
 }
 
-/// The compute pipelines and the particles' render pipeline. They don't
-/// depend on the output's size, so a resize keeps them.
 struct Pipelines {
     light: wgpu::ComputePipeline,
-    /// The light volume's pass for lit smoke: shadows towards the key light
-    /// in place of the jets' coloured light.
     shadow: wgpu::ComputePipeline,
     march: wgpu::ComputePipeline,
     prefilter: wgpu::ComputePipeline,
@@ -838,9 +551,6 @@ struct Pipelines {
     motes: wgpu::RenderPipeline,
     veil_across: wgpu::ComputePipeline,
     veil_down: wgpu::ComputePipeline,
-    /// With depth of field: the particles, sparks and motes into the four
-    /// layers at once, each layer's resolve and blur, near, mid and far,
-    /// and the veil's first step over every layer.
     particles_layered: wgpu::RenderPipeline,
     sparks_layered: wgpu::RenderPipeline,
     motes_layered: wgpu::RenderPipeline,
@@ -850,19 +560,11 @@ struct Pipelines {
     veil_sum: wgpu::ComputePipeline,
 }
 
-/// The images depth of field draws through, at the output's size, and the
-/// groups that name them. Made the first time a scene draws with it, and
-/// kept from then on at whatever size the draw takes.
 struct Layers {
-    /// The near, mid and far layers' density at the output's size; the
-    /// sharp layer is the plain draw's density image.
     density: [Image; 3],
-    /// Each layer's light at the near layer's working size; the middle and
-    /// far layers' taken down to their own; and each blurred at its own.
     fine: [Image; 3],
     coarse: [Image; 2],
     blurred: [Image; 3],
-    /// Each layer's working size: how many pixels a side to a texel.
     scales: [u32; 3],
     resolve_group: wgpu::BindGroup,
     shrink_groups: [wgpu::BindGroup; 2],
@@ -929,8 +631,7 @@ impl Layers {
                 ],
             )
         });
-        // The near layer blurs from its light as resolved; the others from
-        // theirs taken down.
+
         let sources = [&fine[0], &coarse[0], &coarse[1]];
         let blur_groups = std::array::from_fn(|k| {
             bind_at(
@@ -969,10 +670,6 @@ impl Layers {
     }
 }
 
-/// How many pixels a side each depth-of-field layer is worked at per texel
-/// in a picture `height` pixels tall: the largest power of two that keeps
-/// the layer's radius at least [`DOF_TEXELS`] texels, and never the whole
-/// size, since a disc a few pixels wide shows no shape to lose.
 fn layer_scales(height: u32) -> [u32; 3] {
     DOF_LAYERS.map(|share| {
         let texels = share * height as f32 / DOF_TEXELS;
@@ -984,9 +681,6 @@ fn layer_scales(height: u32) -> [u32; 3] {
     })
 }
 
-/// A bind group for group 0 of `pipeline`, with each resource at the
-/// binding it names: the depth of field's passes share one source, each
-/// pass binding only its own.
 fn bind_at(
     gpu: &Gpu,
     pipeline: &wgpu::ComputePipeline,
@@ -1007,35 +701,23 @@ fn bind_at(
     })
 }
 
-/// Everything the draw keeps at the output's size: the images each pass
-/// writes and the bind groups that name them. None of it carries anything
-/// from one frame to the next, the density starting from clear and every
-/// other image written whole, so a resize swaps all of it for a new set and
-/// the next frame draws as if it had always been that size.
 struct Targets {
     output: Output,
     hdr: Image,
     down: Vec<Image>,
     up: Vec<Image>,
-    /// The particles' density at the output's size, its half and quarter,
-    /// and the quarter blurred across and then down, which is the veil.
     density: Image,
     density_half: Image,
     density_quarter: Image,
     veil_across: Image,
     veil: Image,
 
-    /// The bloom chain and post pass bind only images made here, so their
-    /// groups are made with them.
     prefilter_group: wgpu::BindGroup,
     down_groups: Vec<wgpu::BindGroup>,
     up_groups: Vec<wgpu::BindGroup>,
     post_group: wgpu::BindGroup,
     veil_groups: [wgpu::BindGroup; 4],
-    /// The post pass writing into an image lent from outside, rox's GPU
-    /// texture, in place of `output`.
     lent_group: Option<wgpu::BindGroup>,
-    /// Depth of field's images, once a scene has drawn with it.
     layers: Option<Layers>,
 }
 
@@ -1055,8 +737,7 @@ impl Targets {
             .into_iter()
             .map(|(w, h)| Image::new(gpu, "draw bloom down", w, h))
             .collect();
-        // up[i] is down[i] with everything smaller added, so the smallest
-        // level has none.
+
         let up: Vec<Image> = down[..down.len() - 1]
             .iter()
             .map(|level| Image::new(gpu, "draw bloom up", level.width, level.height))
@@ -1071,8 +752,7 @@ impl Targets {
         let veil = Image::new(gpu, "draw veil", quarter_w, quarter_h);
 
         let view = wgpu::BindingResource::TextureView;
-        // The density goes down by the bloom's own unweighted downsample,
-        // then is blurred across and down at a quarter of the size.
+
         let chain = |pipeline: &wgpu::ComputePipeline, from: &Image, to: &Image| {
             gpu.bind(
                 pipeline,
@@ -1140,10 +820,6 @@ impl Targets {
             })
             .collect();
 
-        // The post pass reads the HDR image and the bloom's top level and
-        // writes the output, or the lent image when there is one. It writes
-        // only the output's size, so a lent image larger than that has its
-        // top-left corner drawn and the rest left alone.
         let bloom = up.first().unwrap_or(&down[0]);
         let post = |into: &wgpu::TextureView| {
             gpu.bind(
@@ -1191,84 +867,53 @@ pub struct Render {
     _light_texture: wgpu::Texture,
     light: wgpu::TextureView,
     targets: Targets,
-    /// The image lent from outside, kept so a resize can bind it again.
     lent: Option<wgpu::TextureView>,
 
-    /// GPU timestamps at the first pass's start and the last pass's end,
-    /// when the device has them.
     timer: Option<Timer>,
 
-    /// What `set_emitters` last gave.
     emitters: Vec<Emitter>,
     radius: f32,
     fade: f32,
     style: Style,
     focus: Option<Focus>,
     look: Look,
-    /// Whether the draw is held, and the uniform it holds once it has one.
     holding: bool,
     held: Option<Params>,
     frame: u32,
     clock: f32,
     flash: f32,
     level: f32,
-    /// The kicks travelling down the trails, as the sim gives them, where
-    /// its ring of particles stands, and how many steps it runs.
     waves: [[f32; 4]; 2],
     ring: u32,
     lifetime: u32,
-    /// Whether any spark may be in flight to draw.
     sparks: bool,
-    /// Whether the scene has motes to draw.
     motes: bool,
-    /// The pointer's hand, for the glow round a hovering pointer.
     touch: crate::hand::Touch,
-    /// How the scene's matter keeps its birth heat and its bands' hits, as
-    /// [`crate::sim::Sim::glow`] gives them, and whether the sim holds its
-    /// particles through a pause, when their age no longer says when they
-    /// were laid.
     burn: Option<(crate::glow::Glow, Vec<[f32; 4]>)>,
     resting: bool,
-    /// A blast's flash, the strength of the blasts set off this step.
     blast: f32,
-    /// Each jet's band's colour now as the sim has it, and as the draw
-    /// carries old matter over to it, eased, both as Oklab's a and b.
     bands_to: [[f32; 2]; MAX_EMITTERS],
     bands: [[f32; 2]; MAX_EMITTERS],
 
-    /// The Depth of Field setting's strength, 0 for off; the focus's
-    /// distance along the line of sight, eased after what it's on; and the
-    /// aperture as it eases in and out.
     depth: f32,
     focus_depth: f32,
     aperture: f32,
-    /// A one-pixel image the march binds in place of depth of field's when
-    /// it's off.
     blank: Image,
-    /// The scene drawn, and the change into it while it eases.
     mode: Mode,
     change: Option<Change>,
-    /// The look's multiples: the panel's, or the backdrop's calmer one.
     calm: Calm,
 }
 
-/// A change of scene while the draw eases through it: seconds since, and
-/// how long the dip to dark, the gas's return and the old particles' fade
-/// each take, 0 for none.
 #[derive(Clone, Copy, Debug)]
 struct Change {
     since: f32,
     dip: f32,
     haze: f32,
     old: f32,
-    /// How near the eye the last scene let gas show, which the new
-    /// scene's eases to as the gas comes back.
     near: (f32, f32),
 }
 
 impl Change {
-    /// How far through a part taking `seconds` the change is, eased, 1 for
-    /// a part it doesn't have.
     fn through(&self, seconds: f32) -> f32 {
         if seconds <= 0.0 {
             return 1.0;
@@ -1284,7 +929,6 @@ impl Change {
 
 impl Render {
     pub fn new(gpu: &Gpu, width: u32, height: u32) -> Render {
-        // The grid's cell size goes in as a constant, so the shaders follow N.
         let common = format!(
             "const CELL: f32 = {CELL:?};\n{}",
             include_str!("shaders/draw_common.wgsl")
@@ -1295,7 +939,7 @@ impl Render {
         let bloom_source = shader(include_str!("shaders/draw_bloom.wgsl"));
         let post_source = shader(include_str!("shaders/draw_post.wgsl"));
         let dof_source = shader(include_str!("shaders/draw_dof.wgsl"));
-        // The veil needs nothing in common, not even the uniform.
+
         let veil_source = include_str!("shaders/draw_veil.wgsl");
 
         let pipes = Pipelines {
@@ -1429,32 +1073,20 @@ impl Render {
         }
     }
 
-    /// Draws the backdrop's calmer look, or the panel's, from the next
-    /// frame on.
     pub fn set_calm(&mut self, on: bool) {
         self.calm = if on { Calm::BACKDROP } else { Calm::PANEL };
     }
 
-    /// The size the draw writes, width then height.
     pub fn size(&self) -> (u32, u32) {
         (self.targets.output.width, self.targets.output.height)
     }
 
-    /// Draws at `width` by `height` from the next frame on. The images at
-    /// the old size go and a set at the new one takes their place; the
-    /// pipelines, the light volume and everything the draw has eased stay,
-    /// so the frame after a resize carries on from the one before it. The
-    /// same size again changes nothing.
     pub fn resize(&mut self, width: u32, height: u32) {
         let (width, height) = (width.max(1), height.max(1));
         if self.size() == (width, height) {
             return;
         }
 
-        // The old images go before the new ones are made, so the new ones
-        // can take their memory instead of adding to it. A one-pixel set
-        // stands in meanwhile. The renderer waits for every frame, so the
-        // poll finds the old set unused and frees it there and then.
         let layered = self.targets.layers.is_some();
         let make = |size, layered| {
             Targets::new(
@@ -1471,24 +1103,18 @@ impl Render {
         let _ = self.gpu.device.poll(wgpu::PollType::Poll);
         self.targets = make((width, height), layered);
 
-        // A held draw keeps its uniform, which names the old size.
         if let Some(held) = &mut self.held {
             held.size = [width, height];
         }
     }
 
-    /// The jets the vents and their light are drawn from. Holds until the
-    /// next call; past [`MAX_EMITTERS`] they're dropped.
     pub fn set_emitters(&mut self, emitters: &[Emitter]) {
         self.emitters.clear();
         self.emitters
             .extend(emitters.iter().take(MAX_EMITTERS).copied());
     }
 
-    /// Draws the mode's scene: its sphere, if it has one, and the shape
-    /// everything fades out on.
     pub fn set_mode(&mut self, mode: Mode) {
-        // Before the first frame there's nothing to change from.
         if mode != self.mode && self.frame > 0 {
             let (from, to) = (self.mode.view(), mode.view());
             let inside = from == View::Inside || to == View::Inside;
@@ -1507,15 +1133,10 @@ impl Render {
         self.style = Style::of(mode);
     }
 
-    /// The orb or the head the scene centres on, for the modes that have
-    /// one. Holds until the next call.
     pub fn set_focus(&mut self, focus: Option<Focus>) {
         self.focus = focus;
     }
 
-    /// Everything the draw takes from the sim's last step: its jets, what
-    /// it centres on, the kicks travelling down its trails and whether it
-    /// has sparks in flight.
     pub fn follow(&mut self, sim: &crate::sim::Sim) {
         self.set_emitters(sim.emitters());
         self.set_focus(sim.focus());
@@ -1529,24 +1150,16 @@ impl Render {
         self.bands_to = sim.bands_now();
     }
 
-    /// The kicks travelling down the trails as [`crate::sim::Sim::waves`]
-    /// gives them, where the sim's ring of particles stands this step, and
-    /// how many steps a particle lives, so the draw can tell each particle's
-    /// age and light the ones a wave is passing.
     pub fn set_waves(&mut self, waves: [[f32; 4]; 2], ring: u32, lifetime: u32) {
         self.waves = waves;
         self.ring = ring;
         self.lifetime = lifetime.max(1);
     }
 
-    /// Whether any spark may be in flight, so the draw adds them or skips
-    /// their pass.
     pub fn set_sparks(&mut self, flying: bool) {
         self.sparks = flying;
     }
 
-    /// Holds the draw on its last frame, grain and all, so every draw from
-    /// here writes the same pixels, or lets it move on again.
     pub fn hold(&mut self, on: bool) {
         if !on {
             self.held = None;
@@ -1554,16 +1167,10 @@ impl Render {
         self.holding = on;
     }
 
-    /// The colours to draw with from the next frame on.
     pub fn set_look(&mut self, look: &Look) {
         self.look = *look;
     }
 
-    /// Has the post pass write into `view` in place of the image read
-    /// back, from [`Render::record_lent`]. `view` is an `Rgba8Unorm`
-    /// storage view at least the output's size: the draw fills its
-    /// top-left corner at the output's size, whatever that is after a
-    /// resize.
     pub fn lend(&mut self, view: &wgpu::TextureView) {
         self.lent = Some(view.clone());
         self.targets = Targets::new(
@@ -1577,9 +1184,6 @@ impl Render {
         );
     }
 
-    /// How strongly the scenes that have depth of field blur what's off
-    /// their focus, from the Depth of Field setting: 0 for off, 1 as each
-    /// scene is tuned. The blur eases to it over half a second.
     pub fn set_depth(&mut self, strength: f32) {
         self.depth = if strength.is_finite() {
             strength.max(0.0)
@@ -1588,14 +1192,10 @@ impl Render {
         };
     }
 
-    /// Whether this frame draws with depth of field: the scene has it, the
-    /// setting is on or still easing out, and the images are made.
     fn layered(&self) -> bool {
         self.aperture > 0.0 && self.targets.layers.is_some()
     }
 
-    /// Makes depth of field's images, the first time a frame needs them.
-    /// The rest of the set is made again with them, as a resize does.
     fn make_layers(&mut self) {
         if self.targets.layers.is_some() {
             return;
@@ -1613,8 +1213,6 @@ impl Render {
         log::info!("depth of field's images made at {}x{}", size.0, size.1);
     }
 
-    /// Draws the frame and submits it with its copy into the readback
-    /// buffer, which it returns. The buffer is ready once the GPU is done.
     pub fn draw(&mut self, fields: &Fields, drive: &Drive, camera: &Camera) -> &wgpu::Buffer {
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         self.record(&mut encoder, fields, drive, camera);
@@ -1624,14 +1222,10 @@ impl Render {
         &self.targets.output.buffer
     }
 
-    /// The final rgba8 image, sRGB-encoded, which a window can show in
-    /// place of reading it back.
     pub fn image(&self) -> &wgpu::TextureView {
         &self.targets.output.view
     }
 
-    /// Records the frame's passes into `encoder`, ending with the final
-    /// image written and nothing read back.
     pub fn record(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -1642,8 +1236,6 @@ impl Render {
         self.record_to(encoder, fields, drive, camera, false);
     }
 
-    /// Records the frame's passes with the last one writing the image
-    /// [`Render::lend`] was given. Without one it writes the output image.
     pub fn record_lent(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -1677,8 +1269,6 @@ impl Render {
             .queue
             .write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
 
-        // The smoke's front volume swaps every step, so these two groups
-        // are made each frame.
         let smoke = &fields.smoke.read().view;
         let view = wgpu::BindingResource::TextureView;
         let sampler = wgpu::BindingResource::Sampler(&self.filtered);
@@ -1692,7 +1282,7 @@ impl Render {
                 view(&self.light),
             ],
         );
-        // Without depth of field the march reads blank images in its place.
+
         let blank = &self.blank;
         let (layers, blurred): ([&Image; 3], [&Image; 3]) = match &self.targets.layers {
             Some(layers) if self.layered() => (
@@ -1818,7 +1408,7 @@ impl Render {
             Some(group) if lent => group,
             _ => &self.targets.post_group,
         };
-        // The particles go first: the veil and the march read their density.
+
         self.draw_particles(
             encoder,
             &particle_group,
@@ -1853,7 +1443,6 @@ impl Render {
         }
     }
 
-    /// The light volume's pass for the mode's style.
     fn light(&self) -> &wgpu::ComputePipeline {
         if self.style.lit {
             &self.pipes.shadow
@@ -1862,8 +1451,6 @@ impl Render {
         }
     }
 
-    /// The particles as lines, two vertices each, added into the density
-    /// image from clear. The draw's first pass, so its start is the draw's.
     fn draw_particles(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -1879,8 +1466,7 @@ impl Render {
                 beginning_of_pass_write_index: Some(0),
                 end_of_pass_write_index: Some(2),
             });
-        // With depth of field each particle goes into the sharp image and
-        // the three blurred layers at once, by its share of each.
+
         fn attach(view: &wgpu::TextureView) -> Option<wgpu::RenderPassColorAttachment<'_>> {
             Some(wgpu::RenderPassColorAttachment {
                 view,
@@ -1929,15 +1515,10 @@ impl Render {
         }
     }
 
-    /// The last frame's draw on the GPU in milliseconds, from the first
-    /// pass's start to the last pass's end. Waits for the GPU. `None` when
-    /// the device has no timestamp queries.
     pub fn timing(&self) -> Option<f64> {
         self.timings().map(|(draw, _)| draw)
     }
 
-    /// The last frame's whole draw and its particle pass alone, in
-    /// milliseconds. Waits for the GPU.
     pub fn timings(&self) -> Option<(f64, f64)> {
         let timer = self.timer.as_ref()?;
         let bytes = crate::sim::map(&self.gpu, &timer.read)?;
@@ -1947,8 +1528,6 @@ impl Render {
         Some((ms(ticks[0], ticks[1]), ms(ticks[0], ticks[2])))
     }
 
-    /// The compute passes in order: the veil, light, march, the bloom chain
-    /// down and up, post.
     fn steps<'a>(
         &'a self,
         light_group: &'a wgpu::BindGroup,
@@ -1982,9 +1561,6 @@ impl Render {
             })
             .collect();
 
-        // With depth of field the veil starts from every layer's density,
-        // and each blurred layer is resolved and spread before the march
-        // adds it.
         let lean = self.targets.output.height > DOF_LEAN;
         if let Some(layers) = self.targets.layers.as_ref().filter(|_| layered) {
             if !lean {
@@ -2052,7 +1628,6 @@ impl Render {
             });
         }
 
-        // Smallest first: each level up adds the one below it.
         for (group, level) in self.targets.up_groups.iter().zip(&self.targets.up).rev() {
             steps.push(Step {
                 label: "bloom up",
@@ -2071,17 +1646,10 @@ impl Render {
         steps
     }
 
-    /// Moves the draw's own state on by a frame and turns the drive into
-    /// the passes' uniform.
     fn advance(&mut self, drive: &Drive, camera: &Camera) -> Params {
         self.frame = self.frame.wrapping_add(1);
         self.clock += FRAME;
 
-        // A pulse flashes at once and fades over a few frames. The level
-        // rises fast and falls slower.
-        // In the nebula only a blast flashes, and harder, its bloom a short
-        // flare at the instant it goes off; the scene's kicks set nothing off
-        // on their own.
         let pulse = if self.mode == Mode::Nebula {
             (self.blast * BLAST_FLASH).clamp(0.0, BLAST_FLASH)
         } else {
@@ -2089,9 +1657,6 @@ impl Render {
         };
         self.flash = (self.flash * FLASH_DECAY).max(pulse);
 
-        // Old matter takes a new cover's colours over a few seconds, on top
-        // of the look's own second of easing, so a track change never
-        // pops the web or the scaffold to new colours.
         let ease = 1.0 - (-FRAME / RECOLOUR_EASE).exp();
         for (now, to) in self.bands.iter_mut().zip(&self.bands_to) {
             now[0] += (to[0] - now[0]) * ease;
@@ -2104,8 +1669,6 @@ impl Render {
         let flash = self.flash * calm.flash;
         let high = drive.high.clamp(0.0, 1.0);
 
-        // The phase turns the sphere's threads, and the clock keeps them
-        // moving slowly when nothing plays.
         let spin = drive.phase * 0.6 + self.clock * 0.12;
 
         let mut emitters = [[0.0; 4]; MAX_EMITTERS];
@@ -2115,8 +1678,6 @@ impl Render {
             colours[i] = emitter.colour.extend(0.0).to_array();
         }
 
-        // The streaks fill in the same at any size: a line's pixels grow
-        // with the height and the lines per pixel fall with its square.
         let height = self.targets.output.height as f32;
         let lines = (height / 1080.0).clamp(0.25, 2.0);
         let reach = if camera.inside() {
@@ -2137,8 +1698,6 @@ impl Render {
             None => ([0.0; 4], [0.0; 4]),
         };
 
-        // The key light turns with the camera, so the plumes are always lit
-        // from the same side of the picture.
         let forward = (camera.target - camera.eye).normalize_or(Vec3::NEG_Z);
         let right = forward.cross(camera.up).normalize_or(Vec3::X);
         let up = right.cross(forward);
@@ -2150,9 +1709,6 @@ impl Render {
             EXTINCTION
         };
 
-        // Depth of field: the aperture eases in and out with the setting
-        // and the scene, and the focus eases after what the scene is about,
-        // carrying on from the last scene's across a change.
         let ease = |tau: f32| 1.0 - (-FRAME / tau).exp();
         let wanted = match style.depth {
             Some(depth) if !style.lit => depth.aperture * self.depth,
@@ -2171,8 +1727,6 @@ impl Render {
         }
         let breath = 1.0 + DOF_BREATHE * (self.level - 0.5);
 
-        // A change of scene easing through: the dip, the gas, and the old
-        // particles' fade, as [seconds since, seconds to fade over].
         if let Some(change) = &mut self.change {
             change.since += FRAME;
         }
@@ -2249,7 +1803,6 @@ impl Render {
             key: key.extend(INK_KEY).to_array(),
             ink: [INK_AMBIENT, INK_LIGHTNESS, INK_COVER, INK_FORWARD],
             strands: [style.shoulder, style.knee, style.heart, 0.0],
-            // The ink is lit smoke on its own ground and never prints.
             ground: self
                 .look
                 .ground
@@ -2293,8 +1846,6 @@ impl Render {
                 HOVER_REACH,
             ],
             space: [style.repeat, style.sight, near.0, near.1],
-            // A held particle's age goes round with the ring, so a line's
-            // burning tip would flash along every old trace in a pause.
             extra: [
                 style.shimmer * calm.shimmer * high,
                 if self.resting {
@@ -2343,8 +1894,6 @@ impl Render {
         }
     }
 
-    /// `params` with each depth-of-field layer's working size, or with the
-    /// depth of field off where its images aren't made.
     fn with_scales(&self, mut params: Params) -> Params {
         match &self.targets.layers {
             Some(layers) if params.dof[3] > 0.0 => {
@@ -2359,12 +1908,9 @@ impl Render {
         params
     }
 
-    /// How far along the line of sight the scene's subject lies, in sides.
     fn subject_depth(&self, subject: Subject, camera: &Camera, forward: Vec3) -> f32 {
         let point = match subject {
             Subject::Body => self.focus.map_or(camera.target, |focus| focus.centre),
-            // Weighted by the square of each jet's energy, so the loud ones
-            // pull the focus and a hush leaves it where the quiet ones are.
             Subject::Jets => {
                 let (sum, weight) =
                     self.emitters
@@ -2385,8 +1931,6 @@ impl Render {
     }
 }
 
-/// The particles' pipeline: lines from a storage buffer, no vertex buffers,
-/// added into the HDR image.
 fn particle_pipeline(gpu: &Gpu, source: &str, entry: &str) -> wgpu::RenderPipeline {
     let module = gpu
         .device
@@ -2434,8 +1978,6 @@ fn particle_pipeline(gpu: &Gpu, source: &str, entry: &str) -> wgpu::RenderPipeli
         })
 }
 
-/// The particles' pipeline for depth of field: the same lines, added into
-/// the sharp image and the three blurred layers at once.
 fn layered_pipeline(gpu: &Gpu, source: &str, entry: &str) -> wgpu::RenderPipeline {
     let module = gpu
         .device
@@ -2484,11 +2026,8 @@ fn layered_pipeline(gpu: &Gpu, source: &str, entry: &str) -> wgpu::RenderPipelin
         })
 }
 
-/// The draw's timestamps: its start, which is the particle pass's, its
-/// end, and the particle pass's end.
 const QUERIES: u32 = 3;
 
-/// The draw's timestamps and the buffers they're read back through.
 struct Timer {
     set: wgpu::QuerySet,
     resolve: wgpu::Buffer,
@@ -2556,7 +2095,6 @@ mod tests {
         ((exponent.min(30) as u16) << 10) | ((bits >> 13) & 0x3ff) as u16
     }
 
-    /// A shell of smoke round the sphere, hot and orange on one side.
     fn known_field(gpu: &Gpu, fields: &Fields) {
         let mut texels = Vec::with_capacity((N * N * N * 4) as usize);
         for z in 0..N {
@@ -2610,8 +2148,6 @@ mod tests {
 
     #[test]
     fn every_mode_draws_a_known_field_lit_and_opaque() {
-        // One draw switched through every mode, each with its own look and
-        // what it centres on, as a mode changed while Ember runs would be.
         let (gpu, _) = Gpu::new().expect("this test needs a GPU");
         let fields = Fields::new(&gpu);
         known_field(&gpu, &fields);
@@ -2621,7 +2157,7 @@ mod tests {
 
         for mode in Mode::ALL {
             render.set_mode(mode);
-            // How a change eases the gas and the light in is its own test.
+
             render.change = None;
             render.set_look(&Look::own(mode));
             camera.set_view(mode.view());
@@ -2655,9 +2191,7 @@ mod tests {
                 .filter(|p| p[..3].iter().all(|&c| c == 255))
                 .count();
             let total = (width * height) as usize;
-            // The circuit draws its field from its particles alone, and seen
-            // from inside it a known field of gas round the middle is mostly
-            // past how far its eye sees.
+
             if mode != Mode::Circuit {
                 assert!(
                     lit > total / 50,
@@ -2691,9 +2225,6 @@ mod tests {
 
     #[test]
     fn depth_of_field_draws_every_scene_and_leaves_those_without_it_alone() {
-        // The same draws with the setting off and on, switched through every
-        // scene: a scene without depth of field writes the same pixels, and
-        // one with it still draws lit and opaque, resized partway.
         let (gpu, _) = Gpu::new().expect("this test needs a GPU");
         let fields = Fields::new(&gpu);
         known_field(&gpu, &fields);
@@ -2751,8 +2282,6 @@ mod tests {
         assert!(emission(&first) < 0.1 * emission(&before));
         assert!(first.change[1] > 0.0, "the old particles fade");
 
-        // A second on the light is back; four on the gas too, and the
-        // change is over.
         let mut last = first;
         for _ in 0..60 {
             last = render.advance(&drive, &camera);
@@ -2763,7 +2292,6 @@ mod tests {
         }
         assert!(render.change.is_none() && last.change[1] == 0.0);
 
-        // A change between two outside views leaves the light alone.
         render.set_mode(Mode::Rings);
         render.set_mode(Mode::Vortex);
         let after = render.advance(&drive, &camera);
@@ -2782,7 +2310,6 @@ mod tests {
             ..Drive::default()
         };
 
-        // A width whose rows pad in the readback, then back to the first.
         for (width, height) in [(320, 180), (200, 120), (320, 180)] {
             render.resize(width, height);
             camera.set_aspect(width as f32 / height as f32);

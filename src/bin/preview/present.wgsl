@@ -1,6 +1,4 @@
-// Shows the draw's final image in the window. The image already holds
-// sRGB-encoded values, so it's drawn to a view without the sRGB curve and
-// the values pass through as they are.
+// The image is already sRGB-encoded, so it's drawn to a view without the sRGB curve.
 
 @group(0) @binding(0) var image: texture_2d<f32>;
 @group(0) @binding(1) var nearest: sampler;
@@ -10,7 +8,6 @@ struct Out {
     @location(0) uv: vec2<f32>,
 }
 
-// One triangle over the whole window.
 @vertex
 fn vs(@builtin(vertex_index) i: u32) -> Out {
     let uv = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));

@@ -1,27 +1,3 @@
-//! Ember: a renderer for rox's render targets that simulates jets of glowing
-//! gas on the GPU and draws them, driven by the music's signals. rox starts
-//! it once per target, lends it a frame block, and sends it lines on stdin.
-//! The contract is rox's renderers guide,
-//! `docs/03-implementation/11-renderers.md`.
-//!
-//! The loop steps on Ember's own 60 Hz clock: the simulation, the draw, then
-//! the announce line. On Linux, when rox lends a GPU texture, the draw's
-//! last pass writes straight into it and the line is `t <n>`. Otherwise the
-//! frame is read back into rox's slot and announced as `f <n> <slot>`. A
-//! renderer that stops publishing stops getting signals, so it publishes
-//! whenever it isn't paused. stderr goes to rox's log a line at a time.
-//!
-//! When rox lends the spectrum, each step reads its newest whole write
-//! before the drive is taken, and every jet follows its own slice of it.
-//!
-//! The manifest says Ember resizes, so rox makes the mapping and the texture
-//! at the target's ceiling, `frames` in hello, and says the size to draw at:
-//! in hello, then on a `size` line when the box settles at another. The draw
-//! makes its images again at the new size and the simulation carries on. A
-//! slot's size words say each frame's size and a texture frame is announced
-//! `t <n> <w> <h>`. The target's settings come in hello and on `settings`
-//! lines, and move the scene on the next step.
-
 use std::io::Write;
 use std::time::{Duration, Instant};
 
@@ -46,7 +22,6 @@ use roxr_ember::wire::{Flow, Hello, Host, Size, Wire};
 #[cfg(all(unix, not(target_vendor = "apple")))]
 use roxr_ember::shared_texture::Lent;
 
-/// Where there's no Vulkan import, nothing is ever lent.
 #[cfg(not(all(unix, not(target_vendor = "apple"))))]
 enum Lent {}
 
@@ -61,16 +36,10 @@ impl Lent {
     }
 }
 
-/// Steps a second, off Ember's own clock.
 const RATE: u32 = 60;
 
-/// How often the timing line goes to the log.
 const REPORT: Duration = Duration::from_secs(10);
 
-/// As a backdrop, how hard the music moves the scene and pulses through the
-/// gas, against the target's own settings: text sits over the picture, so
-/// it moves less. Down, the backdrop is all but still; at 1, as busy as a
-/// panel.
 const CALM_RESPONSE: f32 = 0.7;
 const CALM_BEAT: f32 = 0.5;
 
@@ -87,22 +56,16 @@ fn main() {
 fn run() -> Result<(), String> {
     let started = Instant::now();
 
-    // The mapping's size. For a renderer that resizes it's the most a frame
-    // can be, and hello says the size to draw at.
     let mapping = (
         env_number("ROX_FRAMES_WIDTH")?,
         env_number("ROX_FRAMES_HEIGHT")?,
     );
 
-    // The reader starts first: rox writes hello as soon as the process runs.
-    // hello comes before the device, since a lent texture's UUIDs say which
-    // device to draw on.
     let wire = Wire::stdin();
     let hello = wire.hello(Duration::from_secs(10))?;
 
     let heard = started.elapsed();
 
-    // The texture is made at the mapping's size too.
     let (gpu, name, lent) = open(&hello, mapping.0, mapping.1)?;
     log::info!("{name}");
     let opened = started.elapsed();
@@ -138,13 +101,10 @@ fn run() -> Result<(), String> {
             return Ok(());
         }
 
-        // Back from a pause, the clock starts again from now instead of
-        // racing to catch up.
         let now = Instant::now();
         if was_paused {
             due = now;
-            // The timing line's span starts again too: one that ran across
-            // a pause logged a minute hidden as 5 frames a second.
+
             ember.tally = Tally::new();
         }
 
@@ -154,9 +114,6 @@ fn run() -> Result<(), String> {
             .and_then(|_| stdout.flush())
             .map_err(|e| format!("stdout: {e}"))?;
 
-        // How long the start took, once: the pipelines compile on the first
-        // start into the driver's cache in Ember's cache folder, and a start
-        // after that should find them there.
         if ember.n == 1 {
             let ms = |d: Duration| d.as_secs_f64() * 1e3;
             log::info!(
@@ -172,9 +129,6 @@ fn run() -> Result<(), String> {
     }
 }
 
-/// One target's scene, from rox's lines to the frame it announces: the
-/// simulation, the draw, the camera and the colours, the frame paths, and
-/// the size and settings rox last told it.
 struct Ember {
     gpu: Gpu,
     wire: Wire,
@@ -187,29 +141,17 @@ struct Ember {
     sim: Sim,
     render: Render,
     camera: Camera,
-    /// The pointer's hand in the gas, while rox sends the pointer.
     hand: Hand,
-    /// The Scene setting's Auto: what it shows and when it moves on. It
-    /// hears the music only while the setting is Auto.
     auto: Auto,
-    /// The playing position last heard, and whether a cover line has come
-    /// yet: after the first, each one is a new track.
     position: f32,
     covered: bool,
 
-    /// The settings rox sent and the environment's overrides, and what the
-    /// scene was last put in.
     chosen: Chosen,
     settings: Settings,
-    /// The size to draw at, and the mapping's, which holds it.
     size: (u32, u32),
     mapping: (u32, u32),
-    /// Whether rox sent `frames`, which says it knows Ember resizes: then
-    /// sizes come on the wire and every texture frame names its size.
     resizes: bool,
-    /// Whether a size line from a rox that didn't send `frames` was said.
     unasked: bool,
-    /// Where rox shows the picture. As a backdrop the scene calms itself.
     host: Host,
 
     freeze: Option<u64>,
@@ -223,8 +165,6 @@ impl Ember {
         let Layout { width, height } = writer.layout();
         let mapping = (width, height);
 
-        // An older rox sends no frames: its mapping is hello's size, which
-        // is the one size there is.
         let resizes = hello.frames.is_some();
         let size = if resizes {
             held_to((hello.width, hello.height), mapping)
@@ -241,7 +181,6 @@ impl Ember {
             );
         }
 
-        // The settings come in hello, so the first frame is already right.
         if let Some(values) = &hello.settings {
             chosen.take(values);
         }
@@ -293,16 +232,10 @@ impl Ember {
         ember
     }
 
-    /// Whether the scene calms itself: as the backdrop, under text.
     fn calm(&self) -> bool {
         self.host == Host::Backdrop
     }
 
-    /// Puts the settings that need no rebuilding onto the scene, as a
-    /// backdrop has them: no sparks, a softer pulse through the gas, and
-    /// depth of field no stronger than Soft. Off there drew Circuit's fine
-    /// lines sharper under text than a panel does, so it keeps the blur,
-    /// which reads as soft light behind words.
     fn steer(&mut self) {
         let calm = self.calm();
         self.camera.set_drift(self.settings.drift);
@@ -320,8 +253,6 @@ impl Ember {
         }
     }
 
-    /// How hard the music moves the scene: Calm to Wild, and less as a
-    /// backdrop.
     fn response(&self) -> f32 {
         let calm = if self.calm() { CALM_RESPONSE } else { 1.0 };
         self.settings.response() * calm
@@ -338,10 +269,6 @@ impl Ember {
         match lent {}
     }
 
-    /// Puts every part of the scene in `mode`: the spectrum's slices, the
-    /// simulation, the draw, the camera and the own colours. Nothing is
-    /// rebuilt and the gas carries over: the camera glides to its new view
-    /// and the colours ease over a second.
     fn set_mode(&mut self, mode: Mode) {
         self.wire.set_jets(mode.jets());
         self.sim.set_mode(mode);
@@ -350,8 +277,6 @@ impl Ember {
         self.theme.set_mode(mode);
     }
 
-    /// The scene drawn: Auto's while the setting is Auto, else the one
-    /// picked.
     fn scene(&self) -> Mode {
         if self.settings.auto {
             self.auto.scene()
@@ -360,8 +285,6 @@ impl Ember {
         }
     }
 
-    /// Takes a set of settings from rox and moves the scene to what they
-    /// now say, from this step on.
     fn take_settings(&mut self, values: &roxr_ember::wire::Values) {
         self.chosen.take(values);
         let now = self.chosen.now();
@@ -371,8 +294,6 @@ impl Ember {
             return;
         }
 
-        // Auto picked while a scene shows takes up from that scene; a scene
-        // picked holds it.
         if now.auto && !was.auto {
             self.auto.show(showing);
         }
@@ -386,10 +307,6 @@ impl Ember {
         log::info!("now {}", now.describe());
     }
 
-    /// Draws at `size` from the next frame on, held to the mapping. The
-    /// simulation, the camera's motion and the colours carry on untouched:
-    /// only the draw's images are made again, and the camera's aspect
-    /// follows the new shape.
     fn resize(&mut self, size: Size) {
         if !self.resizes {
             if !self.unasked {
@@ -417,13 +334,9 @@ impl Ember {
         );
     }
 
-    /// One step and its frame: rox's lines since the last, the simulation,
-    /// the draw into the texture or the slot, and the line that announces it.
     fn frame(&mut self) -> Result<String, String> {
         let dt = 1.0 / RATE as f32;
 
-        // A new size and new settings first, so this frame is drawn with
-        // them.
         if let Some(size) = self.wire.size() {
             self.resize(size);
         }
@@ -431,8 +344,6 @@ impl Ember {
             self.take_settings(&values);
         }
 
-        // The theme's lines, then whatever the cover thread finished. A
-        // cover line after the first is a new track.
         let themes = self.wire.themes();
         let mut new_track = false;
         if themes.cover.is_some() {
@@ -457,22 +368,14 @@ impl Ember {
         self.render.set_look(&look);
         self.sim.set_look(&look);
 
-        // The spectrum once a step, on its own clock: a step between two of
-        // rox's writes holds the last one.
         if let Some(spectrum) = &mut self.spectrum {
             let (snapshot, age) = spectrum.step();
             self.wire.spectrum(snapshot, age);
         }
 
-        // Frozen, the scene stops where it is and every frame is the same,
-        // so the two ways of publishing can be compared pixel for pixel.
-        // The log's ranges are rox's signals as they came; the scene takes
-        // them as Calm to Wild shapes them.
         let heard = self.wire.take(dt);
         let drive = heard.shaped(self.response());
 
-        // The position jumping back to a track's first seconds is a new
-        // track too, for a rox that lends no cover.
         let playing = drive.playing.unwrap_or(drive.level > 0.01);
         if playing && drive.time + 2.0 < self.position && drive.time < 3.0 {
             new_track = true;
@@ -513,8 +416,6 @@ impl Ember {
             }
         }
 
-        // The texture while it works. A frame that fails on it falls back to
-        // the slots for the rest of the session, this frame included.
         let (n, (width, height)) = (self.n, self.size);
         let mut line = None;
         if let Some(on) = &self.lent {
@@ -574,9 +475,6 @@ impl Ember {
     }
 }
 
-/// The line for frame `n` drawn into rox's texture: with its size for a
-/// session that resizes, since rox can't read one off GPU memory, and plain
-/// for an older rox, whose texture is the one size.
 fn announce_texture(n: u64, (width, height): (u32, u32), resizes: bool) -> String {
     if resizes {
         roxr_ember::frames::announce_texture_sized(n, width, height)
@@ -585,9 +483,6 @@ fn announce_texture(n: u64, (width, height): (u32, u32), resizes: bool) -> Strin
     }
 }
 
-/// `EMBER_HOST`'s value, for trying a host on a rox that doesn't say one yet:
-/// set, it wins over hello's `host`, and the log says so once. A value
-/// that isn't a host is said and left alone.
 fn host_from_env() -> Option<Host> {
     let value = std::env::var("EMBER_HOST").ok()?;
     match Host::from_name(&value) {
@@ -602,15 +497,10 @@ fn host_from_env() -> Option<Host> {
     }
 }
 
-/// A size rox told, held inside the mapping and at least a pixel each way.
 fn held_to((width, height): (u32, u32), (most_w, most_h): (u32, u32)) -> (u32, u32) {
     (width.clamp(1, most_w), height.clamp(1, most_h))
 }
 
-/// The spectrum rox lent, mapped and checked, or None with one line in the
-/// log saying why the jets follow the pool's three bands instead: an older
-/// rox, a manifest without the grant, `EMBER_NO_SPECTRUM=1`, or a block that
-/// doesn't check out.
 fn open_spectrum(hello: &Hello, mode: Mode) -> Option<Spectrum> {
     let fallback = |why: &str| {
         log::info!("{why}, so the jets follow the pool's three bands");
@@ -624,8 +514,6 @@ fn open_spectrum(hello: &Hello, mode: Mode) -> Option<Spectrum> {
         return fallback("rox lent no spectrum");
     };
 
-    // hello names the fd. The environment names it too, for a hello that
-    // somehow didn't.
     let fd = lent.fd.or_else(|| {
         std::env::var("ROX_SPECTRUM_FD")
             .ok()
@@ -649,31 +537,21 @@ fn open_spectrum(hello: &Hello, mode: Mode) -> Option<Spectrum> {
     }
 }
 
-/// Whether `EMBER_NO_SPECTRUM`'s value leaves the spectrum alone, for
-/// comparing the jets on the three bands with the same session's spectrum.
 fn spectrum_refused(value: Option<std::ffi::OsString>) -> bool {
     value.is_some_and(|value| value == "1")
 }
 
-/// The frame `EMBER_FREEZE` holds the scene at, given in seconds, for
-/// comparing the texture's pixels with the slots'. With no music the scene
-/// is the same at the same frame on every run.
 fn freeze_at() -> Option<u64> {
     let seconds: f64 = std::env::var("EMBER_FREEZE").ok()?.parse().ok()?;
     log::info!("EMBER_FREEZE is set: the scene holds still after {seconds} s");
     Some((seconds.max(0.0) * f64::from(RATE)) as u64)
 }
 
-/// Whether a lent texture is to be left alone, for testing the slots on a
-/// machine that would otherwise draw into it.
 #[cfg(all(unix, not(target_vendor = "apple")))]
 fn texture_refused() -> bool {
     std::env::var_os("EMBER_NO_TEXTURE").is_some_and(|value| value == "1")
 }
 
-/// The GPU, its name for the log, and rox's texture imported on it when
-/// rox lent one and it can be. Every way the texture can't be is one line
-/// in the log and the slots.
 #[cfg(all(unix, not(target_vendor = "apple")))]
 fn open(hello: &Hello, width: u32, height: u32) -> Result<(Gpu, String, Option<Lent>), String> {
     let slots = |why: String| -> Result<(Gpu, String, Option<Lent>), String> {
@@ -704,7 +582,7 @@ fn open(hello: &Hello, width: u32, height: u32) -> Result<(Gpu, String, Option<L
             log::info!("drawing into rox's GPU texture");
             Ok((gpu, name, Some(lent)))
         }
-        // The device is the right one for the slots too, so it stays.
+
         Err(why) => {
             log::info!("{why}, drawing into the shared memory slots");
             Ok((gpu, name, None))
@@ -714,7 +592,6 @@ fn open(hello: &Hello, width: u32, height: u32) -> Result<(Gpu, String, Option<L
 
 #[cfg(not(all(unix, not(target_vendor = "apple"))))]
 fn open(hello: &Hello, _: u32, _: u32) -> Result<(Gpu, String, Option<Lent>), String> {
-    // rox lends a texture on Linux alone, so this is for a rox from later.
     if hello.texture.is_some() {
         log::info!("this build can't draw into a GPU texture, drawing into the slots");
     }
@@ -722,9 +599,6 @@ fn open(hello: &Hello, _: u32, _: u32) -> Result<(Gpu, String, Option<Lent>), St
     Ok((gpu, name, None))
 }
 
-/// One frame into the texture: take it from rox's side, draw, hand it back,
-/// submit the three together and wait for this device to finish them.
-/// Only then may the `t` line go.
 fn draw_lent(
     gpu: &Gpu,
     lent: &Lent,
@@ -754,36 +628,22 @@ fn draw_lent(
     })
 }
 
-/// How often a frame's GPU timestamps are read for the timing line. Reading
-/// them maps a buffer, so not every frame.
 const SAMPLE: u64 = 30;
 
-/// The timing line, once every [`REPORT`]: frames published and their rate,
-/// the sim's and the draw's GPU time, the wait for the GPU and the copy into
-/// the slot, and the range each input of the drive covered, so a log shows
-/// whether a track's dynamics reach the scene.
 struct Tally {
     since: Instant,
     frames: u32,
     cost: Cost,
-    /// Summed GPU milliseconds and how many frames were sampled. The
-    /// particles' pass is part of the draw's time.
     sim: f64,
     draw: f64,
     particles: f64,
     sampled: u32,
-    /// Lowest and highest low, mid, high, level and how far the scene opened.
     ranges: [(f32, f32); 5],
-    /// Lowest and highest of each jet's energy, with the spectrum.
     jets: Option<(usize, [(f32, f32); MAX_JETS])>,
-    /// Flares the sim fired, on the low jets and on the high ones.
     bursts: (u64, u64),
-    /// Beats of Ember's own when the span started and now, low and high.
     beats: (Option<(u64, u64)>, (u64, u64)),
-    /// Whether the last frame went into the GPU texture, and its size.
     lent: bool,
     size: (u32, u32),
-    /// What the pointer sent over the span, said with the line.
     pointers: Option<String>,
 }
 
@@ -807,7 +667,6 @@ impl Tally {
         }
     }
 
-    /// Whether the next [`Tally::add`] writes the line.
     fn due(&self) -> bool {
         self.since.elapsed() >= REPORT
     }
@@ -866,8 +725,6 @@ impl Tally {
         let since = self.beats.0.unwrap_or(self.beats.1);
         let beats = (self.beats.1.0 - since.0, self.beats.1.1 - since.1);
 
-        // The spectrum's reads over the span: fresh writes a second, how old
-        // a write was when read, and each jet's range.
         let heard = match (spectrum, &self.jets) {
             (Some(spectrum), Some((count, ranges))) => {
                 let fresh = spectrum.fresh.max(1) as f64;
@@ -934,8 +791,6 @@ fn env_number(name: &str) -> Result<u32, String> {
         .ok_or_else(|| format!("{name} isn't set to a number"))
 }
 
-/// Ember's own lines go to stderr as they are, since rox prefixes each with
-/// the renderer's id. wgpu's warnings and errors go with their source.
 struct Logger;
 
 impl log::Log for Logger {
@@ -965,10 +820,8 @@ mod tests {
 
     #[test]
     fn with_no_spectrum_lent_the_jets_fall_back_to_the_bands() {
-        // An older rox, or a manifest without the grant: hello has no key.
         assert!(open_spectrum(&Hello::default(), Mode::Jets).is_none());
 
-        // A key naming no block that maps.
         let hello = Hello {
             spectrum: Some(SpectrumHello {
                 fd: Some(-1),
@@ -992,12 +845,8 @@ mod tests {
     use roxr_ember::sim::{read_particles, read_volume};
     use roxr_ember::theme::Colours;
 
-    /// Each scene holds the whole grid and four million particles, so the
-    /// tests that make one take turns on the GPU.
     static GPU: Mutex<()> = Mutex::new(());
 
-    /// A frame block made the way rox makes one, in a memfd this test
-    /// keeps, and a read-only view of it to check what a frame wrote.
     struct Block {
         fd: i32,
         view: *const u8,
@@ -1008,8 +857,7 @@ mod tests {
         fn new(width: u32, height: u32) -> Block {
             let layout = Layout { width, height };
 
-            // SAFETY: a new anonymous file, sized and mapped once here and
-            // unmapped and closed in Drop.
+            // SAFETY: a new anonymous file, mapped once here, unmapped and closed in Drop.
             unsafe {
                 let fd = libc::memfd_create(c"ember-test-frames".as_ptr(), 0);
                 assert!(fd >= 0, "memfd_create");
@@ -1045,7 +893,6 @@ mod tests {
             Writer::open_fd(self.fd, self.layout).expect("the block maps")
         }
 
-        /// The counter and the size words of `slot`.
         fn slot(&self, slot: u32) -> (u64, u32, u32) {
             let at = 4096 + slot as usize * self.layout.slot_bytes();
             // SAFETY: inside the block, at the slot header's offsets.
@@ -1070,16 +917,11 @@ mod tests {
         }
     }
 
-    /// A scene on the slots, as rox starts one with `hello`. The wire reads
-    /// nothing: the test hands it lines.
     fn ember(gpu: &Gpu, block: &Block, hello: &Hello) -> Ember {
         let wire = Wire::reading(std::io::Cursor::new(Vec::new()));
         Ember::new(gpu, wire, hello, block.writer(), Chosen::default())
     }
 
-    /// The simulation's whole state on the GPU, hashed: the gas, its
-    /// velocity and every particle. The jets have to have put gas in the
-    /// grid, or two empty grids would match whatever a resize did.
     fn checksum(gpu: &Gpu, ember: &Ember) -> u64 {
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         let mut gas = 0;
@@ -1125,8 +967,6 @@ mod tests {
         let block = Block::new(640, 360);
         let hello = resizing_hello(320, 180, (640, 360));
 
-        // The same thirty steps twice, one with a size line after the
-        // tenth frame. Nothing plays, so the steps are the same each run.
         let mut sums = Vec::new();
         for resize in [false, true] {
             let mut ember = ember(&gpu, &block, &hello);
@@ -1182,13 +1022,11 @@ mod tests {
         .ok();
         let mut ember = ember(&gpu, &block, &hello);
 
-        // hello's, before the first frame.
         assert_eq!(ember.sim.mode(), Mode::Ink);
         assert_eq!(ember.camera.view(), Mode::Ink.view());
         assert_eq!(ember.settings.colours, Colours::Own);
         ember.frame().expect("a frame");
 
-        // A line with the whole set, and a key Ember doesn't declare.
         ember.wire.line(
             br#"{"settings":{"mode":"row","colours":"palette","wild":90.0,"camera_drift":false,"sparkle":1}}"#,
         );
@@ -1198,7 +1036,6 @@ mod tests {
         assert_eq!(ember.settings.colours, Colours::Palette);
         assert_eq!((ember.settings.wild, ember.settings.drift), (90.0, false));
 
-        // A value Ember can't take leaves the setting as it was.
         ember
             .wire
             .line(br#"{"settings":{"mode":"plaid","colours":"own"}}"#);
@@ -1213,7 +1050,6 @@ mod tests {
         let (gpu, _) = Gpu::new().expect("this test needs a GPU");
         let block = Block::new(160, 96);
 
-        // Auto from hello starts on Jets, the scene it was last pinned to.
         let mut hello = resizing_hello(160, 96, (160, 96));
         hello.settings = serde_json::from_str(r#"{"mode":"auto"}"#).ok();
         let mut ember = ember(&gpu, &block, &hello);
@@ -1221,8 +1057,6 @@ mod tests {
         assert_eq!(ember.sim.mode(), Mode::Jets);
         ember.frame().expect("a frame");
 
-        // A scene picked holds it, and Auto picked again takes up from it
-        // rather than jumping.
         ember.wire.line(br#"{"settings":{"mode":"nebula"}}"#);
         ember.frame().expect("a frame");
         assert_eq!(
@@ -1237,7 +1071,6 @@ mod tests {
         );
         assert_eq!(ember.camera.view(), Mode::Nebula.view());
 
-        // With nothing playing, a minute of frames changes nothing.
         for _ in 0..60 * 60 {
             ember.frame().expect("a frame");
         }
@@ -1264,7 +1097,6 @@ mod tests {
             backdrop.settings.response() * CALM_RESPONSE
         );
 
-        // Settings still reach it, and the calm holds through them.
         backdrop
             .wire
             .line(br#"{"settings":{"mode":"ribbons","wild":100}}"#);
@@ -1282,8 +1114,6 @@ mod tests {
         let (gpu, _) = Gpu::new().expect("this test needs a GPU");
         let block = Block::new(128, 64);
 
-        // No frames and no settings: the mapping is hello's size, the
-        // defaults hold, and a size line changes nothing.
         let hello: Hello = Hello {
             width: 128,
             height: 64,

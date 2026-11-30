@@ -1,29 +1,9 @@
-// Depth of field for the particles. The particle pass splits each particle
-// between four density images by how out of focus it is: the sharp one,
-// which the march resolves as it always did, and three blurred layers. The
-// blurred layers are resolved here into light at the output's size, the
-// knee and the white reading every particle on the pixel as the march does,
-// and averaged down to each layer's working size; then a soft disc spreads
-// each by its layer's radius. The march adds the three back.
-//
-// Particles are light that nothing hides, so blurring each layer on its own
-// and adding them is exact: a post blur by a depth image would smear the
-// sharp strands in front of a soft background, and here nothing smears.
-// The gas is left alone. It's soft already, and as a medium round
-// everything it reads as the air the focus sits in.
-
 @group(0) @binding(0) var<uniform> params: Params;
 
-// The resolve's: what it writes, each layer's light at the near layer's
-// working size; the layers' density it reads is the veil's, below.
 @group(0) @binding(1) var lit_near: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(2) var lit_mid: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(3) var lit_far: texture_storage_2d<rgba16float, write>;
 
-// The light of the blurred layers, at the near layer's working size: for
-// each pixel of the texel, each layer's share of the light every particle on
-// the pixel gives, averaged over the texel. Each pixel's four layers are
-// read once for the three, since reading them is most of the cost.
 @compute @workgroup_size(8, 8, 1)
 fn resolve(@builtin(global_invocation_id) id: vec3<u32>) {
     let size = textureDimensions(lit_near);
@@ -56,8 +36,6 @@ fn resolve(@builtin(global_invocation_id) id: vec3<u32>) {
     textureStore(lit_far, vec2<i32>(id.xy), vec4<f32>(sums[2] / n, 1.0));
 }
 
-// The middle and far layers' light taken down from the near layer's
-// working size to their own, a box over each of their texels.
 @group(0) @binding(4) var fine: texture_2d<f32>;
 @group(0) @binding(5) var coarse: texture_storage_2d<rgba16float, write>;
 
@@ -87,18 +65,11 @@ fn shrink_far(@builtin(global_invocation_id) id: vec3<u32>) {
     shrink(id.xy, u32(params.dof_scale.z / params.dof_scale.x));
 }
 
-// The blur's: a layer's light and where its blurred copy goes.
 @group(0) @binding(6) var source: texture_2d<f32>;
 @group(0) @binding(7) var blurred: texture_storage_2d<rgba16float, write>;
 
-// Where a disc's edge starts to soften, as a share of its radius. Down, an
-// out-of-focus point is a soft blob with no edge; up, a flat disc with a
-// crisp rim, which on a dense layer reads as a pattern of coins.
 const DISC_SOFT: f32 = 0.45;
 
-// A soft disc `radius` texels wide over the layer's light round `id`,
-// normalised by the weight it took in, so an edge of the image doesn't
-// darken.
 fn disc(id: vec2<u32>, radius: f32) {
     let size = textureDimensions(blurred);
     if (any(id >= size)) {
@@ -142,10 +113,6 @@ fn blur_far(@builtin(global_invocation_id) id: vec3<u32>) {
     disc(id.xy, params.dof_layers.z / params.dof_scale.z);
 }
 
-// The layers' density at the output's size, which the resolve reads too,
-// and the veil's first step with depth of field on: every layer's density
-// together, taken down to half the output's size, so a strand out of focus
-// keeps the faint glow round it it had in focus.
 @group(0) @binding(8) var sharp: texture_2d<f32>;
 @group(0) @binding(9) var near: texture_2d<f32>;
 @group(0) @binding(10) var mid: texture_2d<f32>;

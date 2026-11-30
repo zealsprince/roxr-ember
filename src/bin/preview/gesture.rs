@@ -1,17 +1,3 @@
-//! Scripted pointer input for a headless render, from `--pointer`, standing
-//! in for rox's pointer lines so a click, a stir, an orbit and a zoom can be
-//! rendered and looked at. Each gesture starts at a second of the render:
-//!
-//! - `hover@S=X,Y` moves the pointer to X,Y over the picture, 0..1 from its
-//!   top-left, and leaves it there.
-//! - `click@S=X,Y` moves there and clicks the left button.
-//! - `stir@S=X,Y,X2,Y2,SECONDS` holds the left button and drags from the
-//!   first point to the second over that long, then lets go.
-//! - `orbit@S=X,Y,X2,Y2,SECONDS` does the same with the middle button.
-//! - `scroll@S=LINES` scrolls that many lines, positive away from the user.
-//! - `reset@S` clicks the middle button without moving.
-//! - `leave@S` takes the pointer off the picture.
-
 use crate::scene::Pointer;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -25,7 +11,6 @@ enum Gesture {
     Leave,
 }
 
-/// The gestures in order, and where the pointer was left.
 #[derive(Clone, Debug, Default)]
 pub struct Script {
     gestures: Vec<(f64, Gesture)>,
@@ -37,7 +22,6 @@ impl Script {
         self.gestures.is_empty()
     }
 
-    /// Reads one `--pointer` value into the script.
     pub fn add(&mut self, text: &str) -> Result<(), String> {
         let bad = || format!("--pointer is KIND@SECONDS[=ARGS], not {text}");
         let (kind, rest) = text.split_once('@').ok_or_else(bad)?;
@@ -73,7 +57,6 @@ impl Script {
         Ok(())
     }
 
-    /// The pointer for the step at `into` seconds of the render, `dt` long.
     pub fn step(&mut self, into: f64, dt: f64) -> Pointer {
         let mut pointer = Pointer {
             at: self.at,
@@ -81,8 +64,6 @@ impl Script {
         };
 
         for &(start, gesture) in &self.gestures {
-            // Whether this gesture starts at this step, the nearest step to
-            // its second.
             let near = |t: f64| (into - t) >= -0.5 * dt && (into - t) < 0.5 * dt;
             let begins = near(start);
             match gesture {

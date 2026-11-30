@@ -1,44 +1,22 @@
-//! Drawing straight into the GPU texture rox lends, written from rox's
-//! renderers guide ("A GPU texture"). rox makes the image in the window that
-//! shows the target, exports its memory as an opaque fd and names the
-//! image's create info in hello. Ember makes the same image on its own
-//! device, imports the memory into it, and wraps it for wgpu, so the draw's
-//! last pass writes the pixels rox samples with no readback and no slot.
-//!
-//! wgpu has no import of its own, so this goes through wgpu-hal to the raw
-//! Vulkan objects, with the `ash` wgpu-hal itself uses. Every unsafe block
-//! in Ember that touches Vulkan is in this file.
-//!
-//! An opaque fd means something only to the same driver on the same
-//! device, so the device is chosen by the UUIDs hello carries, before
-//! anything else is made. Any step that doesn't hold leaves the session on
-//! the slots, which rox always lends too.
-
 use ash::vk;
 use wgpu::hal::api::Vulkan;
 
 use crate::gpu::Gpu;
 use crate::wire::TextureHello;
 
-/// `VK_FORMAT_R8G8B8A8_UNORM`, the image's format, and
-/// `VK_FORMAT_R8G8B8A8_SRGB`, the view rox samples it through.
 const UNORM: i32 = 37;
 const SRGB: i32 = 43;
 
-/// `VK_IMAGE_LAYOUT_GENERAL`, which rox keeps the image in.
 const GENERAL: i32 = 1;
 
-/// The image as wgpu sees it, and what the per-frame barriers need.
 pub struct Lent {
     _texture: wgpu::Texture,
-    /// The `Rgba8Unorm` view the post pass stores into.
     pub view: wgpu::TextureView,
     image: vk::Image,
     device: ash::Device,
     family: u32,
 }
 
-/// hello's two UUIDs as bytes.
 fn uuids(hello: &TextureHello) -> Result<([u8; 16], [u8; 16]), String> {
     let bytes = |text: &str| -> Option<[u8; 16]> {
         if text.len() != 32 || !text.is_ascii() {
@@ -58,16 +36,11 @@ fn uuids(hello: &TextureHello) -> Result<([u8; 16], [u8; 16]), String> {
     }
 }
 
-/// A Vulkan adapter's device and driver UUIDs, from
-/// `VkPhysicalDeviceIDProperties`.
 fn adapter_uuids(adapter: &wgpu::Adapter) -> Option<([u8; 16], [u8; 16])> {
-    // SAFETY: the hal adapter is only read, and its physical device and
-    // instance outlive this call, held by `adapter`.
+    // SAFETY: the hal adapter is only read, and `adapter` outlives this call.
     let hal = unsafe { adapter.as_hal::<Vulkan>() }?;
     let instance = hal.shared_instance();
 
-    // vkGetPhysicalDeviceProperties2 is Vulkan 1.1, on the instance and
-    // the device both.
     let device_api = hal.physical_device_capabilities().properties().api_version;
     if instance.instance_api_version() < vk::API_VERSION_1_1 || device_api < vk::API_VERSION_1_1 {
         return None;
@@ -76,8 +49,7 @@ fn adapter_uuids(adapter: &wgpu::Adapter) -> Option<([u8; 16], [u8; 16])> {
     let mut id = vk::PhysicalDeviceIDProperties::default();
     {
         let mut properties = vk::PhysicalDeviceProperties2::default().push_next(&mut id);
-        // SAFETY: a query into structs owned here, on a physical device
-        // of this instance, both at Vulkan 1.1 or later.
+        // SAFETY: a query into structs owned here, on a Vulkan 1.1 physical device of this instance.
         unsafe {
             instance
                 .raw_instance()
@@ -87,8 +59,7 @@ fn adapter_uuids(adapter: &wgpu::Adapter) -> Option<([u8; 16], [u8; 16])> {
     Some((id.device_uuid, id.driver_uuid))
 }
 
-/// The Vulkan adapter whose device and driver UUIDs are hello's, if it
-/// can import the texture.
+/// An opaque fd works only on the same driver and device, so the adapter must match hello's UUIDs.
 pub fn adapter(instance: &wgpu::Instance, hello: &TextureHello) -> Result<wgpu::Adapter, String> {
     let wanted = uuids(hello)?;
 
@@ -102,9 +73,7 @@ pub fn adapter(instance: &wgpu::Instance, hello: &TextureHello) -> Result<wgpu::
             )
         })?;
 
-    // The import needs the fd extension, and the view format list from
-    // Vulkan 1.2 or its extension. wgpu-hal turns both on when the device
-    // has them.
+    // wgpu-hal turns on the fd extension and the view format list when the device has them.
     // SAFETY: the hal adapter is only read.
     let importable = unsafe { adapter.as_hal::<Vulkan>() }.map(|hal| {
         let caps = hal.physical_device_capabilities();
@@ -123,9 +92,6 @@ pub fn adapter(instance: &wgpu::Instance, hello: &TextureHello) -> Result<wgpu::
     }
 }
 
-/// Checks hello's image is one Ember can draw into: the target's size, the
-/// format and view the guide names, storage among its usages, and the
-/// layout rox keeps it in.
 fn check(hello: &TextureHello, width: u32, height: u32) -> Result<(), String> {
     if (hello.width, hello.height) != (width, height) {
         return Err(format!(
@@ -167,7 +133,6 @@ fn check(hello: &TextureHello, width: u32, height: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// The wgpu usages a Vulkan usage gives.
 fn usages(usage: vk::ImageUsageFlags) -> (wgpu::TextureUsages, wgpu::TextureUses) {
     let pairs = [
         (
@@ -208,20 +173,15 @@ fn usages(usage: vk::ImageUsageFlags) -> (wgpu::TextureUsages, wgpu::TextureUses
         )
 }
 
-/// Imports the texture hello describes, on `gpu`'s device, which has to be
-/// the one [`adapter`] chose.
 pub fn import(gpu: &Gpu, hello: &TextureHello, width: u32, height: u32) -> Result<Lent, String> {
     check(hello, width, height)?;
     let usage = vk::ImageUsageFlags::from_raw(hello.usage);
     let (wgpu_usage, hal_usage) = usages(usage);
 
     let (raw, family, image, hal_texture) = {
-        // SAFETY: the hal device is used only to make and wrap the image
-        // below, and lives as long as `gpu.device`.
+        // SAFETY: the hal device only makes and wraps the image, and lives as long as `gpu.device`.
         let hal = unsafe { gpu.device.as_hal::<Vulkan>() }.ok_or("the device isn't on Vulkan")?;
 
-        // `adapter` checked the device has it, and wgpu-hal turns it on
-        // when it does.
         if !hal
             .enabled_device_extensions()
             .contains(&ash::khr::external_memory_fd::NAME)
@@ -248,10 +208,7 @@ pub fn import(gpu: &Gpu, hello: &TextureHello, width: u32, height: u32) -> Resul
             view_formats: vec![wgpu::TextureFormat::Rgba8UnormSrgb],
         };
 
-        // SAFETY: the image was made just above from hello's create info,
-        // which is `desc`: 2D, one mip and layer, Rgba8Unorm with an sRGB
-        // view under MUTABLE_FORMAT. wgpu-hal takes the image and its
-        // dedicated memory and frees both when the texture goes.
+        // SAFETY: the image was made above to `desc`, and wgpu-hal takes it and its dedicated memory.
         let texture = unsafe {
             hal.texture_from_raw(
                 image,
@@ -263,11 +220,8 @@ pub fn import(gpu: &Gpu, hello: &TextureHello, width: u32, height: u32) -> Resul
         (raw, hal.queue_family_index(), image, texture)
     };
 
-    // SAFETY: the texture is this device's, made to `desc` with the same
-    // size, format, usages and view formats as the descriptor here. rox
-    // left it in GENERAL, which is the layout wgpu gives storage use, so
-    // its first state is storage and wgpu won't move it out of UNDEFINED
-    // and throw rox's ownership handover away.
+    // SAFETY: the texture is this device's, made to `desc`. rox left it in GENERAL, wgpu's storage layout,
+    // so wgpu won't move it out of UNDEFINED and throw rox's ownership handover away.
     let texture = unsafe {
         gpu.device.create_texture_from_hal::<Vulkan>(
             hal_texture,
@@ -303,8 +257,6 @@ pub fn import(gpu: &Gpu, hello: &TextureHello, width: u32, height: u32) -> Resul
     })
 }
 
-/// Makes the image from hello's create info and imports rox's memory into
-/// it: the guide's "Importing it", steps 3 to 5.
 fn make_image(
     device: &ash::Device,
     hello: &TextureHello,
@@ -336,13 +288,11 @@ fn make_image(
         .push_next(&mut external)
         .push_next(&mut list);
 
-    // SAFETY: a create info built here, every chained struct alive for
-    // the call.
+    // SAFETY: a create info built here, every chained struct alive for the call.
     let image = unsafe { device.create_image(&info, None) }
         .map_err(|e| format!("making the image failed: {e}"))?;
 
-    // An image that wants other memory than rox allocated isn't rox's
-    // image, and importing into it is undefined.
+    // Importing into an image that wants other memory than rox allocated is undefined.
     // SAFETY: the image was just made on this device.
     let needs = unsafe { device.get_image_memory_requirements(image) };
     if needs.size != hello.allocation_size || needs.memory_type_bits & (1 << hello.memory_type) == 0
@@ -365,13 +315,11 @@ fn make_image(
         .push_next(&mut import)
         .push_next(&mut dedicated);
 
-    // SAFETY: an allocate info built here, chaining the import of the fd
-    // rox lent and the dedicated image, whose requirements were checked
-    // against it above.
+    // SAFETY: an allocate info built here, importing rox's fd into the image checked above.
     let memory = match unsafe { device.allocate_memory(&allocate, None) } {
         Ok(memory) => memory,
         Err(e) => {
-            // A failed import leaves the fd this process's to close.
+            // A failed import leaves the fd ours to close.
             // SAFETY: the image is unbound; the fd is ours and unused.
             unsafe {
                 device.destroy_image(image, None);
@@ -381,8 +329,7 @@ fn make_image(
         }
     };
 
-    // SAFETY: the memory is the image's dedicated allocation, sized to its
-    // requirements, bound once at 0.
+    // SAFETY: the image's dedicated allocation, sized to its requirements, bound once at 0.
     if let Err(e) = unsafe { device.bind_image_memory(image, memory, 0) } {
         // SAFETY: neither is in use; the memory owns the fd now.
         unsafe {
@@ -396,23 +343,15 @@ fn make_image(
 }
 
 impl Lent {
-    /// A command buffer that takes the image from rox's side, before the
-    /// draw writes it: the guide's "Each frame", step 1.
     pub fn acquire(&self, gpu: &Gpu) -> Result<wgpu::CommandBuffer, String> {
         self.barrier(gpu, true)
     }
 
-    /// One that hands it back once the draw is done, step 3.
     pub fn release(&self, gpu: &Gpu) -> Result<wgpu::CommandBuffer, String> {
         self.barrier(gpu, false)
     }
 
-    /// A queue family ownership barrier between `VK_QUEUE_FAMILY_EXTERNAL`
-    /// and this device's queue, GENERAL to GENERAL, alone in a command
-    /// buffer of its own: wgpu doesn't let raw commands and its own share
-    /// an encoder. The three buffers go in one submit, in order, and a
-    /// barrier orders against everything submitted before and after it on
-    /// the queue.
+    /// Alone in its own command buffer: wgpu doesn't let raw commands share an encoder with its own.
     fn barrier(&self, gpu: &Gpu, acquire: bool) -> Result<wgpu::CommandBuffer, String> {
         let (from, to) = if acquire {
             (vk::QUEUE_FAMILY_EXTERNAL, self.family)
@@ -461,9 +400,7 @@ impl Lent {
                 label: Some(if acquire { "acquire" } else { "release" }),
             });
 
-        // SAFETY: the encoder is fresh and used for nothing else, the
-        // barrier names this device's image, and the command buffer is
-        // left open for wgpu to end at finish.
+        // SAFETY: a fresh encoder used for nothing else, on this device's image, left open for wgpu to end.
         let recorded = unsafe {
             encoder.as_hal_mut::<Vulkan, _, _>(|hal| {
                 let Some(hal) = hal else {

@@ -1,30 +1,3 @@
-//! rox's lines on stdin, read on a thread of their own so a frame never
-//! waits on one, and mapped into a [`Drive`].
-//!
-//! The pool is the user's. The manifest asks for five signals and rox
-//! offers to add them, but the user may say no, rename them or edit them,
-//! so only the `pool` line says what each value means. An entry with a
-//! `kind` (and `low` and `high` for a band) says it outright. Without one, the name is read:
-//! names rox words itself (`band 30-120 Hz`, `level`, `onset ...`,
-//! `trigger ...`, `total of <id>`) give their kind, and a pool of names the
-//! user typed gives none, so its first three values stand in for the bands.
-//!
-//! Half of each band and the level is first its place in its own recent
-//! range, so a loud master that holds them near 1 still moves the scene.
-//! Each value is then eased on its way into the drive, quick to rise and
-//! slower to fall, so one frame's reading never pops the scene. The pulse isn't:
-//! it's an event, and easing would blunt it. Ember's own beat (`beat.rs`)
-//! listens to the low band here and adds its pulses to rox's onset.
-//!
-//! With rox's spectrum lent, the main loop hands the mapper the newest
-//! whole write once a step, and each jet reads its own slice of it
-//! (`slices.rs`) with the same treatment a band gets: its place in its own
-//! range, then the easing. Ember's beat then listens to the sub-bass slice
-//! instead of the pool's band, and a second one to the top of the kit.
-//!
-//! The theme's lines, `palette` and `cover`, wait in the inbox for the main
-//! loop, which works out the scene's colours from them.
-
 use std::io::BufRead;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -38,8 +11,6 @@ use crate::slices::{self, Reduce, Slice};
 use crate::spectrum::{LOG_BINS, Snapshot};
 use crate::theme::{self, Palette};
 
-/// A line from rox, as far as Ember reads it. Unknown keys are skipped, so a
-/// newer rox's additions pass through.
 #[derive(Debug, Default, Deserialize)]
 struct Line {
     hello: Option<u32>,
@@ -49,41 +20,27 @@ struct Line {
     pool: Option<Vec<PoolEntry>>,
     signals: Option<Vec<f32>>,
     time: Option<f32>,
-    /// On a signals line from a rox that sends it.
     playing: Option<bool>,
     pointer: Option<Pointer>,
     pause: Option<bool>,
-    /// An object in hello, a counter or `null` on its own line. `null`
-    /// means something here, so a key that's there is told from one that
-    /// isn't.
+    /// `null` means something here, so a key that's there is told from one that isn't.
     #[serde(default, deserialize_with = "present")]
     cover: Option<serde_json::Value>,
     texture: Option<TextureHello>,
     spectrum: Option<SpectrumHello>,
     palette: Option<PaletteLine>,
-    /// hello's `frames`, the mapping's size, from a rox told the renderer
-    /// resizes.
     frames: Option<Size>,
-    /// A size to draw at from the next frame on.
     size: Option<Size>,
-    /// Every setting the manifest declares, in hello or on a line of its own.
     settings: Option<Values>,
-    /// hello's `host`, where the picture is shown. Read as any JSON value,
-    /// so one that isn't a string can't refuse the whole hello.
+    /// Read as any JSON value, so one that isn't a string can't refuse the whole hello.
     host: Option<serde_json::Value>,
 }
 
-/// Where rox shows the picture, from hello's `host`: a Renderer panel, a
-/// render target on a canvas, or the backdrop behind every panel. A rox too
-/// old to say, or a value this version doesn't know, is taken as a panel,
-/// the picture drawn as it always was.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Host {
     #[default]
     Panel,
     Target,
-    /// Behind text at partial opacity, fitted with Cover and never sent the
-    /// pointer, so the scene calms itself there.
     Backdrop,
 }
 
@@ -102,7 +59,6 @@ impl Host {
             .find(|host| host.name() == name)
     }
 
-    /// hello's value, missing or unknown as a panel.
     fn of(value: Option<&serde_json::Value>) -> Host {
         value
             .and_then(serde_json::Value::as_str)
@@ -111,10 +67,8 @@ impl Host {
     }
 }
 
-/// The settings rox sends, by key, each value as the manifest's type has it.
 pub type Values = serde_json::Map<String, serde_json::Value>;
 
-/// A width and a height, as `frames` and a `size` line carry them.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 pub struct Size {
     #[serde(default)]
@@ -127,12 +81,9 @@ fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<serde_json::Value>,
     serde_json::Value::deserialize(d).map(Some)
 }
 
-/// hello's `cover`: where the cover block is.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 pub struct CoverHello {
-    /// The fd on Unix.
     pub fd: Option<i32>,
-    /// The section's handle value on Windows.
     pub handle: Option<u64>,
     #[serde(default)]
     pub width: u32,
@@ -140,12 +91,9 @@ pub struct CoverHello {
     pub height: u32,
 }
 
-/// hello's `spectrum`: where the spectrum block is.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
 pub struct SpectrumHello {
-    /// The fd on Unix, the same as `ROX_SPECTRUM_FD`.
     pub fd: Option<i32>,
-    /// The section's handle value on Windows.
     pub handle: Option<u64>,
     #[serde(default)]
     pub bytes: u64,
@@ -155,8 +103,6 @@ pub struct SpectrumHello {
     pub rate: f32,
 }
 
-/// hello's `texture`: the image rox made, as raw Vulkan numbers, for the
-/// import to repeat exactly (the guide's "hello's texture").
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 pub struct TextureHello {
     pub fd: i32,
@@ -176,7 +122,6 @@ pub struct TextureHello {
     pub driver_uuid: String,
 }
 
-/// A `palette` line's colours, as `#rrggbb`.
 #[derive(Clone, Debug, Default, Deserialize)]
 struct PaletteLine {
     #[serde(default)]
@@ -195,7 +140,6 @@ struct PaletteLine {
 }
 
 impl PaletteLine {
-    /// The colours a scene's ground and look come from, as rox sent them.
     fn describe(&self) -> String {
         format!(
             "{}, background {}, stage {}, accent {}",
@@ -209,7 +153,6 @@ impl PaletteLine {
         )
     }
 
-    /// The palette, or `None` when a colour Ember draws with isn't a colour.
     fn palette(&self) -> Option<Palette> {
         let optional = |text: &Option<String>| text.as_deref().and_then(theme::hex);
 
@@ -226,8 +169,6 @@ impl PaletteLine {
     }
 }
 
-/// One pool signal. `kind`, `low` and `high` come from a rox that sends
-/// them; an older one sends the name alone.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct PoolEntry {
     #[serde(default)]
@@ -240,16 +181,11 @@ pub struct PoolEntry {
     pub high: Option<f32>,
 }
 
-/// What the pointer did since it was last told in the log: moves, each
-/// button's presses and releases, scroll each way and leaves. Without it a
-/// log can't say which of the pointer's events rox sent at all.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PointerTally {
     moves: u32,
-    /// Left, middle, right, back, forward.
     downs: [u32; 5],
     ups: [u32; 5],
-    /// Lines scrolled with a positive `dy` and with a negative one.
     scroll: (f32, f32),
     leaves: u32,
 }
@@ -276,7 +212,6 @@ impl PointerTally {
         }
     }
 
-    /// One phrase for the log, or None when the pointer did nothing.
     pub fn describe(&self) -> Option<String> {
         if *self == PointerTally::default() {
             return None;
@@ -312,54 +247,34 @@ struct Pointer {
     dy: Option<f32>,
 }
 
-/// What `hello` said.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Hello {
     pub width: u32,
     pub height: u32,
-    /// The mapping's handle on Windows, 0 elsewhere.
     pub handle: u64,
-    /// Where the cover is, for a renderer granted it.
     pub cover: Option<CoverHello>,
-    /// The GPU texture, for a session lent one.
     pub texture: Option<TextureHello>,
-    /// Where the spectrum is, for a renderer granted it.
     pub spectrum: Option<SpectrumHello>,
-    /// The mapping's size, the most a frame can be drawn at, from a rox
-    /// that knows Ember resizes. None from an older rox, whose mapping is
-    /// `width` by `height`.
     pub frames: Option<Size>,
-    /// The target's settings, every one the manifest declares. None from a
-    /// rox that doesn't send them.
     pub settings: Option<Values>,
-    /// Where the picture is shown.
     pub host: Host,
 }
 
-/// The theme's lines since the main loop last looked.
 #[derive(Debug, Default, PartialEq)]
 pub struct Themes {
-    /// The newest palette, if one came. `Some(None)` is a palette line Ember
-    /// couldn't read.
     pub palette: Option<Option<Palette>>,
-    /// The newest `cover` line, if one came: its counter, or `None` for no
-    /// cover.
     pub cover: Option<Option<u64>>,
 }
 
-/// What a pool signal is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
-    /// A band, by its lower frequency.
     Band(f32),
     Level,
     Pulse,
     Total,
-    /// A name the user typed, or a kind Ember doesn't know: a plain value.
     Named,
 }
 
-/// The lower frequency in a name rox worded, `band 30-120 Hz`.
 fn lower_hz(name: &str) -> Option<f32> {
     let rest = name.split_once(' ')?.1;
     rest.split('-').next()?.trim().parse().ok()
@@ -372,8 +287,6 @@ fn kind_of(entry: &PoolEntry) -> Kind {
         return match kind {
             "band" => Kind::Band(entry.low.or_else(|| lower_hz(name)).unwrap_or(0.0)),
             "level" => Kind::Level,
-            // rox's beat is a pulse like an onset, firing on the beat it
-            // tracks rather than on a jump in one band.
             "onset" | "trigger" | "beat" => Kind::Pulse,
             "aggregate" => Kind::Total,
             _ => Kind::Named,
@@ -398,125 +311,51 @@ fn kind_of(entry: &PoolEntry) -> Kind {
     }
 }
 
-/// A pulse from rox this high, jumping up, counts as its onset firing.
 const ONSET_FIRES: f32 = 0.15;
 
-/// How fast each input eases toward its reading, as time constants in
-/// seconds: rising, then falling. rox has already smoothed a signal by its
-/// own setting, so these are short: a jet answers a hit within two frames
-/// and lets go over about a beat. Longer falls hold the jets up between
-/// hits and flatten them; shorter ones make them flicker.
 const LOW_EASE: (f32, f32) = (0.03, 0.2);
 const MID_EASE: (f32, f32) = (0.04, 0.28);
 const HIGH_EASE: (f32, f32) = (0.03, 0.16);
 const LEVEL_EASE: (f32, f32) = (0.04, 0.4);
 
-/// With no signals line for this long, the readings count as silence: rox
-/// stops sending a second after playback stops, and a value it left high
-/// would otherwise hold the scene up forever.
+/// rox stops sending a second after playback stops, and a value left high would hold the scene up.
 const STALE: f32 = 1.0;
 
-/// How much of an input is its place in its own recent range rather than
-/// its value. rox's bands are peaks in decibels, and a loud master holds
-/// its bass at or near 1 for minutes, which would pin the scene at full.
-/// Two thirds place keeps a quiet passage quieter than a loud one, and
-/// lets a beat inside a loud one swing a jet across most of its range. Up,
-/// a steady loud passage
-/// settles further back and only the swings show; zero, the scene follows
-/// the raw values and saturates on a loud track.
 const ADAPT: f32 = 0.65;
 
-/// How fast the range's ceiling falls back after a peak, and its floor
-/// climbs after a dip, in seconds. About a bar: long enough that the range
-/// spans a few beats, short enough that it closes in on a loud master's
-/// narrow swing and spreads each kick over the jet's whole range.
 const CEILING_FALL: f32 = 3.0;
 const FLOOR_RISE: f32 = 2.0;
-/// How fast the floor follows a drop, in seconds: quick, so a quiet
-/// passage after a loud one reads as quiet at once.
+
 const FLOOR_FALL: f32 = 0.5;
 
-/// The narrowest range an input is spread over, so the small wobble of a
-/// held note isn't blown up into the scene's whole range.
 const SPAN: f32 = 0.15;
 
-/// How fast the music's loudness follows the level, rising then falling, to
-/// 1/e in seconds. The fall is slow enough that the gap between two kicks
-/// isn't a quiet passage, quick enough that a break reads at once.
 const LOUD_EASE: (f32, f32) = (0.05, 0.8);
 
-/// The loudness, the level as rox sends it on its -66 to -12 dB scale, at
-/// which the scene opens fully at the middle of Sensitivity, and how far
-/// under that it's shut: the adaptation lifts nothing there and no hit
-/// fires. 0.86 is about -20 dB in the loudest bin, which a mastered track's
-/// drop reaches and its quiet passages don't; a track peaking at -20 dBFS
-/// opens about three quarters of the way, one at -35 dBFS not at all. Each
-/// step of Sensitivity away from its middle moves both by
-/// [`SENSITIVITY_STEP`].
 const OPEN_AT: f32 = 0.86;
 const OPEN_SPAN: f32 = 0.4;
 const SENSITIVITY_STEP: f32 = 0.006;
 
-/// The loudness over which music counts as audibly playing, from not at all
-/// to fully, and how far that alone opens the scene. On rox's scale 0.2 is
-/// about -55 dB in the loudest bin and 0.4 about -44: a track mastered
-/// twenty or thirty dB down sits well over it. Without the floor a -35 dBFS
-/// master opened the scene not at all and read as broken. Up on the floor,
-/// a quiet master draws fuller and its hits flare harder.
 const AUDIBLE: (f32, f32) = (0.2, 0.4);
 const QUIET_FLOOR: f32 = 0.3;
 
-/// How fast a jet eases toward its slice's reading, rising then falling, in
-/// seconds. The spectrum is each FFT as it is, with no Response on it, so
-/// this is the only smoothing a jet gets: about what the pool's default
-/// Response does to a band. Up, the jets glide and blur fast notes
-/// together; down, they flicker with the FFT's own ripple.
 const JET_EASE: (f32, f32) = (0.035, 0.2);
 
-/// The narrowest range a jet's slice is spread over. A slice is narrower
-/// than a band and its FFT ripples, so it's wider than a band's [`SPAN`]:
-/// down, a quiet jet's noise floor flickers across its whole range; up,
-/// soft parts barely move their jets.
 const JET_SPAN: f32 = 0.2;
 
-/// How far a slice's recent ceiling may sit below the loudest slice's before
-/// its jet loses its adaptation, in the window's units: from the first, -32
-/// dB, it has none, and from the second, -16 dB, all of it. Without this a
-/// slice that only catches a kick's click or a note's faint overtone has
-/// that blip spread over its jet's whole range, and the mids flash on a
-/// kick. Down, faint slices swing harder; up, only the loudest few adapt.
 const PRESENCE: (f32, f32) = (-0.6, -0.3);
 
-/// How fast a jet's note follows the loudest note in its slice, to 1/e in
-/// seconds. Down, a note's colour lands on the first frame it sounds and an
-/// FFT's ripple between two bins flickers it; up, a fast run of notes blurs
-/// into one colour along the trail.
 const NOTE_EASE: f32 = 0.03;
 
-/// How high in its own recent range a jet's slice has to sound before its
-/// note counts, 0..1. Under it the jet keeps the last note it heard, so a
-/// note dying away keeps its colour instead of wandering off with the noise
-/// floor. Up, only the loud notes recolour a jet; down, its colour follows
-/// whatever is left in the slice.
 const NOTE_GATE: f32 = 0.35;
 
-/// How old the newest write may be while its playing bit is set before it
-/// counts as nothing playing: rox writes about every 16 ms while it plays,
-/// so this is a rox that stopped writing without saying so.
 const SPECTRUM_STALE: f32 = 0.5;
 
-/// How far a camera button may move between down and up, in shares of the
-/// picture, and for how long it may be held, in seconds, and still count as
-/// a click that puts the view back. Up, a short careless drag resets too;
-/// down, only a dead still click does.
 const CLICK_SLOP: f32 = 0.01;
 const CLICK_TIME: f32 = 0.35;
 
-/// The most lines scroll counts between two steps, so a flung wheel or a
-/// trackpad's burst moves the zoom a few notches and not to its end at once.
 const SCROLL_HELD: f32 = 6.0;
 
-/// One input's recent range, the low and high it has moved between.
 #[derive(Clone, Copy, Debug, Default)]
 struct Range {
     floor: f32,
@@ -524,20 +363,15 @@ struct Range {
 }
 
 impl Range {
-    /// `value` with `share` of [`ADAPT`] of it replaced by its place in the
-    /// range, after the range takes it in.
     fn adapt(&mut self, value: f32, share: f32, dt: f32) -> f32 {
         self.adapt_over(value, SPAN, share, dt)
     }
 
-    /// The same, spread over at least `narrowest`.
     fn adapt_over(&mut self, value: f32, narrowest: f32, share: f32, dt: f32) -> f32 {
         let place = self.place(value, narrowest, dt);
         value + (place - value) * ADAPT * share
     }
 
-    /// Takes `value` in and returns its place in the range, 0..1, spread
-    /// over at least `narrowest`.
     fn place(&mut self, value: f32, narrowest: f32, dt: f32) -> f32 {
         let toward = |from: f32, to: f32, tau: f32| from + (to - from) * (1.0 - (-dt / tau).exp());
 
@@ -558,7 +392,6 @@ impl Range {
     }
 }
 
-/// One input on its way to the drive.
 #[derive(Clone, Copy, Debug, Default)]
 struct Eased {
     value: f32,
@@ -577,68 +410,43 @@ impl Eased {
     }
 }
 
-/// The pool's meaning and the newest values, turned into a [`Drive`] each
-/// time the main loop takes one.
 #[derive(Debug)]
 pub struct Mapper {
     kinds: Vec<Kind>,
-    /// Pool indices feeding low, mid and high.
     bands: Vec<usize>,
     values: Vec<f32>,
     time: f32,
     pointer: Option<[f32; 2]>,
-    /// The camera's buttons held, the left held, a left press and a camera
-    /// click since the last take, and the lines scrolled since then.
     orbit: bool,
     stir: bool,
     poke: Option<[f32; 2]>,
     reset: bool,
     scroll: f32,
-    /// Where a camera button went down and the seconds since, to tell a
-    /// click from a drag when it comes up.
     orbit_from: Option<([f32; 2], f32)>,
-    /// The highest pulse since the last take.
     pulse: f32,
-    /// Seconds of music played, for a pool with no aggregate.
     played: f32,
     played_from: Option<f32>,
-    /// The aggregate unwrapped: rox wraps it at 1, and a phase that jumps
-    /// back would snap whatever it turns.
+    /// rox wraps the aggregate at 1, and a phase that jumps back would snap whatever it turns.
     total: f32,
     total_from: Option<f32>,
-    /// Seconds since the last signals line, counted by the takes.
     quiet: f32,
     low: Eased,
     mid: Eased,
     high: Eased,
     level: Eased,
-    /// The recent ranges of low, mid, high and level.
     ranges: [Range; 4],
     beat: Beat,
-    /// Off, the pulse is rox's onset alone, for comparing the two.
     no_beat: bool,
-    /// The pulse the last take got from rox, to tell a new one.
     last_pulse: f32,
-    /// Beats of Ember's own that reached the drive, for the log: on the
-    /// low band or the sub slice, and on the kit's top.
     beats: u64,
     high_beats: u64,
 
-    /// What the newest signals line said of playback, from a rox that says.
     line_playing: Option<bool>,
-    /// The newest whole write of the spectrum and its age in seconds, once
-    /// one has been handed over.
     spectrum: Option<(Snapshot, Option<f32>)>,
-    /// How each jet's slice becomes one value.
     reduce: Reduce,
-    /// The jets the mode throws, their slices, and each one's range and
-    /// easing.
     slices: Vec<Slice>,
     jets: Vec<(Range, Eased)>,
-    /// Each jet's note, -1..1 across its slice, eased and held.
     notes: Vec<f32>,
-    /// The beats on the spectrum, with the slices they hear and their
-    /// ranges.
     sub: Slice,
     kit: Slice,
     sub_beat: Beat,
@@ -646,8 +454,6 @@ pub struct Mapper {
     sub_range: Range,
     kit_range: Range,
 
-    /// The music's loudness, eased, and the Sensitivity setting, 0..100,
-    /// which together say how far the scene opens.
     loud: f32,
     sensitivity: f32,
 }
@@ -702,7 +508,6 @@ impl Default for Mapper {
 }
 
 impl Mapper {
-    /// A mapper whose pulse is rox's onset alone, without Ember's beat.
     pub fn without_beat() -> Mapper {
         Mapper {
             no_beat: true,
@@ -710,19 +515,14 @@ impl Mapper {
         }
     }
 
-    /// How many beats of Ember's own have gone into the drive, on the low
-    /// band or the sub slice.
     pub fn beats(&self) -> u64 {
         self.beats
     }
 
-    /// How many on the kit's top.
     pub fn high_beats(&self) -> u64 {
         self.high_beats
     }
 
-    /// The jets the mode throws, each of which gets a slice of the
-    /// spectrum. At most [`MAX_JETS`].
     pub fn set_jets(&mut self, count: usize) {
         let count = count.min(MAX_JETS);
         if count != self.slices.len() {
@@ -732,8 +532,6 @@ impl Mapper {
         }
     }
 
-    /// How loud the music has to be for the scene to open fully: the
-    /// Sensitivity setting, 0..100, 50 as designed.
     pub fn set_sensitivity(&mut self, sensitivity: f32) {
         self.sensitivity = if sensitivity.is_finite() {
             sensitivity.clamp(0.0, 100.0)
@@ -742,45 +540,30 @@ impl Mapper {
         };
     }
 
-    /// How far the music's loudness opens the scene, 0..1: none in silence
-    /// or on a quiet master, all of it on a loud one.
     fn opening(&self) -> f32 {
         let full = OPEN_AT - SENSITIVITY_STEP * (self.sensitivity - 50.0);
         let open = smoothstep((full - OPEN_SPAN, full), self.loud);
 
-        // Music that can be heard at all keeps the scene a little open, so
-        // a quiet master draws sparse and soft instead of nothing.
         let audible = smoothstep(AUDIBLE, self.loud);
         open.max(QUIET_FLOOR * audible)
     }
 
-    /// How each jet's slice becomes one value: its loudest bin or its mean.
     pub fn set_reduce(&mut self, reduce: Reduce) {
         self.reduce = reduce;
     }
 
-    /// Each jet's slice, low to high.
     pub fn slices(&self) -> &[Slice] {
         &self.slices
     }
 
-    /// The newest whole write of the spectrum, read once a step, and how
-    /// old it is in seconds where that can be told. An unchanged counter
-    /// holds the last values: rox writes on its own clock, and a step that
-    /// comes between two writes has heard nothing new, not silence.
     pub fn spectrum(&mut self, snapshot: Snapshot, age: Option<f32>) {
         self.spectrum = Some((snapshot, age));
     }
 
-    /// What the newest signals line said of playback.
     pub fn playing(&mut self, playing: bool) {
         self.line_playing = Some(playing);
     }
 
-    /// Whether music plays: as the signals line says, or the spectrum's
-    /// playing bit while its writes are fresh, or None for an older rox
-    /// lending neither, which leaves the scene to infer it from the lines
-    /// stopping.
     fn is_playing(&self) -> Option<bool> {
         if let Some(playing) = self.line_playing {
             return Some(playing && self.quiet <= STALE);
@@ -812,9 +595,6 @@ impl Mapper {
                 .collect();
         }
 
-        // Values from before the pool changed belong to other signals. The
-        // eased inputs carry on from where they were, so the scene doesn't
-        // jump with the edit.
         self.values.clear();
         self.total_from = None;
     }
@@ -826,8 +606,6 @@ impl Mapper {
             }
         }
 
-        // The position moving is music playing. A jump bigger than a few
-        // frames is a seek, which plays nothing.
         if let Some(from) = self.played_from {
             let moved = time - from;
             if moved > 0.0 && moved < 0.25 {
@@ -853,12 +631,6 @@ impl Mapper {
         self.quiet = 0.0;
     }
 
-    /// One pointer event. The left button plays with the gas: a press bursts
-    /// it apart and a held drag stirs it. The middle and the right turn the
-    /// camera, and one clicked without a drag puts the view back. A press
-    /// rox sends with no button, which the contract doesn't, turns the camera
-    /// as every press did before the buttons were told apart. The back and
-    /// forward buttons do nothing.
     fn pointer(&mut self, pointer: Pointer) {
         let at = match (pointer.x, pointer.y) {
             (Some(x), Some(y)) if x.is_finite() && y.is_finite() => {
@@ -905,7 +677,6 @@ impl Mapper {
         }
     }
 
-    /// What the newest readings say, before any easing.
     fn readings(&self) -> Drive {
         let stale = self.quiet > STALE || self.line_playing == Some(false);
         let value = |i: Option<usize>| {
@@ -935,15 +706,11 @@ impl Mapper {
         }
     }
 
-    /// This step's drive, `dt` seconds after the last. The pulse starts
-    /// again from nothing.
     pub fn take(&mut self, dt: f32) -> Drive {
         self.quiet += dt;
         let read = self.readings();
         let playing = self.is_playing();
 
-        // The level comes from the pool, or the spectrum's loudest bin when
-        // the pool has none: the same measure across the whole row.
         let has = |kind: Kind| self.kinds.contains(&kind);
         let row = self.row(playing);
         let raw_level = match &row {
@@ -951,9 +718,6 @@ impl Mapper {
             _ => read.level,
         };
 
-        // How loud the music really is. Each input's place in its own range
-        // lifts it only as far as that opens the scene, so a quiet master
-        // stays quiet instead of swinging as hard as a loud one.
         let clean_level = if raw_level.is_finite() {
             raw_level.clamp(0.0, 1.0)
         } else {
@@ -965,8 +729,7 @@ impl Mapper {
             LOUD_EASE.1
         };
         self.loud += (clean_level - self.loud) * (1.0 - (-dt / tau).exp());
-        // A pool with no level and no spectrum says nothing of loudness, so
-        // the scene isn't held shut for want of it.
+
         let open = if has(Kind::Level) || row.is_some() {
             self.opening()
         } else {
@@ -984,7 +747,6 @@ impl Mapper {
         }
         let [low, mid, high, level] = adapted;
 
-        // rox's onset fired when its pulse jumps, not while it decays.
         let onset = read.pulse >= ONSET_FIRES && read.pulse > self.last_pulse + 0.05;
         self.last_pulse = read.pulse;
 
@@ -1011,7 +773,6 @@ impl Mapper {
             self.high_beats += 1;
         }
 
-        // The music as it sounds, for Auto.
         let mut tone = [0.0; crate::drive::TONES];
         match &row {
             Some(row) => {
@@ -1032,9 +793,6 @@ impl Mapper {
             beat: own > 0.0 || onset,
         };
 
-        // A hit lands only as far as the music is loud: rox's onset fires on
-        // a jump of the band whatever its level, and on a quiet master every
-        // kick flared the scene as hard as on a loud one.
         let hits = open * open;
 
         let mut drive = Drive {
@@ -1051,8 +809,6 @@ impl Mapper {
             ..read
         };
 
-        // A pool with no bands leaves the swirl and the curls to the jets:
-        // the low, middle and top thirds of them.
         if let Some(jets) = &jets
             && jets.count > 0
             && !self.kinds.iter().any(|k| matches!(k, Kind::Band(_)))
@@ -1067,7 +823,6 @@ impl Mapper {
             drive.high = third(2);
         }
 
-        // The pointer's one-off events are this step's alone.
         self.pulse = 0.0;
         self.poke = None;
         self.reset = false;
@@ -1078,8 +833,6 @@ impl Mapper {
         drive
     }
 
-    /// The log row this step reads, or None with no spectrum. Zeros once
-    /// nothing plays, whatever the last write held.
     fn row(&self, playing: Option<bool>) -> Option<[f32; LOG_BINS]> {
         let (snapshot, _) = self.spectrum?;
         Some(if playing == Some(false) {
@@ -1089,8 +842,6 @@ impl Mapper {
         })
     }
 
-    /// Each jet's energy from its slice, and the beats on the sub and the
-    /// kit, from one log row.
     fn spectrum_step(
         &mut self,
         row: &[f32; LOG_BINS],
@@ -1115,9 +866,6 @@ impl Mapper {
             *place = range.place(*raw, JET_SPAN, dt);
         }
 
-        // Each jet adapts to its own range as far as its slice is present
-        // in the music, its ceiling against the loudest slice's, and as far
-        // as the music is loud enough to open the scene.
         let loudest = self
             .jets
             .iter()
@@ -1129,7 +877,6 @@ impl Mapper {
             jets.energy[i] = eased.toward(adapted, JET_EASE, dt);
         }
 
-        // Each jet's note, while its slice sounds loud enough to have one.
         for (i, (slice, note)) in self.slices.iter().zip(&mut self.notes).enumerate() {
             if places[i] >= NOTE_GATE
                 && let Some(pitch) = slice.pitch(row)
@@ -1177,20 +924,16 @@ struct Inbox {
     mapper: Mapper,
     hello: Option<Hello>,
     themes: Themes,
-    /// The newest `size` and `settings` lines the main loop hasn't taken.
     size: Option<Size>,
     settings: Option<Values>,
     paused: bool,
     closed: bool,
     pointers: PointerTally,
-    /// The last palette line as the log said it, so a repeat isn't said.
     palette_said: String,
 }
 
 impl Inbox {
     fn take(&mut self, line: &[u8]) {
-        // A line that isn't JSON, or isn't an object, is skipped as an
-        // unknown one would be.
         let Ok(line) = serde_json::from_slice::<Line>(line) else {
             return;
         };
@@ -1213,11 +956,8 @@ impl Inbox {
         } else if let Some(size) = line.size {
             self.size = Some(size);
         } else if let Some(settings) = line.settings {
-            // Always the whole set, so the newest replaces any unread one.
             self.settings = Some(settings);
         } else if let Some(cover) = line.cover {
-            // A counter, or null for no cover. Anything else isn't a cover
-            // line this version knows.
             if cover.is_null() {
                 self.themes.cover = Some(None);
             } else if let Some(seq) = cover.as_u64() {
@@ -1225,9 +965,6 @@ impl Inbox {
             }
         }
         if let Some(palette) = line.palette {
-            // Each new palette goes to the log once, the stage with it: the
-            // ground a scene lies on comes from these, and a wrong one is
-            // otherwise only seen as a panel that doesn't match its window.
             let said = palette.describe();
             if said != self.palette_said {
                 log::info!("palette: {said}");
@@ -1256,8 +993,6 @@ impl Inbox {
 
 type Shared = Arc<(Mutex<Inbox>, Condvar)>;
 
-/// Reads whole lines of any length until the reader closes, then marks the
-/// inbox closed.
 fn pump(mut reader: impl BufRead, shared: &Shared) {
     let mut line = Vec::new();
 
@@ -1273,21 +1008,17 @@ fn pump(mut reader: impl BufRead, shared: &Shared) {
     wake.notify_all();
 }
 
-/// Whether the main loop goes on.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Flow {
     Run,
-    /// stdin closed: rox wants this process gone.
     Closed,
 }
 
-/// The main loop's side of the reader thread.
 pub struct Wire {
     shared: Shared,
 }
 
 impl Wire {
-    /// Starts reading stdin.
     pub fn stdin() -> Wire {
         Wire::spawn(|| std::io::stdin().lock())
     }
@@ -1299,7 +1030,6 @@ impl Wire {
         Wire { shared }
     }
 
-    /// Waits for `hello`, the first line rox writes.
     pub fn hello(&self, within: Duration) -> Result<Hello, String> {
         let (inbox, wake) = &*self.shared;
         let (inbox, _) = wake
@@ -1313,8 +1043,6 @@ impl Wire {
             .ok_or_else(|| "no hello from rox".to_string())
     }
 
-    /// Sleeps until `until`. While paused it sleeps until rox unpauses,
-    /// whatever `until` says, and the bool says it was paused.
     pub fn wait(&self, until: Instant) -> (Flow, bool) {
         let (inbox, wake) = &*self.shared;
         let mut inbox = inbox.lock().unwrap();
@@ -1338,24 +1066,19 @@ impl Wire {
         }
     }
 
-    /// This step's drive, `dt` seconds after the last.
     pub fn take(&self, dt: f32) -> Drive {
         self.shared.0.lock().unwrap().mapper.take(dt)
     }
 
-    /// The theme's lines since the last call.
     pub fn themes(&self) -> Themes {
         std::mem::take(&mut self.shared.0.lock().unwrap().themes)
     }
 
-    /// How many beats of Ember's own have gone into the drive, on the low
-    /// end and on the kit's top.
     pub fn beats(&self) -> (u64, u64) {
         let inbox = self.shared.0.lock().unwrap();
         (inbox.mapper.beats(), inbox.mapper.high_beats())
     }
 
-    /// How loud the music has to be for the scene to open fully, 0..100.
     pub fn set_sensitivity(&self, sensitivity: f32) {
         self.shared
             .0
@@ -1365,40 +1088,32 @@ impl Wire {
             .set_sensitivity(sensitivity);
     }
 
-    /// The jets the mode throws, for the spectrum's slices.
     pub fn set_jets(&self, count: usize) {
         self.shared.0.lock().unwrap().mapper.set_jets(count);
     }
 
-    /// The newest whole write of the spectrum, for the next take.
     pub fn spectrum(&self, snapshot: Snapshot, age: Option<f32>) {
         self.shared.0.lock().unwrap().mapper.spectrum(snapshot, age);
     }
 
-    /// The newest size rox told since the last call, if it told one.
     pub fn size(&self) -> Option<Size> {
         self.shared.0.lock().unwrap().size.take()
     }
 
-    /// The newest settings since the last call, if any came.
     pub fn settings(&self) -> Option<Values> {
         self.shared.0.lock().unwrap().settings.take()
     }
 
-    /// What the pointer did since the last call.
     pub fn pointers(&self) -> PointerTally {
         std::mem::take(&mut self.shared.0.lock().unwrap().pointers)
     }
 
-    /// Takes `line` as if rox had written it, on this thread and at once,
-    /// for a test or a preview standing in for rox.
     pub fn line(&self, line: &[u8]) {
         let (inbox, wake) = &*self.shared;
         inbox.lock().unwrap().take(line);
         wake.notify_all();
     }
 
-    /// A wire that reads `reader` in place of stdin.
     pub fn reading(reader: impl BufRead + Send + 'static) -> Wire {
         Wire::spawn(move || reader)
     }
@@ -1444,9 +1159,6 @@ mod tests {
 
     #[test]
     fn kinds_say_what_names_cant() {
-        // Every name is the user's, so only the kinds tell them apart. The
-        // bands sort by `low`, and an unknown kind is a plain value that
-        // doesn't stand in for a band while real bands exist.
         let inbox = mapped(&[
             r#"{"pool":[{"id":1,"name":"Air","kind":"band","low":4000,"high":12000},{"id":2,"name":"Bass","kind":"band","low":30,"high":120},{"id":3,"name":"Hits","kind":"onset","low":30,"high":120},{"id":4,"name":"Loud","kind":"level"},{"id":5,"name":"Run","kind":"aggregate"},{"id":6,"name":"Snap","kind":"trigger"},{"id":7,"name":"Body","kind":"band","low":250,"high":2000},{"id":8,"name":"Odd","kind":"spectral flux"}]}"#,
             r#"{"signals":[0.9,0.2,0.0,0.6,0.25,0.8,0.5,0.33],"time":3.0}"#,
@@ -1512,7 +1224,6 @@ mod tests {
             r#"{"signals":[0.1,0.3],"time":1.016}"#,
         ]);
 
-        // Whole on the first take: a pulse isn't eased.
         assert_eq!(inbox.mapper.take(DT).pulse, 0.8);
         assert_eq!(inbox.mapper.take(DT).pulse, 0.0);
 
@@ -1524,7 +1235,6 @@ mod tests {
     fn an_empty_pool_leaves_drive_at_rest() {
         let mut inbox = mapped(&[r#"{"pool":[]}"#, r#"{"signals":[],"time":0.0}"#]);
 
-        // A pool that says nothing of loudness doesn't hold the scene shut.
         assert_eq!(
             inbox.mapper.take(DT),
             Drive {
@@ -1546,16 +1256,12 @@ mod tests {
             low
         };
 
-        // One frame of full bass doesn't pop the scene to full.
         let first = feed(&mut inbox, 1.0, 1);
         assert!(first > 0.2 && first < 0.5, "after one frame {first}");
 
-        // A tenth of a second in, it's nearly there.
         let risen = feed(&mut inbox, 1.0, 5);
         assert!(risen > 0.9, "after six frames {risen}");
 
-        // Falling takes several times longer than rising did: a tenth of a
-        // second after the drop, more than half is still there.
         let fallen = feed(&mut inbox, 0.0, 6);
         assert!(
             fallen > 0.5,
@@ -1573,9 +1279,6 @@ mod tests {
             inbox.mapper.take(DT).low
         };
 
-        // Twenty seconds of a master that holds the bass between 0.75 and
-        // 1, a beat every half second: the scene moves with each beat
-        // across a good part of its range instead of sitting at the top.
         let mut seen = (1.0f32, 0.0f32);
         for frame in 0..60 * 20 {
             let beat = (frame % 30) as f32 / 30.0;
@@ -1587,7 +1290,6 @@ mod tests {
         assert!(seen.1 > 0.85, "the beats peak at {}", seen.1);
         assert!(seen.1 - seen.0 > 0.3, "the beats swing only {seen:?}");
 
-        // A quiet passage after it reads quiet at once.
         let mut low = 1.0;
         for _ in 0..60 {
             low = feed(0.3);
@@ -1597,8 +1299,6 @@ mod tests {
 
     #[test]
     fn a_quiet_master_stays_quiet_and_its_kicks_dont_flare() {
-        // The same kick pattern at two loudnesses, with rox's onset firing
-        // on every kick at both, as it does: it reads a jump, not a level.
         let run = |offset: f32, sensitivity: f32| {
             let mut inbox = mapped(&[
                 r#"{"pool":[{"id":1,"name":"Bass","kind":"band","low":30,"high":120},{"id":2,"name":"Level","kind":"level"},{"id":3,"name":"Kick","kind":"onset","low":30,"high":120}]}"#,
@@ -1629,7 +1329,6 @@ mod tests {
         assert!(quiet < 0.5, "a quiet master's bass still reaches {quiet}");
         assert!(quiet_pulse < 0.15, "its kicks still flare at {quiet_pulse}");
 
-        // Sensitivity up opens the same quiet master again.
         let (opened, opened_pulse) = run(0.55, 100.0);
         assert!(
             opened > quiet + 0.1 && opened_pulse > 0.3,
@@ -1647,8 +1346,6 @@ mod tests {
             inbox.mapper.take(DT);
         }
 
-        // No more lines, as when playback stops with the values still high:
-        // within two and a half seconds the scene is back at rest.
         let mut drive = Drive::default();
         for _ in 0..150 {
             drive = inbox.mapper.take(DT);
@@ -1675,8 +1372,6 @@ mod tests {
 
     #[test]
     fn a_wrapping_aggregate_keeps_counting() {
-        // rox wraps a total at 1. The phase carries on past it instead of
-        // snapping back.
         let mut inbox = mapped(&[r#"{"pool":[{"id":1,"name":"Run","kind":"aggregate"}]}"#]);
         let mut phases = Vec::new();
         for value in [0.9, 0.97, 0.03, 0.1] {
@@ -1703,7 +1398,6 @@ mod tests {
         assert_eq!(drive.poke, Some([0.3, 0.5]));
         assert!(inbox.paused);
 
-        // The click is the one step's; the button stays held.
         let drive = inbox.mapper.take(DT);
         assert!(drive.stir && drive.poke.is_none());
 
@@ -1722,21 +1416,17 @@ mod tests {
         let drive = inbox.mapper.take(DT);
         assert!(drive.orbit && !drive.stir && drive.poke.is_none());
 
-        // Let go where it went down: a click, which puts the view back.
         inbox.take(br#"{"pointer":{"kind":"up","x":0.5,"y":0.5,"button":"middle"}}"#);
         let drive = inbox.mapper.take(DT);
         assert!(!drive.orbit && drive.reset);
         assert!(!inbox.mapper.take(DT).reset);
 
-        // A drag with the right isn't a click.
         inbox.take(br#"{"pointer":{"kind":"down","x":0.2,"y":0.5,"button":"right"}}"#);
         inbox.take(br#"{"pointer":{"kind":"move","x":0.6,"y":0.5}}"#);
         assert!(inbox.mapper.take(DT).orbit);
         inbox.take(br#"{"pointer":{"kind":"up","x":0.6,"y":0.5,"button":"right"}}"#);
         assert!(!inbox.mapper.take(DT).reset);
 
-        // A press and release between two steps still clicks; back and
-        // forward do nothing; scroll adds up, held to a few notches.
         inbox.take(br#"{"pointer":{"kind":"down","x":0.7,"y":0.3,"button":"left"}}"#);
         inbox.take(br#"{"pointer":{"kind":"up","x":0.7,"y":0.3,"button":"left"}}"#);
         inbox.take(br#"{"pointer":{"kind":"down","x":0.7,"y":0.3,"button":"back"}}"#);
@@ -1748,14 +1438,12 @@ mod tests {
         assert!(!drive.stir && !drive.orbit);
         assert_eq!(drive.scroll, SCROLL_HELD);
 
-        // Nothing past the picture or not a number gets through.
         inbox.take(br#"{"pointer":{"kind":"move","x":7.0,"y":-3.0}}"#);
         assert_eq!(inbox.mapper.take(DT).pointer, Some([1.0, 0.0]));
     }
 
     #[test]
     fn a_long_line_is_read_whole() {
-        // A pool line far past a pipe's atomic write size.
         let names: Vec<String> = (0..4000)
             .map(|i| format!(r#"{{"id":{i},"name":"band {}-{} Hz"}}"#, 4000 - i, 5000 - i))
             .collect();
@@ -1823,9 +1511,6 @@ mod tests {
 
     #[test]
     fn a_missing_or_unknown_host_is_a_panel() {
-        // An older rox says nothing; a later one may say a host this
-        // version doesn't know, or something that isn't a name at all, and
-        // the rest of hello still holds.
         for line in [
             r#"{"hello":1,"width":64,"height":32,"handle":0}"#,
             r#"{"hello":1,"width":64,"height":32,"handle":0,"host":"wallpaper"}"#,
@@ -1891,9 +1576,6 @@ mod tests {
 
     #[test]
     fn a_ringing_kick_fires_bursts_rox_onset_misses() {
-        // A loud master: the low band jumps to 0.98 on each kick at 140
-        // bpm and only falls to 0.86 between them, the level held high.
-        // rox's onset never fires on it, so every pulse is Ember's own.
         let mut inbox = mapped(&[
             r#"{"pool":[{"id":1,"name":"band 30-120 Hz"},{"id":2,"name":"level"},{"id":3,"name":"onset 30-120 Hz"}]}"#,
         ]);
@@ -1914,13 +1596,10 @@ mod tests {
             bursts += usize::from(trigger.fires(drive.pulse, &tuning, DT));
         }
 
-        // 23 kicks in ten seconds. The first few go to the ranges settling.
         assert!((18..=24).contains(&bursts), "{bursts} bursts");
         assert_eq!(inbox.mapper.beats() as usize, bursts);
     }
 
-    /// A write of the spectrum with `lit` bins at their values over a
-    /// floor of `floor`.
     fn write_over(floor: f32, seq: u64, lit: &[(usize, f32)]) -> Snapshot {
         let mut log = [floor; LOG_BINS];
         for &(bin, value) in lit {
@@ -1990,8 +1669,6 @@ mod tests {
             drive
         };
 
-        // A tone held half a second at each of five pitches, low to high:
-        // the loudest jet climbs with it.
         let mut last = 0;
         for (i, hz) in [40.0, 100.0, 440.0, 2000.0, 9000.0].into_iter().enumerate() {
             let jet = loudest(&feed(&mut mapper, crate::spectrum::bin_of(hz)));
@@ -2020,14 +1697,12 @@ mod tests {
             drive.jets.expect("the spectrum's jets").pitch[5]
         };
 
-        // Three notes climbing inside jet 6's slice, each held a beat.
         let low = play(&mut mapper, slice.0 + 2, 0.9, 30);
         let middle = play(&mut mapper, (slice.0 + slice.1) / 2, 0.9, 30);
         let high = play(&mut mapper, slice.1 - 3, 0.9, 30);
         assert!(low < middle && middle < high, "{low} {middle} {high}");
         assert!(low < -0.3 && high > 0.3, "{low} {high}");
 
-        // The top note dying away to nothing keeps its place.
         let dying = play(&mut mapper, slice.1 - 3, 0.05, 60);
         assert!((dying - high).abs() < 0.05, "{dying} against {high}");
     }
@@ -2042,8 +1717,6 @@ mod tests {
         }
         let held = mapper.take(DT).jets.unwrap().energy;
 
-        // Ten steps with no new write: rox's clock hasn't ticked, which
-        // isn't silence. The jets stay where they were.
         for _ in 0..10 {
             mapper.spectrum(write(60, &[(29, 0.9)]), Some(0.02));
         }
@@ -2060,7 +1733,6 @@ mod tests {
         mapper.spectrum(write(2, &[(29, 0.9)]), Some(0.01));
         assert_eq!(mapper.take(DT).playing, Some(true));
 
-        // The playing bit still set, but nothing written for a second.
         mapper.spectrum(write(2, &[(29, 0.9)]), Some(1.0));
         let drive = mapper.take(DT);
         assert_eq!(drive.playing, Some(false));
@@ -2068,15 +1740,12 @@ mod tests {
 
     #[test]
     fn playing_comes_from_the_line_then_the_spectrum() {
-        // An older rox: no key and no spectrum, so nothing to go on.
         let mut inbox = mapped(&[
             r#"{"pool":[{"id":1,"name":"level"}]}"#,
             r#"{"signals":[0.5],"time":1.0}"#,
         ]);
         assert_eq!(inbox.mapper.take(DT).playing, None);
 
-        // The line says so, and stopping zeroes the readings at once
-        // instead of a second later.
         inbox.take(br#"{"signals":[0.5],"time":1.0,"playing":true}"#);
         assert_eq!(inbox.mapper.take(DT).playing, Some(true));
         inbox.take(br#"{"signals":[0.5],"time":1.0,"playing":false}"#);
@@ -2086,9 +1755,6 @@ mod tests {
 
     #[test]
     fn a_pinned_bass_still_moves_its_jets() {
-        // A loud master: the pool's bass band sits at 1 for good, and the
-        // spectrum's sub swings by 6 dB with each kick at 120 bpm under a
-        // bass note held at the top of the window.
         let pool = r#"{"pool":[{"id":1,"name":"band 30-120 Hz"},{"id":2,"name":"level"}]}"#;
         let mut bands = mapped(&[pool]);
         let mut heard = mapped(&[pool]);

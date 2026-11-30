@@ -5,15 +5,11 @@ license = "MIT OR Apache-2.0"
 edition = "2024"
 publish = false
 
-# A workspace of its own, so the packer's crates stay out of the renderer's
-# Cargo.lock and out of what the flake vendors to build it.
+# Its own workspace, so the packer's crates stay out of the renderer's Cargo.lock and the flake's vendoring.
 [workspace]
 
 [dependencies]
-# Deflate and its checksum, the two pieces of a zip archive that aren't
-# plain bytes. miniz_oxide is the deflater rox's own zip crate goes through.
 miniz_oxide = "0.8.9"
 crc32fast = "1.5.6"
-# The manifest is rewritten with its keys in the order they were written.
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 sha2 = "0.10.9"

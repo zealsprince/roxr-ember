@@ -1,9 +1,3 @@
-//! A cover for the preview to theme from: a JPEG or PNG, from a file or the
-//! track's own art, made into the square rox would send. rox fits a cover
-//! inside 256 by 256 keeping its shape, centred, with transparent bands
-//! round it, and so does this, so the cover's colours come out the way the
-//! renderer gets them.
-
 use std::io::Cursor;
 
 use zune_jpeg::JpegDecoder;
@@ -13,14 +7,12 @@ use zune_jpeg::zune_core::options::DecoderOptions;
 
 use roxr_ember::cover::SIDE;
 
-/// An image's size and its RGBA8 pixels, top row first.
 pub struct Image {
     pub width: usize,
     pub height: usize,
     pub rgba: Vec<u8>,
 }
 
-/// Decodes a JPEG or a PNG by its first bytes.
 pub fn decode(bytes: &[u8]) -> Result<Image, String> {
     if bytes.starts_with(b"\x89PNG") {
         png(bytes)
@@ -54,8 +46,6 @@ fn png(bytes: &[u8]) -> Result<Image, String> {
         .map_err(|e| format!("cover: {e}"))?;
     buffer.truncate(frame.buffer_size());
 
-    // Every colour type comes out as eight bits a channel, in one to four
-    // channels.
     let rgba = match frame.color_type {
         png::ColorType::Rgba => buffer,
         png::ColorType::Rgb => buffer
@@ -81,9 +71,6 @@ fn png(bytes: &[u8]) -> Result<Image, String> {
     })
 }
 
-/// The image fitted into rox's 256 by 256 square. Each square pixel takes
-/// the average of the image pixels under it, so a big cover isn't reduced
-/// to every hundredth pixel.
 pub fn square(image: &Image) -> Vec<u8> {
     let mut out = vec![0u8; SIDE * SIDE * 4];
     if image.width == 0 || image.height == 0 || image.rgba.len() < image.width * image.height * 4 {
@@ -98,7 +85,6 @@ pub fn square(image: &Image) -> Vec<u8> {
     let (left, top) = ((SIDE - w) / 2, (SIDE - h) / 2);
 
     for y in 0..h {
-        // The rows and columns of the image this pixel covers, at least one.
         let y0 = y * image.height / h;
         let y1 = ((y + 1) * image.height / h).max(y0 + 1);
         for x in 0..w {
@@ -139,7 +125,6 @@ mod tests {
         let square = square(&image);
         let alpha = |y: usize| square[(y * SIDE + 128) * 4 + 3];
 
-        // A 2:1 cover fills rows 64 to 191, as the guide says.
         assert_eq!(alpha(63), 0);
         assert_eq!(alpha(64), 255);
         assert_eq!(alpha(191), 255);

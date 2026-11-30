@@ -1,33 +1,18 @@
-//! The zip archive a `.roxr` is, written with the rules rox's own packer
-//! keeps (`rox_package::pack` in rox): entries sorted by the bytes of their
-//! names, each deflated, stamped 1980-01-01 00:00, carrying its Unix mode,
-//! and no directory entries. Names rox would refuse are refused here first.
-//!
-//! The mode is the caller's, not the file's on disk: a build downloaded from
-//! another CI job has lost its executable bit, and a checkout's umask would
-//! otherwise change the bytes.
-//!
-//! The reader is only for checking archives this tool wrote, or one made
-//! by hand to test that check. It takes stored and deflated entries and no
-//! zip64.
+//! Matches rox's packer (`rox_package::pack`): names sorted by bytes, deflated, stamped 1980-01-01, no directories.
+//! The mode is the caller's: a CI artifact loses its executable bit, and a checkout's umask would change the bytes.
 
 use std::collections::HashSet;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
-    /// Forward slashes, relative.
     pub name: String,
     pub data: Vec<u8>,
-    /// The permission bits, `0o755` or `0o644`.
     pub mode: u32,
 }
 
-// 1980-01-01 00:00:00 in DOS form, the time rox stamps on every entry.
 const DOS_TIME: u16 = 0;
 const DOS_DATE: u16 = (1 << 5) | 1;
 
-// Made by Unix (3), so a reader takes the high half of the external
-// attributes as the file's mode.
 const MADE_BY: u16 = (3 << 8) | 20;
 const NEEDED: u16 = 20;
 const STORED: u16 = 0;
@@ -39,7 +24,6 @@ const LOCAL: u32 = 0x04034b50;
 const CENTRAL: u32 = 0x02014b50;
 const END: u32 = 0x06054b50;
 
-/// The archive's bytes. Sorts the entries and refuses any name rox would.
 pub fn write(mut entries: Vec<Entry>) -> Result<Vec<u8>, String> {
     entries.sort_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes()));
 
@@ -99,7 +83,7 @@ pub fn write(mut entries: Vec<Entry>) -> Result<Vec<u8>, String> {
         put32(&mut central, packed_size);
         put32(&mut central, size);
         put16(&mut central, name_len);
-        // Extra field, comment, disk number and internal attributes.
+
         put16(&mut central, 0);
         put16(&mut central, 0);
         put16(&mut central, 0);
@@ -126,7 +110,6 @@ pub fn write(mut entries: Vec<Entry>) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// Every file entry, in archive order.
 pub fn read(bytes: &[u8]) -> Result<Vec<Entry>, String> {
     let end = (0..=bytes.len().saturating_sub(22))
         .rev()
@@ -185,8 +168,6 @@ fn data_of(
         return Err(cut());
     }
 
-    // The local header's own lengths, which can differ from the central
-    // directory's extra field.
     let name_len = usize::from(get16(bytes, local + 26).ok_or_else(cut)?);
     let extra_len = usize::from(get16(bytes, local + 28).ok_or_else(cut)?);
     let start = local + 30 + name_len + extra_len;
@@ -208,7 +189,6 @@ fn data_of(
     Ok(data)
 }
 
-/// rox's `safe_name` in `rox_package`: the same rules on every platform.
 pub fn safe_name(raw: &str) -> Result<(), String> {
     if raw.is_empty() {
         return Err("an empty name".to_string());
@@ -243,8 +223,6 @@ pub fn safe_name(raw: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A control, a bidi mark, a line or paragraph separator, or a zero-width
-/// character: the set rox's `text::misleads` refuses in a name.
 fn misleads(c: char) -> bool {
     c.is_control()
         || matches!(

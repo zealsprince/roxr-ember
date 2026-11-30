@@ -1,7 +1,3 @@
-// The curl's strength, for vorticity confinement in the forces pass.
-// Reads velocity, writes the length of its curl into a scalar volume (the
-// divergence pair's back volume, free until the divergence pass).
-
 @group(0) @binding(1) var velocity_in: texture_3d<f32>;
 @group(0) @binding(2) var vorticity_out: texture_storage_3d<r16float, write>;
 

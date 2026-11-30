@@ -1,32 +1,19 @@
-//! The renderer's side of rox's frame mapping, written from rox's renderers
-//! guide (`docs/03-implementation/11-renderers.md`, "The mapping" and
-//! "Writing a frame"). rox makes one block per session: a 4096-byte header,
-//! then two slots, each a 64-byte slot header and the frame's RGBA8 pixels.
-//! A frame goes to slot `n % 2` with its counter odd while it's written and
-//! even once it's whole, and an `f <n> <slot>` line on stdout announces it.
-//!
-//! Nothing is shared with rox but the block: no lock, no reply. The header is
-//! checked against the size rox gave in the environment before anything is
-//! written, so a block of another shape is refused here.
-
 use std::sync::atomic::{Ordering, fence};
 
 pub const MAGIC: [u8; 4] = *b"RXF1";
 pub const VERSION: u32 = 1;
 pub const SLOTS: u32 = 2;
 
-/// The layout's page, the same on every platform whatever the OS page is.
+/// The layout's page size, fixed whatever the OS page is.
 const PAGE: usize = 4096;
 const HEADER_BYTES: usize = PAGE;
 const SLOT_HEADER: usize = 64;
 
-/// Byte offsets inside a slot.
 const SEQ: usize = 0;
 const STAMP_NS: usize = 8;
 const SLOT_WIDTH: usize = 16;
 const SLOT_HEIGHT: usize = 20;
 
-/// The sizes rox's guide derives from width and height.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Layout {
     pub width: u32,
@@ -42,7 +29,6 @@ impl Layout {
         self.stride() * self.height as usize
     }
 
-    /// `64 + stride * height`, rounded up to the page.
     pub fn slot_bytes(&self) -> usize {
         (SLOT_HEADER + self.pixel_bytes()).div_ceil(PAGE) * PAGE
     }
@@ -55,7 +41,6 @@ impl Layout {
         HEADER_BYTES + slot as usize * self.slot_bytes()
     }
 
-    /// Whether a header says exactly this layout.
     pub fn matches(&self, header: &[u8]) -> bool {
         let u32_at = |at: usize| u32::from_le_bytes(header[at..at + 4].try_into().unwrap());
         let u64_at = |at: usize| u64::from_le_bytes(header[at..at + 8].try_into().unwrap());
@@ -71,22 +56,17 @@ impl Layout {
     }
 }
 
-/// A read-write view of the block rox lent this process.
 pub struct Writer {
     base: *mut u8,
     layout: Layout,
 }
 
 impl Writer {
-    /// Maps the block and checks its header. The only writer of the block
-    /// is this process, and only through this value.
     pub fn open(handle: u64, layout: Layout) -> Result<Writer, String> {
         let base = os::map(handle, layout.block_bytes())?;
         Writer::checked(base, layout)
     }
 
-    /// Maps the block at `fd`, the way [`Writer::open`] maps the one rox
-    /// lent as `ROX_FRAMES_FD`, and checks its header.
     #[cfg(unix)]
     pub fn open_fd(fd: i32, layout: Layout) -> Result<Writer, String> {
         let base = os::map_fd(fd, layout.block_bytes())?;
@@ -108,19 +88,11 @@ impl Writer {
         Ok(writer)
     }
 
-    /// Writes frame `n` into slot `n % 2` at the mapping's own size and
-    /// returns the slot. `draw` fills the pixels: `stride * height` bytes,
-    /// top row first, no row padding.
     pub fn frame(&mut self, n: u64, draw: impl FnOnce(&mut [u8])) -> u32 {
         let Layout { width, height } = self.layout;
         self.frame_at(n, width, height, draw)
     }
 
-    /// Writes frame `n` drawn at `width` by `height`, which a renderer that
-    /// resizes draws at once rox has told it a size: the slot's size words
-    /// say it, and `draw` fills `width * 4 * height` bytes from the slot's
-    /// start, rows packed at that width. The rest of the slot is left as it
-    /// was. A size past the mapping's is held to it, since rox refuses one.
     pub fn frame_at(
         &mut self,
         n: u64,
@@ -136,10 +108,7 @@ impl Writer {
         let at = self.layout.slot_offset(slot);
         let writing = n.wrapping_mul(2).wrapping_add(1);
 
-        // SAFETY: every offset is inside the slot by the layout's
-        // arithmetic, `bytes` is at most the layout's own pixel bytes, and
-        // the slot starts 4096-aligned, so the u64 and u32 stores are
-        // aligned.
+        // SAFETY: every offset is inside the slot, and the slot is 4096-aligned, so the stores are aligned.
         unsafe {
             let slot_base = self.base.add(at);
             store_u64(slot_base.add(SEQ), writing);
@@ -163,7 +132,6 @@ impl Writer {
         slot
     }
 
-    /// The mapping's size: the most a frame can be.
     pub fn layout(&self) -> Layout {
         self.layout
     }
@@ -175,20 +143,14 @@ impl Drop for Writer {
     }
 }
 
-/// The line that announces frame `n` in `slot`, newline included.
 pub fn announce(n: u64, slot: u32) -> String {
     format!("f {n} {slot}\n")
 }
 
-/// The line that announces frame `n`, drawn into the whole of rox's GPU
-/// texture.
 pub fn announce_texture(n: u64) -> String {
     format!("t {n}\n")
 }
 
-/// The line that announces frame `n`, drawn into the top-left `width` by
-/// `height` of rox's GPU texture. A renderer that resizes names the size on
-/// every frame, since rox can't read one off GPU memory.
 pub fn announce_texture_sized(n: u64, width: u32, height: u32) -> String {
     format!("t {n} {width} {height}\n")
 }
@@ -203,8 +165,6 @@ unsafe fn store_u32(at: *mut u8, value: u32) {
     unsafe { at.cast::<u32>().write_volatile(value.to_le()) }
 }
 
-/// `CLOCK_MONOTONIC` on Unix, the system clock since the Unix epoch on
-/// Windows, as the guide asks. rox only uses it for latency figures.
 fn clock_ns() -> u64 {
     #[cfg(unix)]
     {
@@ -230,7 +190,6 @@ fn clock_ns() -> u64 {
     }
 }
 
-/// The block is fd 3 on Unix, named by `ROX_FRAMES_FD`. hello's handle is 0.
 #[cfg(unix)]
 mod os {
     pub fn map(_handle: u64, len: usize) -> Result<*mut u8, String> {
@@ -242,8 +201,7 @@ mod os {
     }
 
     pub fn map_fd(fd: i32, len: usize) -> Result<*mut u8, String> {
-        // rox sealed the block's size, but a block shorter than the layout
-        // would fault on the first write past its end, so check.
+        // A block shorter than the layout would fault on the first write past its end.
         // SAFETY: fstat writes one stat we own.
         let mut stat: libc::stat = unsafe { std::mem::zeroed() };
         if unsafe { libc::fstat(fd, &mut stat) } != 0 {
@@ -280,8 +238,6 @@ mod os {
     }
 }
 
-/// The block is a section rox duplicated into this process, its handle
-/// value in hello. Written from the guide, never compiled.
 #[cfg(windows)]
 mod os {
     use windows_sys::Win32::Foundation::HANDLE;

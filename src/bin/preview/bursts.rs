@@ -1,16 +1,3 @@
-//! `--bursts`: what a track does to the jets, worked out on the CPU from the
-//! same signals, spectrum, wire mapping and flare rule the scene uses, so a
-//! whole track takes seconds and no GPU. It runs the same passage five ways:
-//! the pool's three bands with rox's onset alone and with Ember's beat added,
-//! and the spectrum with each jet reading its slice's mean, its peak, and
-//! the mix Ember keeps.
-//!
-//! For each it gives the flares, and for every jet how far its energy swings
-//! in a typical second, how much of the time it sits pinned near the top,
-//! how many jets are moving in a typical second, and how alike neighbouring
-//! jets move. Beside them, the low band's strongest repeat, as a rough
-//! measure of the pulse the flares should follow.
-
 use roxr_ember::drive::Drive;
 use roxr_ember::sim::{Trigger, Tuning};
 use roxr_ember::slices::Reduce;
@@ -20,17 +7,12 @@ use crate::audio::Track;
 use crate::scene::{DT, Setup, feed, mapper};
 use crate::signals::Analyser;
 
-/// A jet that swings at least this much in a second counts as moving in
-/// it. Under about 0.15 a jet looks held rather than moving with the music.
 const MOVING: f32 = 0.15;
 
-/// A jet at or above this counts as pinned at the top.
 const PINNED: f32 = 0.95;
 
-/// The span each line of the timeline covers, in seconds.
 const SPAN: usize = 15;
 
-/// One way of running the passage, and what it saw.
 struct Run {
     name: &'static str,
     mapper: Mapper,
@@ -38,12 +20,8 @@ struct Run {
     seq: u64,
     triggers: [Trigger; 2],
     flares: [usize; 2],
-    /// Flares low and high in each span of the timeline, and the level
-    /// summed over it.
     spans: Vec<([usize; 2], f32)>,
-    /// Each second's lowest and highest energy, per jet.
     seconds: Vec<Vec<(f32, f32)>>,
-    /// Every step's energies, per jet.
     energies: Vec<Vec<f32>>,
 }
 
@@ -165,8 +143,6 @@ impl Run {
     }
 }
 
-/// Pearson's correlation of two runs of energies, 1 for jets that move as
-/// one.
 fn correlation(a: &[f32], b: &[f32]) -> f32 {
     let n = a.len().min(b.len()).max(1) as f32;
     let (ma, mb) = (a.iter().sum::<f32>() / n, b.iter().sum::<f32>() / n);
@@ -179,9 +155,6 @@ fn correlation(a: &[f32], b: &[f32]) -> f32 {
     ab / (aa * bb).sqrt().max(1e-9)
 }
 
-/// The report for `seconds` of `track` from `start`, or the whole of it.
-/// The music before the start plays through the mappers too, so their
-/// ranges have settled by the time the count begins.
 pub fn report(track: &Track, setup: Setup, start: f64, seconds: Option<f64>) {
     let tuning = Tuning::default();
     let mut analyser = Analyser::new(track.rate);
@@ -256,9 +229,6 @@ pub fn report(track: &Track, setup: Setup, start: f64, seconds: Option<f64>) {
     }
 }
 
-/// The repeat of the low band's climbs between 50 and 220 a minute, by
-/// autocorrelation. Two and three beats repeat about as well as one, so
-/// it's the quickest repeat that scores within a fifth of the best.
 fn pulse(climbs: &[f32]) -> Option<f32> {
     let mean = climbs.iter().sum::<f32>() / climbs.len().max(1) as f32;
     let centred: Vec<f32> = climbs.iter().map(|c| c - mean).collect();

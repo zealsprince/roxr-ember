@@ -1,8 +1,3 @@
-//! The GPU: one device and queue. The renderer runs it headless, with no
-//! surface. Each part of the scene keeps a clone (wgpu's handles are shared
-//! references) and submits its own work. The readback is the one place that
-//! waits on the GPU.
-
 use wgpu::util::DeviceExt;
 
 #[derive(Clone)]
@@ -12,8 +7,6 @@ pub struct Gpu {
 }
 
 impl Gpu {
-    /// The default adapter, or the one `WGPU_BACKEND` and
-    /// `WGPU_ADAPTER_NAME` pick. Returns its name for the log.
     pub fn new() -> Result<(Gpu, String), String> {
         let instance =
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
@@ -25,12 +18,8 @@ impl Gpu {
         Gpu::from_adapter(&adapter)
     }
 
-    /// A device on `adapter`, which has to bind R16Float for storage.
-    /// Returns its name for the log. The preview picks its adapter for its
-    /// window's surface and comes in here.
     pub fn from_adapter(adapter: &wgpu::Adapter) -> Result<(Gpu, String), String> {
-        // The solver's scratch fields are R16Float, which WebGPU's core set
-        // can't bind for storage. Vulkan, Metal and DX12 adapters can.
+        // R16Float storage is outside WebGPU's core set. Vulkan, Metal and DX12 adapters have it.
         let features = wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
         if !adapter.features().contains(features) {
             return Err("the adapter can't bind R16Float for storage".into());
@@ -43,7 +32,6 @@ impl Gpu {
             return Err("the adapter can't bind R16Float for storage".into());
         }
 
-        // Timestamps time the sim and the draw for the log, when there are any.
         let timed = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("ember"),
@@ -57,8 +45,6 @@ impl Gpu {
         Ok((Gpu { device, queue }, name))
     }
 
-    /// A compute pipeline from WGSL source, with its bind group layouts
-    /// derived from the shader.
     pub fn compute(&self, label: &str, source: &str, entry: &str) -> wgpu::ComputePipeline {
         let module = self
             .device
@@ -78,8 +64,6 @@ impl Gpu {
             })
     }
 
-    /// A uniform buffer holding `value`, written again each step with
-    /// `queue.write_buffer`.
     pub fn uniform<T: bytemuck::Pod>(&self, label: &str, value: &T) -> wgpu::Buffer {
         self.device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -89,8 +73,6 @@ impl Gpu {
             })
     }
 
-    /// A bind group for group 0 of `pipeline`, binding each resource at its
-    /// index.
     pub fn bind(
         &self,
         pipeline: &wgpu::ComputePipeline,

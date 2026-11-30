@@ -1,10 +1,3 @@
-//! `--sections`: where a track's sections fall, worked out on the CPU from
-//! the same signals, spectrum and wire mapping the scene hears, so a whole
-//! track takes seconds and no GPU. It gives the sections Auto finds, the
-//! scenes it would change to and when, and beside them the sections the
-//! circuit turns on, so the two can be held against each other and against
-//! the music.
-
 use roxr_ember::auto::{Auto, Cause, Heard, Sections};
 use roxr_ember::mode::Mode;
 
@@ -12,10 +5,6 @@ use crate::audio::Track;
 use crate::scene::{DT, Setup, feed, mapper};
 use crate::signals::Analyser;
 
-/// The circuit's section rule, `circuit.rs`'s and
-/// `sim.rs`'s, copied here to measure it: the level eased to the phrase,
-/// held against its eight-second mean, a section once it rises well over
-/// after sinking under, and the circuit's turn after forty seconds without.
 struct Surge {
     swell: f32,
     mean: f32,

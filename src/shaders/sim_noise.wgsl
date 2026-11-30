@@ -1,13 +1,5 @@
-// The curl noise texture, written once when the simulation starts. Its own
-// shader, with no uniform: each texel is the curl of a vector potential of
-// value noise on a lattice that wraps, so the texture tiles and a repeating
-// sampler can read it at any scale. Two octaves, the finer at half
-// strength. The curl of anything is divergence free, so stirring with it
-// swirls the gas without squeezing it.
-
 @group(0) @binding(0) var curl_out: texture_storage_3d<rgba16float, write>;
 
-// Lattice cells across the texture in the coarser octave.
 const PERIOD: i32 = 8;
 
 fn pcg3(seed: vec3<u32>) -> vec3<u32> {
@@ -22,13 +14,11 @@ fn pcg3(seed: vec3<u32>) -> vec3<u32> {
     return v;
 }
 
-// Three values in -1..1 at a lattice point, wrapped every `period` cells.
 fn lattice(cell: vec3<i32>, period: i32) -> vec3<f32> {
     let wrapped = ((cell % period) + period) % period;
     return vec3<f32>(pcg3(bitcast<vec3<u32>>(wrapped)) >> vec3<u32>(8u)) / 8388608.0 - 1.0;
 }
 
-// The potential: three value noises at once, with a quintic fade.
 fn potential(p: vec3<f32>, period: i32) -> vec3<f32> {
     let cell = vec3<i32>(floor(p));
     let f = fract(p);
@@ -56,10 +46,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
 
-    // In lattice cells of the coarse octave.
     let p = (vec3<f32>(id) + 0.5) / vec3<f32>(size) * f32(PERIOD);
-    // A value noise's curl runs to about 2 on a side; this keeps the sum
-    // around 1.
+
     let c = (curl_at(p, PERIOD) + 0.5 * curl_at(p * 2.0, 2 * PERIOD)) * 0.4;
     textureStore(curl_out, id, vec4<f32>(c, 0.0));
 }

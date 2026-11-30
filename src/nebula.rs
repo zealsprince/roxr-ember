@@ -1,94 +1,47 @@
-//! The nebula: a web of filaments filling the volume, strands that meet at
-//! nodes and thin out between them, grown by walkers that run the web's
-//! edges and lay long-lived matter as they go. The web is a fixed graph:
-//! nodes spread evenly through a ball, each joined to its nearest few by a
-//! gently bowed edge. Its matter sits cold and dim, the cover's colours
-//! greyed, and lives for most of a minute of the music's clock, so the web
-//! renews itself by the walkers going round it again rather than fading
-//! out or filling in.
-//!
-//! Each walker belongs to a slice of the spectrum. The bass walkers keep to
-//! the lower part of the web and lay thick strands, the highs keep to the
-//! upper part and lay fine ones, so a band's light shows where it lives. A
-//! hit in a band lights its walkers' matter again from the newest back to
-//! the oldest (`glow.rs`), which runs along the strands they last walked,
-//! node to node.
-//!
-//! A rare strong hit sets a blast off at a node (`blasts.rs`): the sim
-//! shoves the gas round it, which carries the web's matter outward, and
-//! runners leave the node along its edges, laying hot matter that cools as
-//! they run on outward through the web. A click sends a few small runners
-//! out of the node under the pointer, and a drag let go sets a blast off
-//! there. On the CPU alone, so it's tested without a GPU.
-
 use glam::Vec3;
 
 use crate::blasts::{self, Blasts};
 use crate::hand::Touch;
 
-/// The walkers, the runners, and every jet the nebula throws.
 pub const WALKERS: usize = 48;
 pub const RUNNERS: usize = 16;
 pub const SLOTS: usize = WALKERS + RUNNERS;
 
-/// The slices of the spectrum the walkers share out, four to a slice.
 const BANDS: usize = 12;
 
-/// How many nodes the web has and how many of its nearest each joins. Up
-/// on the first, a finer mesh with shorter strands; up on the second, a
-/// tangle with no open cells.
 const NODES: usize = 90;
 const LINKS: usize = 3;
-/// How far from the middle the nodes reach, in sides: inside the fade, so
-/// the web's edge thins out on the fade and never on a face.
+
 const REACH: f32 = 0.38;
-/// The longest an edge may be, in sides: a node with no near neighbour
-/// keeps fewer links rather than a strand across the whole web.
+
 const LONGEST: f32 = 0.3;
-/// How far an edge bows off straight at most, as a share of its length.
-/// Up, the web reads as hung silk; down, as struts.
+
 const BOW: f32 = 0.18;
 
-/// How fast a walker runs, in sides a second of the music's clock, at rest
-/// and what its band at full adds. Up, the web renews sooner and a hit's
-/// light runs further along it in the same age.
 const SPEED: f32 = 0.014;
 const MUSIC_SPEED: f32 = 0.02;
-/// How much faster the walkers run while the web is first built, and for
-/// how long, in seconds of the music's clock: the web grows in over the
-/// first several seconds instead of a minute.
+
 const BUILD_SPEED: f32 = 7.0;
 const BUILD_TIME: f32 = 9.0;
 
-/// How strongly a walker keeps to its band's height when it picks the next
-/// edge at a node, against chance. Up, each band's strands keep to one
-/// layer of the web; down, every band wanders all of it.
 const KEEP_HEIGHT: f32 = 3.0;
-/// The height a bass walker keeps to and a top one, in sides.
+
 const HOME: (f32, f32) = (-0.24, 0.24);
 
-/// How far a node's bright knot reaches along its strands, in sides. Up,
-/// fat knots; down, the strands hardly swell where they meet.
 const KNOT: f32 = 0.035;
 
-/// How long a blast's runners run and how fast, in seconds and sides a
-/// second, and how far out they carry their heat, to 1/e in sides. Up on
-/// the last, a blast lights the web further out round it.
 const RUN_LIFE: f32 = 2.6;
 const RUN_SPEED: f32 = 0.16;
 const RUN_REACH: f32 = 0.18;
-/// How hot a full blast's runners leave the node, against a hit at full.
+
 const RUN_HEAT: f32 = 3.0;
-/// How hot a click's runners are, how long they run and how fast.
+
 const POKE_HEAT: f32 = 0.9;
 const POKE_LIFE: f32 = 1.2;
 const POKE_SPEED: f32 = 0.08;
 
-/// How far a drag has to travel, in sides, for letting it go to set a
-/// blast off.
 const FLING: f32 = 0.08;
 
-/// One edge of the web: its two nodes and how it bows.
 #[derive(Clone, Copy, Debug)]
 struct Edge {
     a: usize,
@@ -97,19 +50,14 @@ struct Edge {
     length: f32,
 }
 
-/// A walker or a runner on the web.
 #[derive(Clone, Copy, Debug)]
 struct Walker {
     edge: usize,
-    /// Running from the edge's a to its b, or back.
     forward: bool,
-    /// How far along the edge, 0..1.
     t: f32,
     position: Vec3,
     last: Vec3,
     band: usize,
-    /// For a runner: seconds it has left, its heat as it left, how far it
-    /// has run, its speed and the blast's centre it runs out from.
     life: f32,
     heat: f32,
     run: f32,
@@ -117,34 +65,25 @@ struct Walker {
     from: Vec3,
 }
 
-/// What the music and the pointer say this step, as the nebula hears it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Hearing {
-    /// Each slice's loudness, 0..1.
     pub energy: [f32; BANDS],
     pub open: f32,
     pub kick: f32,
     pub high: f32,
     pub playing: bool,
-    /// As the backdrop: no blasts, so nothing flashes under text.
     pub calm: bool,
     pub touch: Touch,
 }
 
-/// Where a jet of the nebula is this step.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tip {
     pub position: Vec3,
     pub last: Vec3,
     pub heading: Vec3,
-    /// Across its strand, square to its heading.
     pub side: Vec3,
     pub at: f32,
-    /// How much a node swells it here, 0 midway along an edge and 1 at a
-    /// node.
     pub knot: f32,
-    /// How hot what it lays leaves, for a runner; none for a walker, whose
-    /// band says.
     pub heat: Option<f32>,
     pub alive: bool,
 }
@@ -153,16 +92,12 @@ pub struct Tip {
 pub struct Nebula {
     nodes: Vec<Vec3>,
     edges: Vec<Edge>,
-    /// Each node's edges.
     links: Vec<Vec<usize>>,
     walkers: [Walker; WALKERS],
     runners: [Walker; RUNNERS],
     blasts: Blasts,
-    /// Seconds of the music's clock since the web started growing.
     age: f32,
-    /// A number that moves on with every choice, so the walk never repeats.
     luck: u32,
-    /// How far the held drag has travelled, and where it was.
     flung: f32,
     held: Option<Vec3>,
 }
@@ -173,8 +108,6 @@ impl Default for Nebula {
         let (edges, links) = join(&nodes);
 
         let walkers = std::array::from_fn(|k| {
-            // Every walker starts at a node of its own, spread through the
-            // web, each band's four apart.
             let node = (k * 7 + k / BANDS) % NODES;
             let edge = links[node].first().copied().unwrap_or(0);
             let forward = edges[edge].a == node;
@@ -214,13 +147,10 @@ impl Default for Nebula {
 }
 
 impl Nebula {
-    /// Grows the web in again from the next step, as a scene starting.
     pub fn regrow(&mut self) {
         self.age = 0.0;
     }
 
-    /// Moves the walkers, the runners and the blasts on by `dt` seconds of
-    /// the music's clock, hearing over `wall` seconds of the wall's.
     pub fn advance(&mut self, hearing: &Hearing, dt: f32, wall: f32) {
         let dt = dt.clamp(0.0, 0.1);
         self.age += dt;
@@ -252,8 +182,6 @@ impl Nebula {
             self.runners[k] = runner;
         }
 
-        // The blasts, heard on the wall's time; none as the backdrop. A new
-        // one lands on the node nearest where it went off.
         let touch = hearing.touch;
         let flung = self.fling(&touch);
         let blast_hearing = blasts::Hearing {
@@ -281,7 +209,6 @@ impl Nebula {
             }
         }
 
-        // A click lights the strands round the node under it.
         if touch.sparks > 0.0 && touch.reach > 0.0 && flung.is_none() {
             let node = self.nearest(touch.point);
             let band = self.loudest(&hearing.energy);
@@ -289,8 +216,6 @@ impl Nebula {
         }
     }
 
-    /// Where a drag let go after travelling far enough lands, the step it's
-    /// let go.
     fn fling(&mut self, touch: &Touch) -> Option<Vec3> {
         if touch.reach > 0.0 && touch.grip > 0.0 && touch.stir.length() > 0.05 {
             if let Some(was) = self.held {
@@ -306,8 +231,6 @@ impl Nebula {
         flung
     }
 
-    /// Sends runners out of `node` along each of its edges, as many as
-    /// there are free, in `band`'s colour.
     fn burst(&mut self, node: usize, band: usize, heat: f32, life: f32, speed: f32) {
         let centre = self.nodes[node];
         let edges = self.links[node].clone();
@@ -331,13 +254,10 @@ impl Nebula {
         }
     }
 
-    /// Runs `walker` on `step` sides along the web, onto the next edge at
-    /// each node it reaches.
     fn walk(&mut self, walker: &mut Walker, step: f32) {
         walker.last = walker.position;
         let mut left = step;
 
-        // A fast walker can pass a node in a step; a short edge twice.
         for _ in 0..4 {
             let edge = self.edges[walker.edge];
             let room = (1.0 - walker.t) * edge.length;
@@ -356,9 +276,6 @@ impl Nebula {
         walker.position = self.point(walker.edge, walker.forward, walker.t);
     }
 
-    /// The edge a walker takes out of `node`: a runner the one heading most
-    /// out from its blast, a walker one towards its band's height, by
-    /// chance among the rest. Never straight back, unless there's no other.
     fn choose(&mut self, walker: &Walker, node: usize) -> usize {
         let here = self.nodes[node];
         let home = HOME.0 + (HOME.1 - HOME.0) * walker.band as f32 / (BANDS - 1) as f32;
@@ -385,7 +302,6 @@ impl Nebula {
         best.0
     }
 
-    /// The point `t` along edge `edge`, from its a or its b.
     fn point(&self, edge: usize, forward: bool, t: f32) -> Vec3 {
         let e = self.edges[edge];
         let t = if forward { t } else { 1.0 - t };
@@ -410,7 +326,6 @@ impl Nebula {
             .unwrap_or(0)
     }
 
-    /// Every jet this step: the walkers, then the runners.
     pub fn tips(&self) -> [Tip; SLOTS] {
         std::array::from_fn(|i| {
             let (walker, runner) = if i < WALKERS {
@@ -446,9 +361,6 @@ impl Nebula {
     }
 }
 
-/// The web's nodes, spread evenly through a ball: each the best of a few
-/// candidates, the one furthest from those already placed. The same every
-/// time.
 fn spread_nodes() -> Vec<Vec3> {
     let mut nodes: Vec<Vec3> = Vec::with_capacity(NODES);
     let mut luck = 0x2545_f491u32;
@@ -477,8 +389,6 @@ fn spread_nodes() -> Vec<Vec3> {
     nodes
 }
 
-/// Joins each node to its nearest few, no edge twice and none too long, each
-/// bowed a way of its own; and each node's edges.
 fn join(nodes: &[Vec3]) -> (Vec<Edge>, Vec<Vec<usize>>) {
     let mut edges: Vec<Edge> = Vec::new();
     let mut links = vec![Vec::new(); nodes.len()];
@@ -489,7 +399,7 @@ fn join(nodes: &[Vec3]) -> (Vec<Edge>, Vec<Vec<usize>>) {
 
         for (n, &b) in near.iter().take(LINKS).enumerate() {
             let length = nodes[b].distance(p);
-            // The nearest is always joined, so no node is left alone.
+
             if n > 0 && length > LONGEST {
                 continue;
             }
@@ -510,7 +420,6 @@ fn join(nodes: &[Vec3]) -> (Vec<Edge>, Vec<Vec<usize>>) {
                 a: a.min(b),
                 b: a.max(b),
                 bow,
-                // The bow lengthens the curve a little; near enough.
                 length: length * (1.0 + 0.6 * amount * amount),
             });
         }
@@ -554,7 +463,6 @@ mod tests {
         assert!(nebula.nodes.iter().all(|n| n.length() <= REACH + 1e-5));
         assert!(nebula.links.iter().all(|l| !l.is_empty()));
 
-        // Every node reaches every other along the edges.
         let mut seen = [false; NODES];
         let mut todo = vec![0];
         while let Some(n) = todo.pop() {
@@ -622,7 +530,6 @@ mod tests {
         let later = hot(&nebula);
         assert!(later < first * 0.7, "{first} to {later}");
 
-        // Gone a while on, and the runners out from the node.
         for _ in 0..60 * 3 {
             nebula.advance(&hearing, DT, DT);
         }
