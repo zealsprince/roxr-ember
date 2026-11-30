@@ -5,6 +5,7 @@ use roxr_ember::auto::{self, Auto};
 use roxr_ember::camera::Camera;
 use roxr_ember::cover::{Covers, Mapping};
 use roxr_ember::drive::Drive;
+use roxr_ember::feel::{Feel, Tempo};
 use roxr_ember::fields::Fields;
 use roxr_ember::frames::{Layout, Writer};
 use roxr_ember::gpu::Gpu;
@@ -13,7 +14,7 @@ use roxr_ember::mode::MAX_JETS;
 use roxr_ember::mode::Mode;
 use roxr_ember::readback::Cost;
 use roxr_ember::render::Render;
-use roxr_ember::settings::{Chosen, DepthOfField, Settings};
+use roxr_ember::settings::{self, Chosen, DepthOfField, Settings};
 use roxr_ember::sim::Sim;
 use roxr_ember::spectrum::{self, Spectrum};
 use roxr_ember::theme::Theme;
@@ -143,6 +144,8 @@ struct Ember {
     camera: Camera,
     hand: Hand,
     auto: Auto,
+    tempo: Tempo,
+    feel: Feel,
     position: f32,
     covered: bool,
 
@@ -207,6 +210,8 @@ impl Ember {
             camera: Camera::new(size.0 as f32 / size.1 as f32),
             hand: Hand::default(),
             auto: Auto::new(settings.mode),
+            tempo: Tempo::default(),
+            feel: Feel::default(),
             position: 0.0,
             covered: false,
             chosen,
@@ -246,16 +251,21 @@ impl Ember {
             depth
         });
         self.settings.steer(&mut self.sim, &mut self.theme);
-        self.wire.set_sensitivity(self.settings.sensitivity());
+        self.wire
+            .set_sensitivity(settings::sensitivity(self.wild()));
         if calm {
             self.sim.set_sparks(0.0);
             self.sim.set_beat(self.settings.beat() * CALM_BEAT);
         }
     }
 
+    fn wild(&self) -> f32 {
+        self.settings.wild.or(self.feel.wild())
+    }
+
     fn response(&self) -> f32 {
         let calm = if self.calm() { CALM_RESPONSE } else { 1.0 };
-        self.settings.response() * calm
+        settings::response(self.wild()) * calm
     }
 
     #[cfg(all(unix, not(target_vendor = "apple")))]
@@ -374,15 +384,28 @@ impl Ember {
         }
 
         let heard = self.wire.take(dt);
-        let drive = heard.shaped(self.response());
-
-        let playing = drive.playing.unwrap_or(drive.level > 0.01);
-        if playing && drive.time + 2.0 < self.position && drive.time < 3.0 {
+        let playing = heard.playing.unwrap_or(heard.level > 0.01);
+        if playing && heard.time + 2.0 < self.position && heard.time < 3.0 {
             new_track = true;
         }
         if playing {
-            self.position = drive.time;
+            self.position = heard.time;
         }
+        if new_track {
+            self.tempo = Tempo::default();
+        }
+
+        self.tempo.hear(&heard.heard, playing, dt);
+        self.feel.step(
+            &heard.heard,
+            self.tempo.flux(),
+            playing,
+            self.tempo.bpm(),
+            dt,
+        );
+        self.wire
+            .set_sensitivity(settings::sensitivity(self.wild()));
+        let drive = heard.shaped(self.response());
         if self.settings.auto && self.freeze.is_none_or(|at| self.n < at) {
             let music = auto::Heard {
                 playing,
@@ -461,6 +484,7 @@ impl Ember {
         let fired = (self.sim.fired(), self.sim.high_fired());
         if self.tally.due() {
             self.tally.pointers = self.wire.pointers().describe();
+            self.tally.feel = Some(self.feel.describe(self.tempo.bpm()));
         }
         self.tally.add(
             cost,
@@ -645,6 +669,7 @@ struct Tally {
     lent: bool,
     size: (u32, u32),
     pointers: Option<String>,
+    feel: Option<String>,
 }
 
 impl Tally {
@@ -664,6 +689,7 @@ impl Tally {
             lent: false,
             size: (0, 0),
             pointers: None,
+            feel: None,
         }
     }
 
@@ -752,9 +778,13 @@ impl Tally {
             .pointers
             .as_ref()
             .map_or(String::new(), |p| format!(", pointer {p}"));
+        let feel = self
+            .feel
+            .as_ref()
+            .map_or(String::new(), |f| format!(", {f}"));
 
         log::info!(
-            "{} frames in {:.1} s ({:.1} a second) {} at {}x{}, sim {:.2} ms, draw {:.2} ms (particles {:.2}), gpu wait {:.2} ms, readback {:.2} ms, low {} mid {} high {} level {} open {}, flares {} ({} on Ember's beat), high flares {} ({} on the kit){heard}{pointers}",
+            "{} frames in {:.1} s ({:.1} a second) {} at {}x{}, sim {:.2} ms, draw {:.2} ms (particles {:.2}), gpu wait {:.2} ms, readback {:.2} ms, low {} mid {} high {} level {} open {}, flares {} ({} on Ember's beat), high flares {} ({} on the kit){heard}{feel}{pointers}",
             self.frames,
             spent.as_secs_f64(),
             f64::from(self.frames) / spent.as_secs_f64(),
@@ -1034,7 +1064,11 @@ mod tests {
         assert_eq!(ember.sim.mode(), Mode::Row);
         assert_eq!(ember.camera.view(), Mode::Row.view());
         assert_eq!(ember.settings.colours, Colours::Palette);
-        assert_eq!((ember.settings.wild, ember.settings.drift), (90.0, false));
+        assert_eq!(
+            (ember.settings.wild, ember.settings.drift),
+            (settings::Wild::Pinned(90.0), false)
+        );
+        assert_eq!(ember.wild(), 90.0);
 
         ember
             .wire
@@ -1087,14 +1121,14 @@ mod tests {
         let panel = ember(&gpu, &block, &hello);
         assert_eq!(panel.host, Host::Panel);
         assert!(!panel.calm());
-        assert_eq!(panel.response(), panel.settings.response());
+        assert_eq!(panel.response(), settings::response(panel.wild()));
 
         hello.host = Host::Backdrop;
         let mut backdrop = ember(&gpu, &block, &hello);
         assert!(backdrop.calm());
         assert_eq!(
             backdrop.response(),
-            backdrop.settings.response() * CALM_RESPONSE
+            settings::response(backdrop.wild()) * CALM_RESPONSE
         );
 
         backdrop
@@ -1102,9 +1136,10 @@ mod tests {
             .line(br#"{"settings":{"mode":"ribbons","wild":100}}"#);
         backdrop.frame().expect("a frame");
         assert_eq!(backdrop.sim.mode(), Mode::Ribbons);
+        assert_eq!(backdrop.wild(), 100.0);
         assert_eq!(
             backdrop.response(),
-            backdrop.settings.response() * CALM_RESPONSE
+            settings::response(backdrop.wild()) * CALM_RESPONSE
         );
     }
 

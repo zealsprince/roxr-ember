@@ -76,17 +76,17 @@
           ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.patchelf ];
 
           postInstall = ''
-            install -Dm755 $out/bin/roxr-ember $out/share/roxr-ember/${entryFor pkgs}
+            install -Dm755 $out/bin/roxr-ember $out/share/zealsprince-ember/${entryFor pkgs}
             rm $out/bin/roxr-ember
             jq --arg key ${platformKey pkgs} '.entry.native |= with_entries(select(.key == $key))' \
-              renderer.json > $out/share/roxr-ember/renderer.json
-            install -Dm644 -t $out/share/roxr-ember/previews previews/*
-            ln -s ../share/roxr-ember/${entryFor pkgs} $out/bin/roxr-ember
+              renderer.json > $out/share/zealsprince-ember/renderer.json
+            install -Dm644 -t $out/share/zealsprince-ember/previews previews/*
+            ln -s ../share/zealsprince-ember/${entryFor pkgs} $out/bin/roxr-ember
           '';
 
           # The fixup phase's rpath shrink would strip the loader, unused at link time, so it's added after.
           postFixup = lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-            patchelf --add-rpath ${lib.makeLibraryPath (runtimeLibs pkgs)} $out/share/roxr-ember/${entryFor pkgs}
+            patchelf --add-rpath ${lib.makeLibraryPath (runtimeLibs pkgs)} $out/share/zealsprince-ember/${entryFor pkgs}
           '';
 
           meta = {
@@ -111,7 +111,7 @@
       apps = forEachSystem (pkgs: {
         default = {
           type = "app";
-          program = "${mkEmber pkgs}/share/roxr-ember/${entryFor pkgs}";
+          program = "${mkEmber pkgs}/share/zealsprince-ember/${entryFor pkgs}";
           meta.description = "Ember, which runs under rox and exits without it";
         };
       });

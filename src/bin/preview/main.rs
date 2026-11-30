@@ -30,7 +30,7 @@ LOOK:  [--cover IMAGE | --no-cover] [--palette #ACCENT,#HIGHLIGHT[,#BACKGROUND][
        [--mode MODE] [--no-beat] [--no-spectrum] [--reduce peak|mean] [--set KEY=VALUE[@SECONDS]]...
 MODE:  jets|row|vortex|rings|head|ribbons|circuit|nebula|ink
 KEY:   mode (auto or a MODE), colours (cover, palette, own), colour_range (faithful, wide),
-       ground (theme, dark), wild (0 to 100), music_clock (0 to 100),
+       ground (theme, dark), wild (music, calm, even, wild), music_clock (0 to 100),
        trail_colour (note, band), trail_length (0 to 100), pulse (0 to 100), sparks (0 to 100),
        emitter_drift (0 to 100), camera_drift (true or false), depth_of_field (off, soft, strong)
 GESTURE: hover@S=X,Y  click@S=X,Y  stir@S=X,Y,X2,Y2,SECONDS  orbit@S=X,Y,X2,Y2,SECONDS
@@ -284,7 +284,7 @@ fn run() -> Result<(), String> {
         colours: options.colours,
         palette: options.palette,
         mode: options.mode.unwrap_or_default(),
-        wild: roxr_ember::settings::WILD,
+        wild: roxr_ember::settings::Wild::Music,
         drift: true,
         rest: roxr_ember::settings::Settings {
             auto: options.mode.is_none(),
@@ -520,7 +520,7 @@ fn headless(
                 format!(", jets {}, notes {}", energy.join(" "), notes.join(" "))
             });
             eprintln!(
-                "{at:6.1} s: low {:.2} mid {:.2} high {:.2} level {:.2} pulse {:.2} loud {:.2} open {:.2} clock {:.2}{jets}",
+                "{at:6.1} s: low {:.2} mid {:.2} high {:.2} level {:.2} pulse {:.2} loud {:.2} open {:.2} clock {:.2}, {}{jets}",
                 drive.low,
                 drive.mid,
                 drive.high,
@@ -528,7 +528,8 @@ fn headless(
                 drive.pulse,
                 drive.heard.loudness,
                 drive.open,
-                scene.pace()
+                scene.pace(),
+                scene.feel()
             );
         }
     }

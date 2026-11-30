@@ -1521,6 +1521,7 @@ impl Sim {
             going: self.going(),
             open,
             hit: struck.max(kicked).max(high_kicked) * (0.3 + 0.7 * open),
+            level: drive.heard.loudness,
             hand,
         };
         self.clock.advance(&heard, wall)

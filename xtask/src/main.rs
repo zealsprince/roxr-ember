@@ -498,7 +498,7 @@ mod tests {
         let sums = std::fs::read_to_string(asked.out.join(SUMS)).unwrap();
         assert_eq!(
             sums,
-            format!("{}  roxr-ember.roxr\n", hex(&Sha256::digest(&bytes)))
+            format!("{}  zealsprince-ember.roxr\n", hex(&Sha256::digest(&bytes)))
         );
     }
 
@@ -537,7 +537,7 @@ mod tests {
         asked.complete = true;
         let err = pack(&root, &asked).unwrap_err();
         assert!(err.contains("macos-aarch64"), "{err}");
-        assert!(!asked.out.join("roxr-ember.roxr").exists());
+        assert!(!asked.out.join("zealsprince-ember.roxr").exists());
     }
 
     #[test]
@@ -585,7 +585,7 @@ mod tests {
             .collect();
 
         serde_json::json!({
-            "id": "roxr-ember",
+            "id": "zealsprince-ember",
             "entry": { "native": native },
             "capabilities": { "renderer": { "label": "Ember" } },
         })

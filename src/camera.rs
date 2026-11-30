@@ -4,7 +4,7 @@ use glam::camera::rh::{proj, view};
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 
 use crate::drive::Drive;
-use crate::mode::View;
+use crate::mode::{ROW_BOW, ROW_FLOOR, ROW_HALF, ROW_OUTER, ROW_SOURCE, View};
 
 const DISTANCE: f32 = 0.85;
 
@@ -29,10 +29,13 @@ const DRIFT_DISTANCE: f32 = 1.05;
 const FOLLOW_SHARE: f32 = 0.7;
 const FOLLOW_EASE: f32 = 1.4;
 
-const FRONT_WIDTH: f32 = 0.37;
+/// A column's gas spreads to about twice its source's radius: half a column on the edge reads as cut.
+const FRONT_EDGE: f32 = ROW_OUTER + 2.0 * ROW_SOURCE.0;
+const FRONT_BACK: f32 = ROW_BOW * (1.0 - 2.0 * (ROW_OUTER / ROW_HALF) * (ROW_OUTER / ROW_HALF));
+const FRONT_GROUND: f32 = 0.03;
 
-const FRONT_FLOOR: f32 = 0.72;
-const FRONT_FLOOR_AT: f32 = -0.27;
+/// Past 16:9 the row's own fov would bend its outer columns wide, so a wider frame narrows it.
+const FRONT_WIDEST: f32 = 16.0 / 9.0;
 
 const WIDE_PITCH: (f32, f32) = (0.22, 0.85);
 const WIDE_WIDTH: f32 = 0.34;
@@ -119,6 +122,7 @@ pub struct Camera {
     travel: Vec3,
     glide: f32,
     calm: bool,
+    front: (Vec3, f32),
 }
 
 impl Camera {
@@ -147,6 +151,7 @@ impl Camera {
             travel: Vec3::new(0.0, 0.03, 0.0),
             glide: GLIDE,
             calm: false,
+            front: (Vec3::Y * ROW_FLOOR, 1.0),
         };
         camera.place();
         camera
@@ -233,10 +238,7 @@ impl Camera {
 
         let aim = match self.view {
             View::Follow => self.follow * FOLLOW_SHARE,
-            View::Front => {
-                let half = self.fit(FRONT_WIDTH) * (self.fov() * 0.5).tan();
-                Vec3::Y * (FRONT_FLOOR_AT + FRONT_FLOOR * half)
-            }
+            View::Front => self.front.0,
             View::Funnel => Vec3::Y * FUNNEL_AIM,
             _ => Vec3::ZERO,
         };
@@ -261,6 +263,10 @@ impl Camera {
             View::Front => {
                 let sway = SWAY * (self.clock * TAU / 60.0).sin();
                 let bob = BOB * (self.clock * BOB_RATE * TAU).sin();
+
+                // Fitted from the drift alone, so a drag turns around the framed row.
+                self.front = self.fit_row(sway, PITCH + bob);
+
                 let pitch = (PITCH + bob + self.offset.y).clamp(-PITCH_LIMIT, PITCH_LIMIT);
                 (sway + self.offset.x, pitch)
             }
@@ -308,7 +314,7 @@ impl Camera {
 
         let distance = match self.view {
             View::Tumble => DISTANCE,
-            View::Front => self.fit(FRONT_WIDTH),
+            View::Front => self.front.1,
             View::Wide => self.fit(WIDE_WIDTH).min(self.fit_height(WIDE_HEIGHT)),
             View::Funnel => self.fit(FUNNEL_WIDTH),
             View::Orbit => ORBIT_DISTANCE,
@@ -318,9 +324,46 @@ impl Camera {
             View::Inside => 0.0,
         } * self.zoom
             * if self.calm { CALM_DISTANCE } else { 1.0 };
-        self.target = self.aim;
+        self.target = if self.view == View::Front {
+            self.front.0
+        } else {
+            self.aim
+        };
         self.eye = self.target + turn * Vec3::new(0.0, 0.0, distance);
         self.blend();
+    }
+
+    fn fit_row(&self, yaw: f32, pitch: f32) -> (Vec3, f32) {
+        let turn = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(-pitch);
+        let (right, up) = (turn * Vec3::X, turn * Vec3::Y);
+        let fov = self.unblended_fov();
+        let tan = (fov * 0.5).tan();
+        let projection = proj::directx::perspective(fov, self.aspect, 0.01, 10.0);
+
+        let corners = [
+            Vec3::new(-FRONT_EDGE, ROW_FLOOR, FRONT_BACK),
+            Vec3::new(FRONT_EDGE, ROW_FLOOR, FRONT_BACK),
+            Vec3::new(0.0, ROW_FLOOR, ROW_BOW),
+        ];
+        let mut target = Vec3::new(0.0, ROW_FLOOR + 0.3, 0.0);
+        let mut distance = FRONT_EDGE / (tan * self.aspect).max(1e-3);
+
+        for _ in 0..8 {
+            let eye = target + turn * Vec3::new(0.0, 0.0, distance);
+            let view_projection = projection * view::look_at_mat4(eye, target, up);
+            let [left, right_end, middle] = corners.map(|c| {
+                let clip = view_projection * c.extend(1.0);
+                Vec2::new(clip.x, clip.y) / clip.w.max(1e-4)
+            });
+
+            distance *= ((right_end.x - left.x) * 0.5).clamp(0.5, 2.0);
+            let half = distance * tan;
+            let across = 0.5 * (left.x + right_end.x);
+            let low = left.y.min(right_end.y).min(middle.y);
+            target +=
+                right * (across * half * self.aspect) + up * ((low + 1.0 - FRONT_GROUND) * half);
+        }
+        (target, distance)
     }
 
     fn blend(&mut self) {
@@ -342,19 +385,24 @@ impl Camera {
         half / (self.fov() * 0.5).tan().max(1e-3)
     }
 
-    pub fn fov(&self) -> f32 {
-        let fov_y = if self.view == View::Inside {
-            (INSIDE_FOV * self.zoom).min(2.0)
-        } else {
-            self.fov_y
+    fn unblended_fov(&self) -> f32 {
+        let fov_y = match self.view {
+            View::Inside => (INSIDE_FOV * self.zoom).min(2.0),
+            View::Front if self.aspect > FRONT_WIDEST => {
+                2.0 * ((self.fov_y * 0.5).tan() * FRONT_WIDEST / self.aspect).atan()
+            }
+            _ => self.fov_y,
         };
-        let fov = if self.aspect >= 1.0 {
+        if self.aspect >= 1.0 {
             fov_y
         } else {
             let half = (fov_y * 0.5).tan() / self.aspect.max(0.05);
             (2.0 * half.atan()).min(TALL_FOV)
-        };
+        }
+    }
 
+    pub fn fov(&self) -> f32 {
+        let fov = self.unblended_fov();
         match &self.passage {
             Some(passage) => fov + (passage.fov - fov) * (1.0 - passage.share()),
             None => fov,
@@ -546,6 +594,56 @@ mod tests {
         camera.update(&Drive::default(), DT);
         let moved = camera.eye.distance(held);
         assert!(moved > 0.0 && moved < 0.01, "a jump of {moved}");
+    }
+
+    #[test]
+    fn the_row_spans_the_frame_and_sits_on_its_floor_at_any_aspect() {
+        for aspect in [1.0, 16.0 / 9.0, 21.0 / 9.0, 9.0 / 16.0, 32.0 / 9.0] {
+            let mut camera = Camera::with_view(aspect, View::Front);
+            for second in 0..90 {
+                for _ in 0..60 {
+                    camera.update(&Drive::default(), DT);
+                }
+                if second % 10 != 0 {
+                    continue;
+                }
+
+                let vp = camera.view_projection();
+                let ndc = |p: Vec3| {
+                    let clip = vp * p.extend(1.0);
+                    Vec2::new(clip.x, clip.y) / clip.w
+                };
+                let left = ndc(Vec3::new(-FRONT_EDGE, ROW_FLOOR, FRONT_BACK));
+                let right = ndc(Vec3::new(FRONT_EDGE, ROW_FLOOR, FRONT_BACK));
+                let middle = ndc(Vec3::new(0.0, ROW_FLOOR, ROW_BOW));
+                assert!(
+                    (left.x + 1.0).abs() < 0.01,
+                    "{aspect} at {second} s: {left}"
+                );
+                assert!(
+                    (right.x - 1.0).abs() < 0.01,
+                    "{aspect} at {second} s: {right}"
+                );
+                let low = left.y.min(right.y).min(middle.y);
+                assert!(
+                    (low - (FRONT_GROUND - 1.0)).abs() < 0.01,
+                    "{aspect} at {second} s: {low}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_wide_frame_narrows_the_rows_lens_and_keeps_a_square_ones() {
+        let across = |aspect: f32| {
+            let camera = Camera::with_view(aspect, View::Front);
+            (camera.fov() * 0.5).tan() * aspect
+        };
+        assert!((across(21.0 / 9.0) - across(16.0 / 9.0)).abs() < 1e-5);
+        assert!(across(1.0) < across(16.0 / 9.0));
+
+        let other = Camera::with_view(21.0 / 9.0, View::Orbit);
+        assert_eq!(other.fov(), other.fov_y);
     }
 
     #[test]

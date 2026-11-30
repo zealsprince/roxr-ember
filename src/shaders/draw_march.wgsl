@@ -109,11 +109,22 @@ fn surface(n: vec3<f32>, dir: vec3<f32>, beside: vec3<f32>) -> vec3<f32> {
 
     if (params.scene.x > 0.0) {
         let glow = params.glow.rgb * params.scene.x;
-        let face = glow * ORB_FACE;
-        let edge = glow * pow(1.0 - facing, 2.0) * ORB_RIM;
+
+        let current = smoothstep(0.3, 0.75, here.x) * (0.65 + 0.35 * here.y);
+
+        let right = screen_right(dir);
+        let key = normalize(-dir * ORB_KEY_FRONT + cross(right, dir) * ORB_KEY_UP - right * ORB_KEY_LEFT);
+        let shade = max(dot(n, key) * (1.0 - ORB_WRAP) + ORB_WRAP, 0.0);
+
+        let body = glow * shade * (ORB_LANE + (1.0 - ORB_LANE) * current) * ORB_FACE;
+        let ribbons = wide.rgb * ORB_RIBBON_LIGHT * (0.4 + 0.6 * current);
+        let half_way = normalize(key - dir);
+        let sheen = mix(glow, vec3<f32>(params.glow.w * params.scene.x), 0.5) * pow(max(dot(n, half_way), 0.0), ORB_SHEEN.x) * ORB_SHEEN.y;
+        let edge = glow * pow(1.0 - facing, 3.0) * ORB_RIM;
         let seams = glow * threads * ORB_SEAMS;
-        let heart = mix(glow, vec3<f32>(params.glow.w * params.strands.z), 0.5) * pow(facing, 10.0) * ORB_HEART;
-        return face + edge + seams + heart + vent * 0.5;
+        let burn = 0.35 + params.level + params.flash;
+        let heart = glow * pow(facing, 2.0) * current * current * burn * ORB_HEART;
+        return body + sheen + ribbons + edge + seams + heart + vent * 0.5;
     }
     return body + vent + lit + rim;
 }
@@ -210,13 +221,30 @@ fn photon(origin: vec3<f32>, dir: vec3<f32>, ndc: vec2<f32>) -> vec3<f32> {
 
 const BODY_RIM: f32 = 0.5;
 
-const ORB_FACE: f32 = 0.22;
+const ORB_FACE: f32 = 1.8;
+const ORB_LANE: f32 = 0.25;
 
-const ORB_RIM: f32 = 1.8;
+const ORB_KEY_FRONT: f32 = 0.5;
+const ORB_KEY_UP: f32 = 0.7;
+const ORB_KEY_LEFT: f32 = 0.5;
+const ORB_WRAP: f32 = 0.15;
 
-const ORB_SEAMS: f32 = 1.6;
+const ORB_SHEEN: vec2<f32> = vec2<f32>(28.0, 1.2);
 
-const ORB_HEART: f32 = 1.4;
+const ORB_RIBBON_LIGHT: f32 = 0.05;
+
+const ORB_RIM: f32 = 1.6;
+
+const ORB_SEAMS: f32 = 1.0;
+
+const ORB_HEART: f32 = 1.2;
+
+fn screen_right(dir: vec3<f32>) -> vec3<f32> {
+    let c0 = params.inverse_view_projection * vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    let c1 = params.inverse_view_projection * vec4<f32>(1.0, 0.0, 0.0, 1.0);
+    let right = c1.xyz / c1.w - c0.xyz / c0.w;
+    return normalize(right - dir * dot(right, dir));
+}
 
 const CORE_HOT: f32 = 6.0;
 const CORE_HALO: f32 = 2.5;

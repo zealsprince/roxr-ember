@@ -6,6 +6,7 @@ pub mod circuit;
 pub mod clock;
 pub mod cover;
 pub mod drive;
+pub mod feel;
 pub mod fields;
 pub mod frames;
 pub mod glow;

@@ -82,8 +82,13 @@ pub const RIBBON_ROOT: f32 = 0.006;
 
 const RIBBON_FLICK: f32 = 0.6;
 
-pub const ROW_HALF: f32 = 0.31;
-const ROW_BOW: f32 = 0.06;
+pub const ROW_HALF: f32 = 0.36;
+pub const ROW_BOW: f32 = 0.06;
+
+pub const ROW_COLUMNS: usize = 12;
+
+/// The outermost columns' centre across, where `row_place` puts slice 0 and the last.
+pub const ROW_OUTER: f32 = ROW_HALF * (ROW_COLUMNS - 1) as f32 / ROW_COLUMNS as f32;
 pub const ROW_FLOOR: f32 = -0.27;
 
 pub const ROW_SOURCE: (f32, f32) = (0.022, 0.008);
@@ -170,7 +175,8 @@ impl Mode {
     pub fn jets(self) -> usize {
         match self {
             Mode::Jets => 9,
-            Mode::Row | Mode::Vortex => 12,
+            Mode::Row => ROW_COLUMNS,
+            Mode::Vortex => 12,
             Mode::Ribbons => RIBBONS,
             Mode::Rings => 6,
             Mode::Head => 8,

@@ -54,6 +54,59 @@ impl DepthOfField {
 
 pub const AUTO: &str = "auto";
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Wild {
+    #[default]
+    Music,
+    Pinned(f32),
+}
+
+impl Wild {
+    pub const MUSIC: &str = "music";
+
+    pub const PINS: [(&str, f32); 3] = [("calm", 15.0), ("even", WILD), ("wild", 85.0)];
+
+    /// A number still pins it, as the slider this setting was saved, and the preview's `--set`, send.
+    pub fn from_value(value: &serde_json::Value) -> Option<Wild> {
+        if let Some(wild) = number(value) {
+            return Some(Wild::Pinned(wild));
+        }
+        let name = value.as_str()?;
+        if name == Wild::MUSIC {
+            return Some(Wild::Music);
+        }
+        Wild::PINS
+            .iter()
+            .find(|(pin, _)| *pin == name)
+            .map(|&(_, wild)| Wild::Pinned(wild))
+    }
+
+    pub fn value(self) -> serde_json::Value {
+        match self {
+            Wild::Music => Wild::MUSIC.into(),
+            Wild::Pinned(wild) => match Wild::PINS.iter().find(|(_, at)| *at == wild) {
+                Some((pin, _)) => (*pin).into(),
+                None => f64::from(wild).into(),
+            },
+        }
+    }
+
+    pub fn or(self, heard: f32) -> f32 {
+        match self {
+            Wild::Music => heard,
+            Wild::Pinned(wild) => wild,
+        }
+    }
+}
+
+pub fn response(wild: f32) -> f32 {
+    2f32.powf((wild.clamp(0.0, 100.0) - WILD) / WILD)
+}
+
+pub fn sensitivity(wild: f32) -> f32 {
+    wild.clamp(0.0, 100.0)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     pub auto: bool,
@@ -61,7 +114,7 @@ pub struct Settings {
     pub colours: Colours,
     pub range: ColourRange,
     pub ground: Ground,
-    pub wild: f32,
+    pub wild: Wild,
     pub music_clock: f32,
     pub trail: TrailColour,
     pub trails: f32,
@@ -80,7 +133,7 @@ impl Default for Settings {
             colours: Colours::Cover,
             range: ColourRange::Faithful,
             ground: Ground::Theme,
-            wild: WILD,
+            wild: Wild::Music,
             music_clock: MUSIC_CLOCK,
             trail: TrailColour::Note,
             trails: TRAILS,
@@ -94,14 +147,6 @@ impl Default for Settings {
 }
 
 impl Settings {
-    pub fn response(&self) -> f32 {
-        2f32.powf((self.wild.clamp(0.0, 100.0) - WILD) / WILD)
-    }
-
-    pub fn sensitivity(&self) -> f32 {
-        self.wild.clamp(0.0, 100.0)
-    }
-
     pub fn persistence(&self) -> f32 {
         2f32.powf((self.trails.clamp(0.0, 100.0) - TRAILS) / TRAILS)
     }
@@ -123,12 +168,15 @@ impl Settings {
 
     pub fn describe(&self) -> String {
         format!(
-            "mode {}, colours from {} {}, ground {}, calm to wild {:.0}, time follows music {:.0}, trail colour by {}, trail length {:.0}, beat pulse {:.0}, sparks {:.0}, emitter drift {:.0}, camera drift {}, depth of field {}",
+            "mode {}, colours from {} {}, ground {}, calm to wild {}, time follows music {:.0}, trail colour by {}, trail length {:.0}, beat pulse {:.0}, sparks {:.0}, emitter drift {:.0}, camera drift {}, depth of field {}",
             if self.auto { "auto" } else { self.mode.name() },
             self.colours.name(),
             self.range.name(),
             self.ground.name(),
-            self.wild,
+            match self.wild {
+                Wild::Music => "following the music".to_string(),
+                Wild::Pinned(wild) => format!("{wild:.0}"),
+            },
             self.music_clock,
             self.trail.name(),
             self.trails,
@@ -192,7 +240,7 @@ impl Chosen {
                     .as_str()
                     .and_then(Colours::from_name)
                     .map(|colours| self.picked.colours = colours),
-                "wild" => number(value).map(|wild| self.picked.wild = wild),
+                "wild" => Wild::from_value(value).map(|wild| self.picked.wild = wild),
                 "colour_range" => value
                     .as_str()
                     .and_then(ColourRange::from_name)
@@ -302,7 +350,7 @@ mod tests {
     fn a_whole_set_reaches_every_setting() {
         let mut chosen = Chosen::default();
         chosen.take(&values(
-            r#"{"mode":"ink","colours":"own","colour_range":"wide","ground":"dark","wild":80.0,"music_clock":0,"trail_colour":"band","trail_length":20,"pulse":0,"sparks":70,"emitter_drift":60,"camera_drift":false,"depth_of_field":"strong"}"#,
+            r#"{"mode":"ink","colours":"own","colour_range":"wide","ground":"dark","wild":"calm","music_clock":0,"trail_colour":"band","trail_length":20,"pulse":0,"sparks":70,"emitter_drift":60,"camera_drift":false,"depth_of_field":"strong"}"#,
         ));
 
         assert_eq!(
@@ -313,7 +361,7 @@ mod tests {
                 colours: Colours::Own,
                 range: ColourRange::Wide,
                 ground: Ground::Dark,
-                wild: 80.0,
+                wild: Wild::Pinned(15.0),
                 music_clock: 0.0,
                 trail: TrailColour::Band,
                 trails: 20.0,
@@ -363,7 +411,7 @@ mod tests {
         let now = chosen.now();
         assert_eq!(
             (now.mode, now.colours, now.wild),
-            (Mode::Row, Colours::Cover, WILD)
+            (Mode::Row, Colours::Cover, Wild::Music)
         );
         assert!(chosen.said.contains("key sparkle"));
     }
@@ -442,16 +490,53 @@ mod tests {
 
     #[test]
     fn wild_runs_from_half_to_double() {
-        let at = |wild| {
-            Settings {
-                wild,
-                ..Settings::default()
-            }
-            .response()
-        };
-        assert_eq!(at(WILD), 1.0);
-        assert!((at(0.0) - 0.5).abs() < 1e-6);
-        assert!((at(100.0) - 2.0).abs() < 1e-6);
+        assert_eq!(response(WILD), 1.0);
+        assert!((response(0.0) - 0.5).abs() < 1e-6);
+        assert!((response(100.0) - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn calm_to_wild_follows_the_music_unless_pinned() {
+        let mut chosen = Chosen::default();
+        assert_eq!(chosen.now().wild, Wild::Music);
+        assert_eq!(chosen.now().wild.or(72.0), 72.0);
+
+        for (name, wild) in Wild::PINS {
+            chosen.take(&values(&format!(r#"{{"wild":"{name}"}}"#)));
+            assert_eq!(chosen.now().wild, Wild::Pinned(wild));
+            assert_eq!(chosen.now().wild.or(72.0), wild);
+            assert_eq!(chosen.now().wild.value(), name);
+        }
+
+        chosen.take(&values(r#"{"wild":"music"}"#));
+        assert_eq!(chosen.now().wild, Wild::Music);
+
+        chosen.take(&values(r#"{"wild":64}"#));
+        assert_eq!(chosen.now().wild, Wild::Pinned(64.0));
+        assert_eq!(chosen.now().wild.value(), 64.0);
+
+        chosen.take(&values(r#"{"wild":"loud"}"#));
+        assert_eq!(chosen.now().wild, Wild::Pinned(64.0));
+    }
+
+    #[test]
+    fn the_manifest_offers_every_wild_choice_and_follows_the_music_first() {
+        let manifest: serde_json::Value =
+            serde_json::from_str(include_str!("../renderer.json")).expect("renderer.json");
+        let wild = manifest["capabilities"]["renderer"]["settings"]
+            .as_array()
+            .and_then(|all| all.iter().find(|s| s["key"] == "wild"))
+            .expect("a wild setting");
+        let offered: Vec<&str> = wild["choices"]
+            .as_array()
+            .expect("choices")
+            .iter()
+            .filter_map(|c| c["value"].as_str())
+            .collect();
+        let mut want = vec![Wild::MUSIC];
+        want.extend(Wild::PINS.map(|(name, _)| name));
+        assert_eq!(offered, want);
+        assert_eq!(wild["default"], Wild::MUSIC);
     }
 
     #[test]

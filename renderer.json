@@ -1,5 +1,5 @@
 {
-  "id": "roxr-ember",
+  "id": "zealsprince-ember",
   "name": "Ember",
   "version": "0.1.0",
   "api": 1,
@@ -14,6 +14,7 @@
   },
   "meta": {
     "author": "zealsprince",
+    "license": "MIT OR Apache-2.0",
     "description": "Jets of glowing gas out of a dark sphere, a spectrum around it, simulated and drawn on the GPU and coloured from the playing track's cover. Each jet follows its own part of the music's spectrum, kicks flare the bass jets and the kit's hats and snares flare the high ones.",
     "previews": [
       { "file": "previews/jets.webp", "caption": "Jets out of a hole, the spectrum round it", "theme": "dark" },
@@ -75,12 +76,15 @@
         },
         {
           "key": "wild",
-          "type": "number",
+          "type": "enum",
           "title": "Calm to Wild",
-          "min": 0,
-          "max": 100,
-          "step": 10,
-          "default": 50,
+          "choices": [
+            { "value": "music", "label": "Follow Music" },
+            { "value": "calm", "label": "Calm" },
+            { "value": "even", "label": "Even" },
+            { "value": "wild", "label": "Wild" }
+          ],
+          "default": "music",
           "apply": "line"
         },
         {

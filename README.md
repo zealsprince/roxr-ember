@@ -15,7 +15,7 @@ A GPU whose driver can bind `R16Float` 3D textures for storage, through Vulkan o
 
 ## Installing it into rox
 
-Download `roxr-ember.roxr` from a release. In rox, open Settings > Renderers, press Install and pick the file, or drop it on rox's window. Switch Ember on from its card, then add a Renderer panel or a Canvas render target that uses it.
+Download `zealsprince-ember.roxr` from a release. In rox, open Settings > Renderers, press Install and pick the file, or drop it on rox's window. Switch Ember on from its card, then add a Renderer panel or a Canvas render target that uses it.
 
 ## Building
 
@@ -25,10 +25,10 @@ Needs Nix with flakes, or Rust 1.90 or later and the Vulkan loader.
 nix build
 ```
 
-`result/share/roxr-ember/` is the folder rox installs. Copy it into the folder Reveal Folder opens on rox's Renderers page, and make the copy writable so rox can replace it later:
+`result/share/zealsprince-ember/` is the folder rox installs. Copy it into the folder Reveal Folder opens on rox's Renderers page, and make the copy writable so rox can replace it later:
 
 ```sh
-cp -r result/share/roxr-ember <renderers folder>/ && chmod -R u+w <renderers folder>/roxr-ember
+cp -r result/share/zealsprince-ember <renderers folder>/ && chmod -R u+w <renderers folder>/zealsprince-ember
 ```
 
 ## Building the package
@@ -38,7 +38,7 @@ scripts/package.sh
 scripts/check-with-rox.sh <rox binary> [package]
 ```
 
-The first packs `dist/roxr-ember.roxr` for this machine, with `dist/SHA256SUMS`. The second checks a package the way rox reads it on install.
+The first packs `dist/zealsprince-ember.roxr` for this machine, with `dist/SHA256SUMS`. The second checks a package the way rox reads it on install.
 
 ## Releasing
 

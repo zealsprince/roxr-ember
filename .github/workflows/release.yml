@@ -105,5 +105,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/roxr-ember.roxr dist/SHA256SUMS \
+          gh release create "$GITHUB_REF_NAME" dist/zealsprince-ember.roxr dist/SHA256SUMS \
             --verify-tag --title "Ember $GITHUB_REF_NAME" --generate-notes

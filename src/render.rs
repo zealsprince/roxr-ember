@@ -286,9 +286,9 @@ impl Style {
             },
             Mode::Row => Style {
                 roots: Roots::None,
-                emission: 0.7,
+                emission: 0.8,
                 veil: 0.8,
-                particles: 0.8,
+                particles: 1.0,
                 knee: 0.3,
                 ..shared
             },

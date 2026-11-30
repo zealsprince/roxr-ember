@@ -8,4 +8,4 @@ if [ $# -lt 1 ] || [ $# -gt 2 ]; then
 fi
 
 cargo run --quiet --manifest-path "$root/xtask/Cargo.toml" -- \
-    verify "${2:-$root/dist/roxr-ember.roxr}" --rox "$1"
+    verify "${2:-$root/dist/zealsprince-ember.roxr}" --rox "$1"

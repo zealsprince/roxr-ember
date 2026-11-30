@@ -1,12 +1,13 @@
 use roxr_ember::auto::{Auto, Cause, Heard};
 use roxr_ember::camera::Camera;
 use roxr_ember::drive::Drive;
+use roxr_ember::feel::{Feel, Tempo};
 use roxr_ember::fields::Fields;
 use roxr_ember::gpu::Gpu;
 use roxr_ember::hand::Hand;
 use roxr_ember::mode::Mode;
 use roxr_ember::render::Render;
-use roxr_ember::settings::{Chosen, Settings};
+use roxr_ember::settings::{self, Chosen, Settings, Wild};
 use roxr_ember::sim::{Sim, Tuning};
 use roxr_ember::slices::Reduce;
 use roxr_ember::spectrum::Snapshot;
@@ -72,7 +73,7 @@ pub struct Setup {
     pub colours: Colours,
     pub palette: Option<Palette>,
     pub mode: Mode,
-    pub wild: f32,
+    pub wild: Wild,
     pub drift: bool,
     pub rest: Settings,
 }
@@ -143,7 +144,7 @@ pub fn values(settings: &Settings) -> Values {
         f64::from(settings.emitter_drift).into(),
     );
     values.insert("ground".into(), settings.ground.name().into());
-    values.insert("wild".into(), f64::from(settings.wild).into());
+    values.insert("wild".into(), settings.wild.value());
     values.insert("trail_colour".into(), settings.trail.name().into());
     values.insert("trail_length".into(), f64::from(settings.trails).into());
     values.insert("pulse".into(), f64::from(settings.pulse).into());
@@ -166,6 +167,8 @@ pub struct Scene {
     chosen: Chosen,
     settings: Settings,
     auto: Auto,
+    tempo: Tempo,
+    feel: Feel,
     pub changes: Vec<(f64, Mode, Cause)>,
     stopped: f32,
     spectrum: bool,
@@ -197,7 +200,8 @@ impl Scene {
         chosen.now().steer(&mut sim, &mut theme);
         render.set_depth(chosen.now().depth.strength());
         let mut mapper = mapper;
-        mapper.set_sensitivity(chosen.now().sensitivity());
+        let feel = Feel::default();
+        mapper.set_sensitivity(settings::sensitivity(chosen.now().wild.or(feel.wild())));
         theme.step(roxr_ember::theme::EASE);
 
         Scene {
@@ -213,6 +217,8 @@ impl Scene {
             settings: chosen.now(),
             chosen,
             auto,
+            tempo: Tempo::default(),
+            feel,
             changes: Vec::new(),
             stopped: SETTLE,
             spectrum: setup.spectrum,
@@ -247,7 +253,8 @@ impl Scene {
         }
         self.camera.set_drift(now.drift);
         self.render.set_depth(now.depth.strength());
-        self.mapper.set_sensitivity(now.sensitivity());
+        self.mapper
+            .set_sensitivity(settings::sensitivity(self.wild()));
         now.steer(&mut self.sim, &mut self.theme);
     }
 
@@ -257,6 +264,28 @@ impl Scene {
 
     pub fn settings(&self) -> Settings {
         self.settings
+    }
+
+    pub fn wild(&self) -> f32 {
+        self.settings.wild.or(self.feel.wild())
+    }
+
+    pub fn feel(&self) -> String {
+        self.feel.describe(self.tempo.bpm())
+    }
+
+    fn hear(&mut self, drive: &Drive) {
+        let playing = drive.playing.unwrap_or(true);
+        self.tempo.hear(&drive.heard, playing, DT);
+        self.feel.step(
+            &drive.heard,
+            self.tempo.flux(),
+            playing,
+            self.tempo.bpm(),
+            DT,
+        );
+        self.mapper
+            .set_sensitivity(settings::sensitivity(self.wild()));
     }
 
     pub fn set_mode(&mut self, mode: Mode) {
@@ -295,7 +324,8 @@ impl Scene {
             self.spectrum,
             &mut self.seq,
         );
-        self.mapper.take(DT);
+        let drive = self.mapper.take(DT);
+        self.hear(&drive);
     }
 
     pub fn step(&mut self, track: &Track, at: Option<f64>, pointer: &Pointer) -> Drive {
@@ -320,7 +350,9 @@ impl Scene {
             );
         }
 
-        let mut drive = self.mapper.take(DT).shaped(self.settings.response());
+        let heard = self.mapper.take(DT);
+        self.hear(&heard);
+        let mut drive = heard.shaped(settings::response(self.wild()));
         pointer.onto(&mut drive);
 
         if self.settings.auto {

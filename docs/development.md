@@ -71,7 +71,7 @@ Both scripts run the packer in `xtask/`, which is also `cargo xtask`.
 
 | Command | Does |
 |---|---|
-| `cargo xtask pack [--out DIR] [--complete] [--tag TAG] KEY=BINARY...` | Packs `DIR/roxr-ember.roxr` and `DIR/SHA256SUMS`, `dist` by default. `--complete` needs every platform `renderer.json` lists, `--tag` a tag of `v` and the version |
+| `cargo xtask pack [--out DIR] [--complete] [--tag TAG] KEY=BINARY...` | Packs `DIR/zealsprince-ember.roxr` and `DIR/SHA256SUMS`, `dist` by default. `--complete` needs every platform `renderer.json` lists, `--tag` a tag of `v` and the version |
 | `cargo xtask verify FILE [--rox ROX]` | Checks a `.roxr`, and with `--rox` runs that rox's `--check` on it |
 | `cargo xtask version [--tag TAG]` | Checks `Cargo.toml` and `renderer.json` carry the same version, and the tag with them |
 | `cargo xtask platform` | Prints this machine's platform key |

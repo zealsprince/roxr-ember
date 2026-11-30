@@ -9,6 +9,12 @@ const RATE_HIT: f32 = 0.3;
 
 const PACE_EASE: (f32, f32) = (0.05, 0.25);
 
+/// On rox's level scale, peak dB from -66 up: a mastered chorus sits near the top, a quiet bed near 0.66.
+const BODY: (f32, f32) = (0.72, 0.95);
+const BODY_EASE: (f32, f32) = (0.4, 1.5);
+
+const BODY_PACE: f32 = 0.75;
+
 const HAND_HOVER: f32 = 0.35;
 const HAND_EASE: f32 = 0.6;
 
@@ -17,6 +23,7 @@ pub struct Heard {
     pub going: f32,
     pub open: f32,
     pub hit: f32,
+    pub level: f32,
     pub hand: f32,
 }
 
@@ -25,6 +32,7 @@ pub struct Clock {
     hold: f32,
     hit: f32,
     rate: f32,
+    body: f32,
     pace: f32,
     hand: f32,
 }
@@ -35,6 +43,7 @@ impl Default for Clock {
             hold: 0.0,
             hit: 0.0,
             rate: 0.0,
+            body: 0.0,
             pace: 1.0,
             hand: 0.0,
         }
@@ -78,8 +87,18 @@ impl Clock {
         }
         let flow = smoothstep(FLOW_RATE.0, FLOW_RATE.1, self.rate) * unit(heard.open);
 
+        let level = unit(heard.level);
+        let rise = if level > self.body {
+            BODY_EASE.0
+        } else {
+            BODY_EASE.1
+        };
+        self.body = toward(self.body, level, rise);
+        let body = smoothstep(BODY.0, BODY.1, self.body) * BODY_PACE;
+        let pushed = body + (1.0 - body) * self.hit.max(flow);
+
         let going = unit(heard.going);
-        let music = going * (CREEP + (1.0 - CREEP) * self.hit.max(flow));
+        let music = going * (CREEP + (1.0 - CREEP) * pushed);
 
         let lull = 1.0 - (1.0 - self.hold) * (1.0 - self.hold);
         let playing = 1.0 - lull * (1.0 - music);
@@ -203,6 +222,93 @@ mod tests {
         loose.set_hold(0.2);
         let stopped = run(&mut loose, Heard::default(), 2.0);
         assert!((stopped - 0.6).abs() < 0.01, "{stopped}");
+    }
+
+    fn loud(level: f32) -> Heard {
+        Heard { level, ..playing() }
+    }
+
+    fn spread(
+        clock: &mut Clock,
+        seconds: f32,
+        mut heard: impl FnMut(usize) -> Heard,
+    ) -> (f32, f32, f32) {
+        let steps = (seconds / STEP) as usize;
+        let (mut least, mut most, mut sum, mut counted): (f32, f32, f32, f32) =
+            (1.0, 0.0, 0.0, 0.0);
+        for i in 0..steps {
+            let pace = clock.advance(&heard(i), STEP);
+            if i as f32 * STEP > seconds - 2.0 {
+                least = least.min(pace);
+                most = most.max(pace);
+                sum += pace;
+                counted += 1.0;
+            }
+        }
+        (least, most, sum / counted.max(1.0))
+    }
+
+    #[test]
+    fn a_loud_held_passage_runs_steadily_without_a_hit() {
+        let mut clock = held();
+        let (least, most, _) = spread(&mut clock, 4.0, |_| loud(1.0));
+        assert!(least > 0.6 && most < 0.9, "{least} to {most}");
+        assert!(most - least < 0.02, "{least} to {most}");
+
+        let mut middling = held();
+        let (_, _, mean) = spread(&mut middling, 4.0, |_| loud(0.85));
+        assert!(mean > 0.3 && mean < least, "{mean}");
+    }
+
+    #[test]
+    fn hits_still_push_a_loud_passage_on() {
+        let mut steady = held();
+        let (_, _, alone) = spread(&mut steady, 6.0, |_| loud(0.85));
+
+        let mut beaten = held();
+        let every = 30;
+        let (_, most, mean) = spread(&mut beaten, 6.0, |i| Heard {
+            hit: if i % every == 0 { 1.0 } else { 0.0 },
+            ..loud(0.85)
+        });
+        assert!(most > 0.85, "{most}");
+        assert!(mean > alone + 0.15, "{mean} against {alone}");
+    }
+
+    #[test]
+    fn a_quiet_passage_with_clicks_in_it_does_not_race() {
+        let mut clock = held();
+        let every = 102;
+        let (least, _, mean) = spread(&mut clock, 12.0, |i| Heard {
+            open: 0.5,
+            hit: if i % every == 0 { 0.65 } else { 0.0 },
+            ..loud(0.66)
+        });
+        assert!(least < 0.1, "{least}");
+        assert!(mean < 0.25, "{mean}");
+    }
+
+    #[test]
+    fn the_music_falling_quiet_eases_back_to_a_lull() {
+        let mut clock = held();
+        run(&mut clock, loud(1.0), 4.0);
+        let lull = run(&mut clock, loud(0.4), 4.0);
+        assert!(lull < 0.1 && lull > 0.0, "{lull}");
+    }
+
+    #[test]
+    fn a_pause_freezes_it_whatever_the_last_level() {
+        let mut clock = held();
+        run(&mut clock, loud(1.0), 3.0);
+        let stopped = run(
+            &mut clock,
+            Heard {
+                level: 1.0,
+                ..Heard::default()
+            },
+            3.0,
+        );
+        assert_eq!(stopped, 0.0);
     }
 
     #[test]
