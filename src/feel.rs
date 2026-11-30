@@ -194,6 +194,20 @@ impl Tempo {
     }
 }
 
+/// rox's number, at the octave Ember hears when they're half or double apart: both err by octaves.
+pub fn trusted(told: Option<f32>, heard: Option<f32>) -> Option<f32> {
+    let Some(told) = told.filter(|bpm| bpm.is_finite() && *bpm > 0.0) else {
+        return heard;
+    };
+
+    let octave = heard.and_then(|heard| {
+        [told * 2.0, told / 2.0]
+            .into_iter()
+            .find(|v| (heard / v - 1.0).abs() < SAME)
+    });
+    Some(octave.unwrap_or(told))
+}
+
 fn kin(found: f32, now: f32) -> Option<f32> {
     [found, found * 2.0, found / 2.0]
         .into_iter()
@@ -497,6 +511,54 @@ mod tests {
             feel.step(&Hearing::default(), 0.0, false, None, DT);
         }
         assert_eq!(feel.wild(), before);
+    }
+
+    #[test]
+    fn rox_s_tempo_stands_in_for_the_estimate_and_only_its_octave_follows_the_ears() {
+        assert_eq!(
+            trusted(Some(128.0), None),
+            Some(128.0),
+            "from the first frame"
+        );
+        assert_eq!(trusted(Some(128.0), Some(126.0)), Some(128.0));
+        assert_eq!(
+            trusted(Some(87.0), Some(173.0)),
+            Some(174.0),
+            "a tag at half the pulse"
+        );
+        assert_eq!(trusted(Some(180.0), Some(91.0)), Some(90.0));
+        assert_eq!(
+            trusted(Some(90.0), Some(128.0)),
+            Some(90.0),
+            "rox's number holds against an estimate it isn't kin to"
+        );
+
+        assert_eq!(trusted(None, Some(120.0)), Some(120.0), "no tempo from rox");
+        assert_eq!(trusted(None, None), None);
+        assert_eq!(trusted(Some(f32::NAN), Some(120.0)), Some(120.0));
+    }
+
+    #[test]
+    fn a_tempo_from_rox_midway_takes_over_without_a_jump() {
+        let hearing = |i: usize| (kicks(100.0, i), 0.1);
+        let mut feel = Feel::default();
+        let mut wild = Vec::new();
+        for i in 0..(16.0 / DT) as usize {
+            let bpm = if i < (8.0 / DT) as usize {
+                trusted(None, Some(100.0))
+            } else {
+                trusted(Some(170.0), Some(100.0))
+            };
+            let (heard, flux) = hearing(i);
+            feel.step(&heard, flux, true, bpm, DT);
+            wild.push(feel.wild());
+        }
+
+        for pair in wild.windows(2) {
+            assert!((pair[1] - pair[0]).abs() < 1.0, "{pair:?}");
+        }
+        let at = |s: f32| wild[(s / DT) as usize - 1];
+        assert!(at(16.0) > at(8.0) + 5.0, "{} then {}", at(8.0), at(16.0));
     }
 
     #[test]

@@ -34,6 +34,8 @@ struct Line {
     settings: Option<Values>,
     /// Read as any JSON value, so one that isn't a string can't refuse the whole hello.
     host: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "present")]
+    tempo: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -930,6 +932,7 @@ struct Inbox {
     closed: bool,
     pointers: PointerTally,
     palette_said: String,
+    tempo: Option<Option<f32>>,
 }
 
 impl Inbox {
@@ -971,6 +974,16 @@ impl Inbox {
                 self.palette_said = said;
             }
             self.themes.palette = Some(palette.palette());
+        }
+        if let Some(tempo) = line.tempo {
+            if tempo.is_null() {
+                self.tempo = Some(None);
+            } else if let Some(bpm) = tempo.as_f64().map(|bpm| bpm as f32)
+                && bpm.is_finite()
+                && bpm > 0.0
+            {
+                self.tempo = Some(Some(bpm));
+            }
         }
         if let Some(pool) = line.pool {
             self.mapper.pool(&pool);
@@ -1102,6 +1115,11 @@ impl Wire {
 
     pub fn settings(&self) -> Option<Values> {
         self.shared.0.lock().unwrap().settings.take()
+    }
+
+    /// What rox last said of the playing track's tempo, once: `Some(None)` when it has none.
+    pub fn tempo(&self) -> Option<Option<f32>> {
+        self.shared.0.lock().unwrap().tempo.take()
     }
 
     pub fn pointers(&self) -> PointerTally {
@@ -1383,6 +1401,24 @@ mod tests {
         for (phase, want) in phases.iter().zip(expected) {
             assert!((phase - want).abs() < 1e-4, "{phases:?}");
         }
+    }
+
+    #[test]
+    fn rox_says_the_tempo_or_that_it_has_none() {
+        let mut inbox = mapped(&[r#"{"pool":[]}"#]);
+        assert_eq!(inbox.tempo, None, "nothing said yet, as from an older rox");
+
+        inbox.take(br#"{"tempo":128.0}"#);
+        assert_eq!(inbox.tempo.take(), Some(Some(128.0)));
+        inbox.take(br#"{"tempo":null}"#);
+        assert_eq!(inbox.tempo.take(), Some(None));
+
+        for odd in [r#"{"tempo":"fast"}"#, r#"{"tempo":-4}"#, r#"{"tempo":0}"#] {
+            inbox.take(odd.as_bytes());
+            assert_eq!(inbox.tempo, None, "{odd}");
+        }
+        inbox.take(br#"{"tempo":96,"later":true}"#);
+        assert_eq!(inbox.tempo.take(), Some(Some(96.0)));
     }
 
     #[test]

@@ -5,7 +5,7 @@ use roxr_ember::auto::{self, Auto};
 use roxr_ember::camera::Camera;
 use roxr_ember::cover::{Covers, Mapping};
 use roxr_ember::drive::Drive;
-use roxr_ember::feel::{Feel, Tempo};
+use roxr_ember::feel::{self, Feel, Tempo};
 use roxr_ember::fields::Fields;
 use roxr_ember::frames::{Layout, Writer};
 use roxr_ember::gpu::Gpu;
@@ -145,6 +145,8 @@ struct Ember {
     hand: Hand,
     auto: Auto,
     tempo: Tempo,
+    told: Option<f32>,
+    octave: bool,
     feel: Feel,
     position: f32,
     covered: bool,
@@ -211,6 +213,8 @@ impl Ember {
             hand: Hand::default(),
             auto: Auto::new(settings.mode),
             tempo: Tempo::default(),
+            told: None,
+            octave: false,
             feel: Feel::default(),
             position: 0.0,
             covered: false,
@@ -317,6 +321,32 @@ impl Ember {
         log::info!("now {}", now.describe());
     }
 
+    fn take_tempo(&mut self, told: Option<f32>) {
+        match told {
+            Some(bpm) => log::info!(
+                "tempo: rox says {bpm:.1} for this track, taken in place of Ember's estimate"
+            ),
+            None => log::info!("tempo: rox has none for this track, so Ember works it out"),
+        }
+        self.told = told;
+    }
+
+    fn bpm(&mut self) -> Option<f32> {
+        let heard = self.tempo.bpm();
+        let bpm = feel::trusted(self.told, heard);
+
+        let octave = self.told.is_some() && bpm != self.told;
+        if octave && !self.octave {
+            log::info!(
+                "tempo: Ember hears rox's {:.1} at {:.1}, and follows that octave",
+                self.told.unwrap_or_default(),
+                bpm.unwrap_or_default()
+            );
+        }
+        self.octave = octave;
+        bpm
+    }
+
     fn resize(&mut self, size: Size) {
         if !self.resizes {
             if !self.unasked {
@@ -395,14 +425,13 @@ impl Ember {
             self.tempo = Tempo::default();
         }
 
+        if let Some(told) = self.wire.tempo() {
+            self.take_tempo(told);
+        }
         self.tempo.hear(&heard.heard, playing, dt);
-        self.feel.step(
-            &heard.heard,
-            self.tempo.flux(),
-            playing,
-            self.tempo.bpm(),
-            dt,
-        );
+        let bpm = self.bpm();
+        self.feel
+            .step(&heard.heard, self.tempo.flux(), playing, bpm, dt);
         self.wire
             .set_sensitivity(settings::sensitivity(self.wild()));
         let drive = heard.shaped(self.response());
@@ -484,7 +513,7 @@ impl Ember {
         let fired = (self.sim.fired(), self.sim.high_fired());
         if self.tally.due() {
             self.tally.pointers = self.wire.pointers().describe();
-            self.tally.feel = Some(self.feel.describe(self.tempo.bpm()));
+            self.tally.feel = Some(self.feel.describe(bpm));
         }
         self.tally.add(
             cost,
