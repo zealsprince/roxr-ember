@@ -1,0 +1,4 @@
+# `cargo xtask <command>` runs the package tooling in xtask/, a workspace of
+# its own, from the repo root.
+[alias]
+xtask = "run --quiet --manifest-path xtask/Cargo.toml --"

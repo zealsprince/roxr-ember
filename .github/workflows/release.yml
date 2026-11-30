@@ -1,0 +1,116 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  # The dev shell's rustc at the flake.lock this was written against.
+  RUST_VERSION: "1.100.0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Refuses a tag that isn't v and the version Cargo.toml and renderer.json
+  # both carry, before anything builds.
+  version:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
+      - run: cargo xtask version --tag "$GITHUB_REF_NAME"
+
+  build:
+    needs: version
+    strategy:
+      # One platform failing fails the release: a package that lacks a
+      # platform it used to have would replace a working install with one
+      # that won't start.
+      fail-fast: true
+      matrix:
+        include:
+          # The oldest hosted image sets the glibc a Linux build needs.
+          - key: linux-x86_64
+            runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - key: linux-aarch64
+            runner: ubuntu-22.04
+            target: aarch64-unknown-linux-gnu
+          - key: macos-aarch64
+            runner: macos-15
+            target: aarch64-apple-darwin
+          - key: macos-x86_64
+            runner: macos-15
+            target: x86_64-apple-darwin
+          # The C runtime linked in, so Windows needs no Visual C++
+          # redistributable installed.
+          - key: windows-x86_64
+            runner: windows-2022
+            target: x86_64-pc-windows-msvc
+            rustflags: -C target-feature=+crt-static
+            exe: .exe
+    runs-on: ${{ matrix.runner }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+      RUSTFLAGS: ${{ matrix.rustflags }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        shell: bash
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target ${{ matrix.target }}
+          rustup default "$RUST_VERSION"
+
+      - name: Cross linker
+        if: matrix.key == 'linux-aarch64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu
+
+      - name: Build
+        shell: bash
+        run: |
+          cargo build --release --locked --bin roxr-ember --target ${{ matrix.target }}
+          mkdir out
+          cp "target/${{ matrix.target }}/release/roxr-ember${{ matrix.exe }}" out/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.key }}
+          path: out/
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
+
+      # Each build lands in builds/<platform key>/.
+      - uses: actions/download-artifact@v4
+        with:
+          path: builds
+
+      # --complete refuses a package missing any platform renderer.json lists.
+      - name: Pack
+        run: |
+          cargo xtask pack --complete --tag "$GITHUB_REF_NAME" \
+            linux-x86_64=builds/linux-x86_64/roxr-ember \
+            linux-aarch64=builds/linux-aarch64/roxr-ember \
+            macos-aarch64=builds/macos-aarch64/roxr-ember \
+            macos-x86_64=builds/macos-x86_64/roxr-ember \
+            windows-x86_64=builds/windows-x86_64/roxr-ember.exe
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/roxr-ember.roxr dist/SHA256SUMS \
+            --verify-tag --title "Ember $GITHUB_REF_NAME" --generate-notes

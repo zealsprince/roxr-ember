@@ -8,6 +8,19 @@ Ember is a renderer for [rox](https://github.com/zealsprince/rox), a desktop mus
 - macOS (Metal) and Windows (Direct3D 12) are untested. Ember has code for both that draws through rox's shared memory, but it has never been built or run on either.
 - To build it: Nix with flakes, or Rust 1.90 or later. Without Nix, the binary needs the system's Vulkan loader (`libvulkan.so.1`), and the preview needs `pkg-config` and ALSA's development files. The flake's dev shell has all of these.
 
+## Installing it into rox
+
+A release carries `roxr-ember.roxr`, one package with builds for Linux (x86_64 and aarch64), macOS (Apple silicon and Intel) and Windows (x86_64), and `SHA256SUMS`. The Linux builds need glibc 2.35 or later and the system's Vulkan loader, `libvulkan.so.1`. On NixOS, build the package from source as below.
+
+1. In rox, open Settings > Renderers, press Install and pick `roxr-ember.roxr`, or drop the file on rox's window. Ember lists on the Renderers page, switched off.
+2. Give it somewhere to draw. A Renderer panel shows it filling a panel: with design mode on, the Panels menu lists Renderer under Visualizers, and Pick a Renderer offers Ember. Or add a Canvas panel, right-click its empty stage in design mode and pick Add Render Target > Ember.
+3. Ember's card comes up. It lists the signals Ember follows, says it gets the theme's colours, the playing track's cover and the music's spectrum, and says whether it runs in rox's sandbox. Switch it on there.
+4. On a canvas, rox offers to add the signals below that its pool doesn't have yet. Accept, leave design mode and play something.
+
+To update Ember, install the new `.roxr`. It replaces the old one, and Ember is switched off until you switch it on again on its card.
+
+rox runs an installed package from a copy it unpacks into its data folder, so that folder has to be on a filesystem that lets programs run. On one mounted `noexec` the start fails with "Permission denied".
+
 ## Building
 
 With Nix:
@@ -16,29 +29,47 @@ With Nix:
 nix build
 ```
 
-The package is `result/share/roxr-ember/`: `plugin.json`, the `roxr-ember` binary it names and the screenshots under `previews/` that rox shows on Ember's card. The binary has the Vulkan loader's folder as its runpath, so it finds the loader on NixOS too.
+The result is the folder rox installs, `result/share/roxr-ember/`: `renderer.json`, this platform's build at the path it names under `bin/`, and the screenshots under `previews/` that rox shows on Ember's card. The manifest names only the build the folder holds. The binary has the Vulkan loader's folder as its runpath, so it finds the loader on NixOS too. To install it, press Reveal Folder on rox's Renderers page and copy it into the renderers folder that opens. The files from `nix build` are read-only, so make the copy writable for rox to replace it later:
 
-With Cargo:
+```sh
+cp -r result/share/roxr-ember <renderers folder>/ && chmod -R u+w <renderers folder>/roxr-ember
+```
+
+## Building the package
 
 ```sh
 scripts/package.sh
 ```
 
-This builds `roxr-ember` in release and lays out the same package in `dist/roxr-ember/`. Run inside `nix develop`, it writes the dev shell's Vulkan loader into the binary as its runpath, which only lasts as long as that store path is kept.
+This builds `roxr-ember` in release for this machine and packs `dist/roxr-ember.roxr` holding that one build, with `dist/SHA256SUMS` beside it. The same build packs to the same bytes. Run inside `nix develop`, it writes the dev shell's Vulkan loader into the packed binary as its runpath, which only lasts as long as that store path is kept.
 
-## Installing it into rox
+To check a package the way rox will read it, given a rox binary:
 
-1. In rox, open Settings > Renderers and press Reveal Folder to open the packages folder.
-2. Copy the package into that folder. From `scripts/package.sh` that's `dist/roxr-ember`. From `nix build` the files are read-only, so make the copy writable for rox to replace it later:
-   ```sh
-   cp -r result/share/roxr-ember <packages folder>/ && chmod -R u+w <packages folder>/roxr-ember
-   ```
-3. Ember lists on the Renderers page, switched off.
-4. Give it somewhere to draw. A Renderer panel shows it filling a panel: with design mode on, the Panels menu lists Renderer under Visualizers, and Pick a Renderer offers Ember. Or add a Canvas panel, right-click its empty stage in design mode and pick Add Render Target > Ember.
-5. Ember's card comes up. It lists the signals Ember follows, says it gets the theme's colours, the playing track's cover and the music's spectrum, and says whether it runs in rox's sandbox. Switch it on there.
-6. On a canvas, rox offers to add the signals below that its pool doesn't have yet. Accept, leave design mode and play something.
+```sh
+scripts/check-with-rox.sh <rox> [package]
+```
 
-The plugins folder has to be on a filesystem that lets programs run. On one mounted `noexec` the start fails with "Permission denied".
+It refuses a package whose manifest names a build the package doesn't hold, or holds a build the manifest doesn't name, then runs `rox --check` on it and passes only a sandboxed renderer that loads as a `.roxr`. The package is `dist/roxr-ember.roxr` when none is given.
+
+Both go through `cargo xtask`, the packer in `xtask/`:
+
+| Command | Does |
+|---|---|
+| `cargo xtask pack [--out DIR] [--complete] [--tag TAG] KEY=BINARY...` | Packs `DIR/roxr-ember.roxr` and `DIR/SHA256SUMS`, `dist` by default, from the builds given by platform key, such as `linux-x86_64=target/release/roxr-ember`. `--complete` refuses to pack without every platform `renderer.json` lists, and `--tag` a tag that isn't `v` and the version |
+| `cargo xtask verify FILE [--rox ROX]` | Checks a `.roxr` as above, and with `--rox`, runs that rox's `--check` on it |
+| `cargo xtask version [--tag TAG]` | Checks that `Cargo.toml` and `renderer.json` carry the same version, and the tag with them |
+| `cargo xtask platform` | Prints this machine's platform key |
+
+## Releasing
+
+The version is `version` in `Cargo.toml` and in `renderer.json`, and the two have to agree: `cargo test` and the release both check. Push a tag of `v` and that version:
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+The Release workflow builds Ember for `linux-x86_64`, `linux-aarch64`, `macos-aarch64`, `macos-x86_64` and `windows-x86_64`, packs the five into one `roxr-ember.roxr` with `cargo xtask pack --complete`, and creates the tag's GitHub release with `roxr-ember.roxr` and `SHA256SUMS` attached. A tag that isn't `v` and the version fails before anything builds. A platform that fails to build fails the release, and nothing is published.
 
 ## Settings
 

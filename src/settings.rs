@@ -1,5 +1,5 @@
 //! The settings a user picks for Ember on each render target, as
-//! `plugin.json` declares them under `capabilities.renderer.settings`. rox
+//! `renderer.json` declares them under `capabilities.renderer.settings`. rox
 //! sends every one in `hello` and again, the whole set, on a `settings` line
 //! whenever the user moves one, and each applies on the next step.
 //!
@@ -462,7 +462,7 @@ mod tests {
         // A scene missing from the Scene setting can't be picked in rox, and
         // a choice Ember doesn't know would draw the jets.
         let manifest: serde_json::Value =
-            serde_json::from_str(include_str!("../plugin.json")).expect("plugin.json");
+            serde_json::from_str(include_str!("../renderer.json")).expect("renderer.json");
         let settings = &manifest["capabilities"]["renderer"]["settings"];
         let scene = settings
             .as_array()
@@ -487,7 +487,7 @@ mod tests {
         // Every setting the manifest declares is one Ember reads, and its
         // default is the one Ember starts with before hello says otherwise.
         let manifest: serde_json::Value =
-            serde_json::from_str(include_str!("../plugin.json")).expect("plugin.json");
+            serde_json::from_str(include_str!("../renderer.json")).expect("renderer.json");
         let declared = manifest["capabilities"]["renderer"]["settings"]
             .as_array()
             .expect("settings");
@@ -573,5 +573,14 @@ mod tests {
         assert!((calm.low - 0.0625).abs() < 1e-6, "{calm:?}");
         assert!((calm.pulse - 0.2).abs() < 1e-6);
         assert_eq!(calm.mid, 0.0);
+    }
+
+    #[test]
+    fn the_manifests_version_is_the_crates() {
+        // rox shows the manifest's version on the card and a release is
+        // tagged with the crate's, so the two can't drift apart.
+        let manifest: serde_json::Value =
+            serde_json::from_str(include_str!("../renderer.json")).expect("renderer.json");
+        assert_eq!(manifest["version"], env!("CARGO_PKG_VERSION"));
     }
 }

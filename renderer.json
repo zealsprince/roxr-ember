@@ -5,11 +5,11 @@
   "api": 1,
   "entry": {
     "native": {
-      "linux-x86_64": "roxr-ember",
-      "linux-aarch64": "roxr-ember",
-      "macos-x86_64": "roxr-ember",
-      "macos-aarch64": "roxr-ember",
-      "windows-x86_64": "roxr-ember.exe"
+      "linux-x86_64": "bin/linux-x86_64/roxr-ember",
+      "linux-aarch64": "bin/linux-aarch64/roxr-ember",
+      "macos-x86_64": "bin/macos-x86_64/roxr-ember",
+      "macos-aarch64": "bin/macos-aarch64/roxr-ember",
+      "windows-x86_64": "bin/windows-x86_64/roxr-ember.exe"
     }
   },
   "meta": {

@@ -37,10 +37,22 @@
       # so the binary's own runpath is searched. macOS goes through Metal.
       runtimeLibs = pkgs: lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.vulkan-loader ];
 
-      # The package is the folder rox installs: share/roxr-ember holds plugin.json,
-      # the binary it names and the screenshots its manifest lists, the same
-      # layout scripts/package.sh makes in dist/roxr-ember. Copying that folder
-      # into rox's plugins folder installs it.
+      # rox's key for a native build, `<os>-<arch>` in Rust's names.
+      platformKey =
+        pkgs:
+        let
+          host = pkgs.stdenv.hostPlatform;
+        in
+        "${if host.isDarwin then "macos" else host.parsed.kernel.name}-${host.parsed.cpu.name}";
+
+      # Where renderer.json puts this platform's build in the package.
+      entryFor = pkgs: (lib.importJSON ./renderer.json).entry.native.${platformKey pkgs};
+
+      # The package is the folder rox installs: share/roxr-ember holds
+      # renderer.json, the binary it names and the screenshots it lists, laid
+      # out as in the .roxr scripts/package.sh packs. Its manifest names only
+      # this platform's build, the one it holds. Copying that folder into rox's
+      # renderers folder installs it.
       mkEmber =
         pkgs:
         pkgs.rustPlatform.buildRustPackage {
@@ -51,7 +63,7 @@
             fileset = lib.fileset.unions [
               ./Cargo.toml
               ./Cargo.lock
-              ./plugin.json
+              ./renderer.json
               ./previews
               ./src
               ./examples
@@ -69,20 +81,24 @@
           # The tests draw on a GPU, which the build sandbox doesn't have.
           doCheck = false;
 
-          nativeBuildInputs = lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.patchelf ];
+          nativeBuildInputs = [
+            pkgs.jq
+          ]
+          ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.patchelf ];
 
           postInstall = ''
-            mkdir -p $out/share/roxr-ember
-            mv $out/bin/roxr-ember $out/share/roxr-ember/roxr-ember
-            install -Dm644 plugin.json $out/share/roxr-ember/plugin.json
+            install -Dm755 $out/bin/roxr-ember $out/share/roxr-ember/${entryFor pkgs}
+            rm $out/bin/roxr-ember
+            jq --arg key ${platformKey pkgs} '.entry.native |= with_entries(select(.key == $key))' \
+              renderer.json > $out/share/roxr-ember/renderer.json
             install -Dm644 -t $out/share/roxr-ember/previews previews/*
-            ln -s ../share/roxr-ember/roxr-ember $out/bin/roxr-ember
+            ln -s ../share/roxr-ember/${entryFor pkgs} $out/bin/roxr-ember
           '';
 
           # The loader is unused at link time, so the fixup phase's rpath shrink
           # would strip it. Append it after that runs, as rox's package does.
           postFixup = lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-            patchelf --add-rpath ${lib.makeLibraryPath (runtimeLibs pkgs)} $out/share/roxr-ember/roxr-ember
+            patchelf --add-rpath ${lib.makeLibraryPath (runtimeLibs pkgs)} $out/share/roxr-ember/${entryFor pkgs}
           '';
 
           meta = {
@@ -107,7 +123,7 @@
       apps = forEachSystem (pkgs: {
         default = {
           type = "app";
-          program = "${mkEmber pkgs}/share/roxr-ember/roxr-ember";
+          program = "${mkEmber pkgs}/share/roxr-ember/${entryFor pkgs}";
           meta.description = "Ember, which runs under rox and exits without it";
         };
       });
@@ -130,7 +146,7 @@
               rustToolchain
             ]
             ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [
-              # scripts/package.sh gives the binary its runpath with it.
+              # scripts/package.sh gives the packed binary its runpath with it.
               pkgs.patchelf
               # The preview's audio output: cpal links ALSA, found through
               # pkg-config.
