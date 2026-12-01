@@ -14,14 +14,23 @@ const RING_REACH: f32 = 2.0;
 
 const DRAIN_DECAY: f32 = 6.0;
 
-const PUFF_HEAT: f32 = 0.9;
-const PUFF_SMOKE: f32 = 0.3;
-
 const EDDY_GRIP: f32 = 2.0;
 
 const BLAST_SMOKE: f32 = 0.5;
 
 const BLAST_LUMP: f32 = 4.0;
+
+const CLOUD_REACH: f32 = 0.55;
+const CLOUD_LUMPS: f32 = 2.5;
+const CLOUD_LUMPY: f32 = 0.35;
+
+// A fission cluster's own smoke: a lumpy ball round its centre, `trails[e].y` cells across.
+fn cloud_at(e: u32, p: vec3<f32>) -> f32 {
+    let size = params.trails[e].y;
+    let lump = textureSampleLevel(curl_noise, repeat, p / (8.0 * CLOUD_LUMPS) + vec3<f32>(0.29 * f32(e), 0.05 * params.time, 0.11 * f32(e)), 0.0).xyz;
+    let d = distance(p, params.origins[e].xyz) / max(size * (CLOUD_REACH + CLOUD_LUMPY * lump.x), 1.0);
+    return exp(-d * d);
+}
 
 fn strength(id: vec3<i32>) -> f32 {
     return textureLoad(vorticity, clamped(id), 0).r;
@@ -93,6 +102,21 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             continue;
         }
 
+        if (params.seed.x > 2.5) {
+            // Dust has no smoke of its own.
+            if (params.trails[e].x > 2.5) {
+                continue;
+            }
+            let cloud = cloud_at(e, p);
+            if (cloud > 0.01) {
+                let energy = params.origins[e].w;
+                density = max(density, params.jet_smoke * min(0.3 + energy, 1.3) * cloud);
+                heat = max(heat, params.jet_heat * params.colours[e].z * cloud);
+                colour = mix(colour, params.colours[e].xy, min(cloud * (0.3 + 2.0 * energy), 1.0));
+            }
+            continue;
+        }
+
         let w = jet(e, p);
         if (w <= 0.0) {
             continue;
@@ -124,13 +148,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let hand = hand_at(p);
     if (hand > 0.01) {
-        let puff = params.touch.z * hand;
-        if (puff > 0.0) {
-            heat = max(heat, PUFF_HEAT * puff);
-            density = max(density, PUFF_SMOKE * puff);
-            colour = mix(colour, params.touch.xy, min(puff, 1.0));
-        }
-
         let q = p - params.poke.xyz;
         let off = q - params.sight.xyz * dot(q, params.sight.xyz);
         let turn = cross(params.sight.xyz, off) / max(length(off), 1e-3);

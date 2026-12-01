@@ -211,6 +211,17 @@ struct Style {
     shimmer: f32,
     tip: (f32, f32),
     depth: Option<Depth>,
+    smoke: Option<Smoke>,
+}
+
+/// Smoke shaded like ink's: lit through itself from `from`, so a billow has a lit side and a dark one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Smoke {
+    light: f32,
+    body: f32,
+    shadow: f32,
+    thick: f32,
+    from: Vec3,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -273,6 +284,7 @@ impl Style {
             shimmer: 0.0,
             tip: (0.0, 0.1),
             depth: None,
+            smoke: None,
         };
 
         match mode {
@@ -290,6 +302,13 @@ impl Style {
                 veil: 0.8,
                 particles: 1.0,
                 knee: 0.3,
+                smoke: Some(Smoke {
+                    light: 1.2,
+                    body: 0.06,
+                    shadow: 60.0,
+                    thick: 6.0,
+                    from: Vec3::new(0.0, -1.0, 0.35),
+                }),
                 ..shared
             },
             Mode::Vortex => Style {
@@ -355,6 +374,7 @@ impl Style {
                 }),
                 repeat: CIRCUIT_REPEAT,
                 sight: 0.48 * CIRCUIT_REPEAT,
+                veil: 0.0,
                 near: (0.0, 0.05),
                 fade: (2.0, 3.0),
                 particles: 5.0,
@@ -371,21 +391,30 @@ impl Style {
                 },
                 ..shared
             },
-            Mode::Nebula => Style {
+            Mode::Fission => Style {
                 roots: Roots::None,
                 depth: Some(Depth {
-                    subject: Subject::Ahead(0.6),
-                    aperture: 0.035,
+                    subject: Subject::Ahead(0.2),
+                    aperture: 0.012,
                 }),
-                near: (0.05, 0.15),
-                particles: 1.5,
+                repeat: 1.0,
+                sight: 0.6,
+                near: (0.06, 0.16),
+                fade: (2.0, 3.0),
+                particles: 10.0,
                 shoulder: 1.0,
-                knee: 0.8,
+                knee: 0.05,
                 white: 0.5,
-                bloom: 1.2,
-                veil: 0.6,
-                emission: 0.8,
-                albedo: 0.25,
+                bloom: 1.3,
+                veil: 0.5,
+                albedo: 0.6,
+                smoke: Some(Smoke {
+                    light: 1.4,
+                    body: 0.08,
+                    shadow: 50.0,
+                    thick: 4.0,
+                    from: Vec3::new(-0.5, 0.8, 0.3),
+                }),
                 print: Print {
                     ink: 2.3,
                     bleed: 0.3,
@@ -456,6 +485,8 @@ struct Params {
     hits: [[f32; 4]; MAX_EMITTERS * crate::glow::HITS],
     hues: [[f32; 4]; crate::theme::STOPS],
     bands: [[f32; 4]; MAX_EMITTERS],
+    smoke: [f32; 4],
+    smoke_light: [f32; 4],
 }
 
 struct Image {
@@ -1117,8 +1148,8 @@ impl Render {
     pub fn set_mode(&mut self, mode: Mode) {
         if mode != self.mode && self.frame > 0 {
             let (from, to) = (self.mode.view(), mode.view());
-            let inside = from == View::Inside || to == View::Inside;
-            let close = matches!(to, View::Inside | View::Near);
+            let inside = from.flies() || to.flies();
+            let close = matches!(to, View::Inside | View::Near | View::Fly);
             self.change = Some(Change {
                 since: 0.0,
                 dip: if inside { CHANGE_DIP } else { 0.0 },
@@ -1650,7 +1681,7 @@ impl Render {
         self.frame = self.frame.wrapping_add(1);
         self.clock += FRAME;
 
-        let pulse = if self.mode == Mode::Nebula {
+        let pulse = if self.mode == Mode::Fission {
             (self.blast * BLAST_FLASH).clamp(0.0, BLAST_FLASH)
         } else {
             drive.pulse.clamp(0.0, 1.0)
@@ -1880,7 +1911,7 @@ impl Render {
                 None => [0.0; 4],
             },
             burn_look: match &self.burn {
-                Some((glow, _)) => [glow.chroma, glow.ramp, 0.0, 0.0],
+                Some((glow, _)) => [glow.chroma, glow.ramp, glow.fade, 0.0],
                 None => [0.0; 4],
             },
             hits: match &self.burn {
@@ -1891,6 +1922,15 @@ impl Render {
             },
             hues: self.look.hues(),
             bands: self.bands.map(|ab| [ab[0], ab[1], 0.0, 0.0]),
+            smoke: match style.smoke {
+                Some(smoke) if !style.lit => [smoke.light, smoke.body, smoke.shadow, smoke.thick],
+                _ => [0.0; 4],
+            },
+            smoke_light: style
+                .smoke
+                .map_or(Vec3::NEG_Y, |smoke| smoke.from.normalize_or(Vec3::NEG_Y))
+                .extend(0.0)
+                .to_array(),
         }
     }
 
@@ -2192,7 +2232,8 @@ mod tests {
                 .count();
             let total = (width * height) as usize;
 
-            if mode != Mode::Circuit {
+            // A view that flies starts inside the known field's shell, looking through its far wall.
+            if !mode.view().flies() {
                 assert!(
                     lit > total / 50,
                     "{mode:?}: only {lit} of {total} pixels lit"

@@ -35,7 +35,7 @@ const DROP_EASE: f32 = 0.25;
 const ENERGY: [(Mode, f32); 9] = [
     (Mode::Rings, 0.15),
     (Mode::Ink, 0.2),
-    (Mode::Nebula, 0.35),
+    (Mode::Fission, 0.35),
     (Mode::Ribbons, 0.5),
     (Mode::Head, 0.6),
     (Mode::Circuit, 0.7),
@@ -624,14 +624,14 @@ mod tests {
 
     #[test]
     fn nothing_changes_while_the_music_is_paused() {
-        let mut auto = Auto::new(Mode::Nebula);
+        let mut auto = Auto::new(Mode::Fission);
         let mut music = song(300.0, 30.0);
         for heard in &mut music {
             heard.playing = false;
         }
         assert!(run(&mut auto, &music).is_empty());
 
-        let mut auto = Auto::new(Mode::Nebula);
+        let mut auto = Auto::new(Mode::Fission);
         let played = song(40.0, 30.0);
         assert!(run(&mut auto, &played).is_empty());
         let paused = vec![
@@ -642,7 +642,7 @@ mod tests {
             (600.0 / DT) as usize
         ];
         assert!(run(&mut auto, &paused).is_empty());
-        assert_eq!(auto.scene(), Mode::Nebula);
+        assert_eq!(auto.scene(), Mode::Fission);
         assert!(auto.held < FLOOR);
     }
 

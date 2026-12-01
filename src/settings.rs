@@ -122,6 +122,8 @@ pub struct Settings {
     pub sparks: f32,
     pub emitter_drift: f32,
     pub drift: bool,
+    /// The camera's drift runs at the simulation's pace, so it slows with the music and stops with it.
+    pub camera_follows: bool,
     pub depth: DepthOfField,
 }
 
@@ -141,6 +143,7 @@ impl Default for Settings {
             sparks: SPARKS_DEFAULT,
             emitter_drift: EMITTER_DRIFT,
             drift: true,
+            camera_follows: false,
             depth: DepthOfField::Soft,
         }
     }
@@ -168,7 +171,7 @@ impl Settings {
 
     pub fn describe(&self) -> String {
         format!(
-            "mode {}, colours from {} {}, ground {}, calm to wild {}, time follows music {:.0}, trail colour by {}, trail length {:.0}, beat pulse {:.0}, sparks {:.0}, emitter drift {:.0}, camera drift {}, depth of field {}",
+            "mode {}, colours from {} {}, ground {}, calm to wild {}, time follows music {:.0}, trail colour by {}, trail length {:.0}, beat pulse {:.0}, sparks {:.0}, emitter drift {:.0}, camera drift {}{}, depth of field {}",
             if self.auto { "auto" } else { self.mode.name() },
             self.colours.name(),
             self.range.name(),
@@ -184,6 +187,11 @@ impl Settings {
             self.sparks,
             self.emitter_drift,
             if self.drift { "on" } else { "off" },
+            if self.camera_follows {
+                " following the music"
+            } else {
+                ""
+            },
             self.depth.name()
         )
     }
@@ -266,6 +274,7 @@ impl Chosen {
                     })
                     .map(|sparks| self.picked.sparks = sparks),
                 "camera_drift" => value.as_bool().map(|on| self.picked.drift = on),
+                "camera_follows" => value.as_bool().map(|on| self.picked.camera_follows = on),
                 "depth_of_field" => value
                     .as_str()
                     .and_then(DepthOfField::from_name)
@@ -350,7 +359,7 @@ mod tests {
     fn a_whole_set_reaches_every_setting() {
         let mut chosen = Chosen::default();
         chosen.take(&values(
-            r#"{"mode":"ink","colours":"own","colour_range":"wide","ground":"dark","wild":"calm","music_clock":0,"trail_colour":"band","trail_length":20,"pulse":0,"sparks":70,"emitter_drift":60,"camera_drift":false,"depth_of_field":"strong"}"#,
+            r#"{"mode":"ink","colours":"own","colour_range":"wide","ground":"dark","wild":"calm","music_clock":0,"trail_colour":"band","trail_length":20,"pulse":0,"sparks":70,"emitter_drift":60,"camera_drift":false,"camera_follows":true,"depth_of_field":"strong"}"#,
         ));
 
         assert_eq!(
@@ -369,6 +378,7 @@ mod tests {
                 sparks: 70.0,
                 emitter_drift: 60.0,
                 drift: false,
+                camera_follows: true,
                 depth: DepthOfField::Strong,
             }
         );
@@ -379,21 +389,24 @@ mod tests {
         let mut chosen = Chosen::default();
         assert!(chosen.now().auto, "Auto is the default");
 
-        chosen.take(&values(r#"{"mode":"nebula"}"#));
+        chosen.take(&values(r#"{"mode":"fission"}"#));
         assert_eq!(
             (chosen.now().auto, chosen.now().mode),
-            (false, Mode::Nebula)
+            (false, Mode::Fission)
         );
 
         chosen.take(&values(r#"{"mode":"auto"}"#));
-        assert_eq!((chosen.now().auto, chosen.now().mode), (true, Mode::Nebula));
+        assert_eq!(
+            (chosen.now().auto, chosen.now().mode),
+            (true, Mode::Fission)
+        );
 
         for retired in ["loom", "fibres", "blasts"] {
             let mut chosen = Chosen::default();
             chosen.take(&values(&format!(r#"{{"mode":"{retired}"}}"#)));
             assert_eq!(
                 (chosen.now().auto, chosen.now().mode),
-                (false, Mode::Nebula)
+                (false, Mode::Fission)
             );
         }
 

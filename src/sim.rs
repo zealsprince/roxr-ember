@@ -4,9 +4,10 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, Vec3};
 
 use crate::circuit::Circuit;
-use crate::clock::{Clock, HOVERING};
+use crate::clock::Clock;
 use crate::drive::Drive;
 use crate::fields::{Fields, MOTES, N, PARTICLES, SPARKS, SPHERE_RADIUS, Volume};
+use crate::fission::Fission;
 use crate::glow::{Bands, Glow, Hits};
 use crate::gpu::Gpu;
 use crate::hand::Touch;
@@ -14,7 +15,6 @@ use crate::head::Head;
 use crate::mode::{
     MAX_EMITTERS, MAX_JETS, Mode, Moment, RIBBON_ROOT, RIBBONS, ROW_FLOOR, ROW_SOURCE,
 };
-use crate::nebula::Nebula;
 use crate::theme::{Look, TrailColour, oklab};
 
 const CURL_N: u32 = 64;
@@ -44,24 +44,17 @@ const ROW_GLOW: Glow = Glow {
     speed: 6.0,
     reach: 3.0,
     ramp: 0.5,
+    fade: 0.0,
 };
 
 const CIRCUIT_GLOW: Glow = Glow {
     cool: 2.0,
     floor: 0.08,
-    chroma: 0.2,
+    chroma: 0.4,
     speed: 10.0,
     reach: 7.0,
     ramp: 0.3,
-};
-
-const NEBULA_GLOW: Glow = Glow {
-    cool: 2.5,
-    floor: 0.14,
-    chroma: 0.35,
-    speed: 5.0,
-    reach: 12.0,
-    ramp: 0.35,
+    fade: 12.0,
 };
 
 const DRIFT: f32 = 0.008;
@@ -94,8 +87,6 @@ const WAVE_LIFE: f32 = 0.9;
 const HIGH_WAVE: f32 = 0.5;
 
 const WAVE_SHOVE: f32 = 1.2;
-
-const BLAST_SPARKS: f32 = 0.6;
 
 const SPARK_BURST: f32 = 220.0;
 
@@ -293,16 +284,16 @@ pub fn tuning_for(mode: Mode, base: Tuning) -> Tuning {
             flare_speed: 0.25,
             jet_heat: 0.6,
             jet_smoke: 0.3,
-            density_decay: 0.28,
+            density_decay: 0.12,
             cooling: 0.9,
             particle_decay: 0.15,
             lifetime: 720,
             calm_root: 0.16,
             glow: Some(ROW_GLOW),
-            turbulence: 0.9,
+            turbulence: 1.3,
             turbulence_scale: 0.22,
-            confinement: 0.6,
-            high_confinement: 1.0,
+            confinement: 1.8,
+            high_confinement: 2.0,
             particle_turbulence: 0.002,
             ..base
         },
@@ -401,8 +392,8 @@ pub fn tuning_for(mode: Mode, base: Tuning) -> Tuning {
         },
 
         Mode::Head => Tuning {
-            jet_width: 0.028,
-            jet_depth: 0.05,
+            jet_width: 0.011,
+            jet_depth: 0.04,
             jet_speed: 0.14,
             band_speed: 0.6,
             flare_speed: 0.6,
@@ -439,23 +430,27 @@ pub fn tuning_for(mode: Mode, base: Tuning) -> Tuning {
             ..still(base)
         },
 
-        Mode::Nebula => Tuning {
+        Mode::Fission => Tuning {
             jet_width: 0.01,
-            jet_heat: 0.0,
-            jet_smoke: 0.0,
-            cooling: 2.5,
-            density_decay: 1.5,
+            jet_heat: 0.5,
+            jet_smoke: 0.2,
+            cooling: 1.4,
+            density_decay: 0.12,
             flare_reach: 1.5,
             high_flare_reach: 0.4,
-            particle_drag: 1.6,
-            turbulence: 0.12,
-            turbulence_scale: 0.3,
-            turbulence_rate: 0.05,
-            velocity_decay: 1.5,
-            particle_decay: 0.01,
-            lifetime: 2880,
-            glow: Some(NEBULA_GLOW),
-            fade: (0.42, 0.5),
+            particle_drag: 0.15,
+            turbulence: 0.5,
+            high_turbulence: 0.4,
+            kick_turbulence: 1.0,
+            turbulence_scale: 0.18,
+            turbulence_rate: 0.12,
+            confinement: 2.0,
+            velocity_decay: 0.9,
+            particle_decay: 0.08,
+            lifetime: 1440,
+            fade: (0.9, 1.0),
+            particle_fade: 0.0,
+            wrap: true,
             ..still(base)
         },
 
@@ -661,6 +656,8 @@ struct Params {
     blast_fire: [[f32; 4]; crate::blasts::MOST],
     tempo: [f32; 4],
     clock: [f32; 4],
+    burst: [f32; 4],
+    spark_shape: [f32; 4],
 }
 
 const STAGES: [&str; 9] = [
@@ -742,6 +739,7 @@ pub struct Sim {
     waves: [(f32, f32); WAVES],
     spark_start: u32,
     spark_count: u32,
+    burst_sparks: u32,
     spark_life: f32,
 
     shapes: [Shape; MAX_EMITTERS],
@@ -750,7 +748,7 @@ pub struct Sim {
     ribbon_roots: [Vec3; RIBBONS],
     lines: [f32; MAX_EMITTERS],
     circuit: Circuit,
-    nebula: Nebula,
+    fission: Fission,
     calm: bool,
     rested: f32,
     hits: Hits,
@@ -760,7 +758,6 @@ pub struct Sim {
     kicked: (f32, f32),
     held_kick: f32,
     touch: Touch,
-    poke_sparks: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -927,7 +924,7 @@ impl Sim {
             ribbon_roots: [Vec3::ZERO; RIBBONS],
             lines: [0.0; MAX_EMITTERS],
             circuit: Circuit::default(),
-            nebula: Nebula::default(),
+            fission: Fission::default(),
             calm: false,
             rested: 0.0,
             hits: Hits::default(),
@@ -937,7 +934,7 @@ impl Sim {
             kicked: (0.0, 0.0),
             held_kick: 0.0,
             touch: Touch::default(),
-            poke_sparks: 0,
+            burst_sparks: 0,
         }
     }
 
@@ -946,8 +943,8 @@ impl Sim {
     }
 
     pub fn set_mode(&mut self, mode: Mode) {
-        if mode == Mode::Nebula && self.mode != Mode::Nebula {
-            self.nebula.regrow();
+        if mode == Mode::Fission && self.mode != Mode::Fission {
+            self.fission.regrow();
         }
         self.mode = mode;
         self.retune();
@@ -955,6 +952,14 @@ impl Sim {
 
     pub fn set_calm(&mut self, calm: bool) {
         self.calm = calm;
+    }
+
+    /// Where the camera is and what it looks at, so the fission can pop what's in view.
+    pub fn watch(&mut self, eye: Vec3, target: Vec3) {
+        if eye.is_finite() && target.is_finite() {
+            self.fission
+                .watch(eye, (target - eye).normalize_or(Vec3::NEG_Z));
+        }
     }
 
     fn retune(&mut self) {
@@ -980,8 +985,8 @@ impl Sim {
     }
 
     pub fn blast_flash(&self) -> f32 {
-        if self.mode == Mode::Nebula {
-            self.nebula.blasts().fresh()
+        if self.mode == Mode::Fission {
+            self.fission.blasts().fresh()
         } else {
             0.0
         }
@@ -1052,11 +1057,8 @@ impl Sim {
         let numbers = [
             touch.reach,
             touch.depth,
-            touch.burst,
-            touch.puff,
             touch.eddy,
             touch.grip,
-            touch.sparks,
             touch.hover,
         ];
         let sight = touch.sight.normalize_or_zero();
@@ -1070,12 +1072,9 @@ impl Sim {
                 sight,
                 reach: touch.reach.clamp(0.0, 0.3),
                 depth: touch.depth.clamp(0.0, 0.5),
-                burst: touch.burst.clamp(0.0, 60.0),
-                puff: touch.puff.clamp(0.0, 1.0),
                 eddy: touch.eddy.clamp(0.0, 0.2),
                 stir: touch.stir.clamp_length_max(1.5),
                 grip: touch.grip.clamp(0.0, 20.0),
-                sparks: touch.sparks.clamp(0.0, 500.0),
                 hover: touch.hover.clamp(0.0, 1.0),
                 ..touch
             }
@@ -1509,20 +1508,11 @@ impl Sim {
         let struck = self.hits.listen(&bands, self.time, wall);
 
         let open = drive.open.clamp(0.0, 1.0);
-        let touch = self.touch;
-        let hand = if touch.reach <= 0.0 {
-            0.0
-        } else if touch.grip > 0.0 || touch.sparks > 0.0 || touch.burst > 0.0 {
-            1.0
-        } else {
-            HOVERING * touch.hover
-        };
         let heard = crate::clock::Heard {
             going: self.going(),
             open,
             hit: struck.max(kicked).max(high_kicked) * (0.3 + 0.7 * open),
             level: drive.heard.loudness,
-            hand,
         };
         self.clock.advance(&heard, wall)
     }
@@ -1540,6 +1530,7 @@ impl Sim {
         }
         self.spark_life = (self.spark_life - dt).max(0.0);
         self.spark_count = 0;
+        self.burst_sparks = 0;
 
         if kicked > 0.0 {
             self.fired += 1;
@@ -1551,14 +1542,6 @@ impl Sim {
             self.high_fired += 1;
             self.high_flare = self.high_flare.max(high_kicked * tuning.high_flare_share);
             self.throw(high_kicked, HIGH_WAVE);
-        }
-
-        self.poke_sparks = 0;
-        if self.touch.sparks > 0.0 && self.sparks > 0.0 {
-            let spare = SPARKS - self.spark_count;
-            self.poke_sparks = ((self.touch.sparks * self.sparks) as u32).min(spare);
-            self.spark_count += self.poke_sparks;
-            self.spark_life = SPARK_LIFE;
         }
 
         let turn = (self.time * f64::from(tuning.drift)
@@ -1586,6 +1569,7 @@ impl Sim {
             axis: self.axis,
             head: self.head.position,
             heading: self.head.heading,
+            head_radius: self.head_radius(),
             strands: self.strands.map(|h| h.position),
             strand_headings: self.strands.map(|h| h.heading),
             ..Moment::default()
@@ -1607,7 +1591,7 @@ impl Sim {
             let idle = tuning.idle * breath * drive.open * self.going();
 
             let mut band = drive.energy(place.at) * (1.0 - LEVEL_SHARE + LEVEL_SHARE * drive.level);
-            if matches!(self.mode, Mode::Ribbons | Mode::Circuit | Mode::Nebula) {
+            if matches!(self.mode, Mode::Ribbons | Mode::Circuit | Mode::Fission) {
                 let eased = &mut self.lines[i];
                 *eased += (band - *eased) * (1.0 - (-dt / LINE_EASE).exp());
                 band = *eased;
@@ -1656,6 +1640,9 @@ impl Sim {
                 let off = first * x + second * y;
                 place.origin += off * DRIFT * reach;
                 place.direction = (place.direction + off * DRIFT_TILT * reach).normalize();
+            }
+            if self.mode == Mode::Head {
+                place.origin = moment.head + place.direction * moment.head_radius;
             }
             let weight = band * band + 1e-4;
             placed += place.at * weight;
@@ -1795,44 +1782,41 @@ impl Sim {
                 }
             }
 
-            Mode::Nebula => {
-                let hearing = crate::nebula::Hearing {
+            Mode::Fission => {
+                let hearing = crate::fission::Hearing {
                     energy,
                     open: drive.open,
                     kick: kicked,
                     high: high_kicked,
                     playing: self.rest < 0.5,
                     calm: self.calm,
-                    touch: self.touch,
                 };
 
-                self.nebula.advance(&hearing, lay, wall);
+                self.fission.advance(&hearing, lay, wall);
 
-                let fresh = self.nebula.blasts().fresh();
+                let fresh = self.fission.blasts().fresh();
                 if fresh > 0.0 && self.sparks > 0.0 {
                     let spare = SPARKS - self.spark_count;
-                    self.spark_count +=
-                        ((SPARK_BURST * BLAST_SPARKS * self.sparks * fresh) as u32).min(spare);
+                    self.burst_sparks = ((FISSION_BURST * self.sparks * fresh) as u32).min(spare);
+                    self.spark_count += self.burst_sparks;
                     self.spark_life = SPARK_LIFE;
                 }
 
-                for (i, tip) in self.nebula.tips().into_iter().enumerate() {
-                    moment.tips[i] = tip.position;
-                    moment.tip_headings[i] = tip.heading;
-                    moment.tip_at[i] = tip.at;
+                for (i, splat) in self.fission.splats().into_iter().enumerate() {
+                    moment.tips[i] = splat.centre;
+                    moment.tip_headings[i] = splat.axis;
+                    moment.tip_at[i] = splat.at;
 
-                    let low = 1.0 - tip.at;
-                    let lines = NEBULA_LINES.0 + (NEBULA_LINES.1 - NEBULA_LINES.0) * low;
-                    let half = NEBULA_HALF.0 + (NEBULA_HALF.1 - NEBULA_HALF.0) * low;
-                    let half = half * (1.0 + NEBULA_KNOT * tip.knot);
-                    let stretch = laid(tip.last, tip.position);
                     self.seeds.push(Seed {
-                        trail: (tip.last * cells).extend(lines.round()).to_array(),
-                        side: tip.side.extend(half * cells).to_array(),
-                        gain: if tip.alive { 1.0 } else { 0.0 },
-                        birth: tip.heat,
-                        share: Some(if tip.alive { stretch } else { 0.0 }),
-                        laying: stretch * lines * (1.0 + NEBULA_KNOT_LIGHT * tip.knot),
+                        trail: [
+                            splat.kind.index(),
+                            splat.size * cells,
+                            (splat.seed & 0x00ff_ffff) as f32,
+                            0.0,
+                        ],
+                        side: splat.axis.extend(0.0).to_array(),
+                        gain: 1.0 + FISSION_BIRTH * splat.boost,
+                        share: Some(splat.weight),
                         ..Seed::default()
                     });
                 }
@@ -1857,7 +1841,7 @@ impl Sim {
             }),
             Mode::Head => Some(Focus {
                 centre: self.head.position,
-                radius: HEAD_CORE * (1.0 + HEAD_SWELL * self.head.strength + HEAD_FLARE * flare),
+                radius: self.head_radius(),
                 colour,
                 strength: HEAD_IDLE * (0.5 + 0.5 * drive.open) * (1.0 - REST_DIM * self.rest)
                     + (1.0 - HEAD_IDLE) * self.head.strength
@@ -1869,8 +1853,13 @@ impl Sim {
             | Mode::Ribbons
             | Mode::Ink
             | Mode::Circuit
-            | Mode::Nebula => None,
+            | Mode::Fission => None,
         }
+    }
+
+    fn head_radius(&self) -> f32 {
+        let flare = self.flare.max(self.high_flare);
+        HEAD_CORE * (1.0 + HEAD_SWELL * self.head.strength + HEAD_FLARE * flare)
     }
 
     fn throw(&mut self, strength: f32, share: f32) {
@@ -1963,17 +1952,6 @@ impl Sim {
         }
 
         let touch = self.touch;
-        let nearest = self
-            .emitters
-            .iter()
-            .min_by(|a, b| {
-                let off = |e: &&Emitter| {
-                    let to = e.origin - touch.point;
-                    (to - touch.sight * to.dot(touch.sight)).length()
-                };
-                off(a).total_cmp(&off(b))
-            })
-            .map_or(Vec3::ZERO, |e| oklab(e.colour));
         let reach = if touch.reach > 0.0 {
             touch.reach.max(1e-3) * cells
         } else {
@@ -1986,8 +1964,8 @@ impl Sim {
 
         let mut blasts = [[0.0; 4]; crate::blasts::MOST];
         let mut blast_fire = [[0.0; 4]; crate::blasts::MOST];
-        let live = if self.mode == Mode::Nebula {
-            self.nebula.blasts().blasts()
+        let live = if self.mode == Mode::Fission {
+            self.fission.blasts().blasts()
         } else {
             &[]
         };
@@ -2086,9 +2064,9 @@ impl Sim {
 
             poke: (touch.point * cells).extend(reach).to_array(),
             sight: touch.sight.extend(touch.depth * cells).to_array(),
-            hand: [touch.burst, touch.eddy * cells, 0.0, 0.0],
+            hand: [0.0, touch.eddy * cells, 0.0, 0.0],
             stir: (touch.stir * cells).extend(touch.grip).to_array(),
-            touch: [nearest.y, nearest.z, touch.puff, self.poke_sparks as f32],
+            touch: [0.0; 4],
             seed: match self.mode {
                 Mode::Row => [
                     1.0,
@@ -2098,11 +2076,27 @@ impl Sim {
                 ],
                 Mode::Ribbons => [2.0, RIBBON_HAIR * cells, 0.0, RIBBON_WANDER],
                 Mode::Circuit => [2.0, CIRCUIT_HAIR * cells, 0.0, 0.0],
-                Mode::Nebula => [2.0, NEBULA_HAIR * cells, 0.0, NEBULA_WANDER],
+                Mode::Fission => [3.0, 0.0, 0.0, 0.0],
                 _ => [0.0; 4],
             },
-            flow: [0.0; 4],
-            flow_shape: [0.0, 0.0, t.particle_fade, if t.wrap { 1.0 } else { 0.0 }],
+            flow: match self.mode {
+                Mode::Fission => [0.0, 0.0, 0.0, FISSION_FLOW.0],
+                _ => [0.0; 4],
+            },
+            flow_shape: [
+                if self.mode == Mode::Fission {
+                    FISSION_FLOW.1
+                } else {
+                    0.0
+                },
+                if self.mode == Mode::Fission {
+                    FISSION_FLOW.2
+                } else {
+                    0.0
+                },
+                t.particle_fade,
+                if t.wrap { 1.0 } else { 0.0 },
+            ],
 
             origins,
             directions,
@@ -2132,13 +2126,23 @@ impl Sim {
                 if t.glow.is_some() { 1.0 } else { 0.0 },
                 0.0,
             ],
+            burst: match live.last() {
+                Some(blast) if self.burst_sparks > 0 => (blast.centre * cells)
+                    .extend(self.burst_sparks as f32)
+                    .to_array(),
+                _ => [0.0; 4],
+            },
+            spark_shape: match self.mode {
+                Mode::Fission => FISSION_SPARKS,
+                _ => SPARK_SHAPE,
+            },
         }
     }
 }
 
 fn drift_share(mode: Mode) -> f32 {
     match mode {
-        Mode::Ribbons | Mode::Circuit | Mode::Nebula => 0.0,
+        Mode::Ribbons | Mode::Circuit | Mode::Fission => 0.0,
         Mode::Head => 0.5,
         Mode::Rings => 0.6,
         Mode::Ink => 1.5,
@@ -2162,14 +2166,18 @@ const CIRCUIT_LINES: f32 = 4.0;
 const CIRCUIT_HALF: f32 = 0.0045;
 const CIRCUIT_HAIR: f32 = 0.00012;
 
-const NEBULA_LINES: (f32, f32) = (2.0, 4.0);
-const NEBULA_HALF: (f32, f32) = (0.0012, 0.0045);
-const NEBULA_HAIR: f32 = 0.0018;
+/// How much brighter a fission cluster's new particles are while its blast or pop is fresh.
+const FISSION_BIRTH: f32 = 1.5;
 
-const NEBULA_WANDER: f32 = 0.8;
+/// Sparks a fission blast throws from its centre, before the Sparkle setting scales them.
+const FISSION_BURST: f32 = 1600.0;
 
-const NEBULA_KNOT: f32 = 1.5;
-const NEBULA_KNOT_LIGHT: f32 = 1.2;
+/// The curl flow the fission's particles drift on: speed, scale and how fast it turns over.
+const FISSION_FLOW: (f32, f32, f32) = (0.004, 0.05, 0.08);
+
+/// A spark's fade rates per second (the slowest and the quickest), its speed, and 1 to fly out every way.
+const SPARK_SHAPE: [f32; 4] = [3.5, 8.0, 0.85, 0.0];
+const FISSION_SPARKS: [f32; 4] = [0.9, 2.4, 0.7, 1.0];
 
 fn laid(from: Vec3, to: Vec3) -> f32 {
     from.distance(to) + 1e-5
@@ -2963,7 +2971,8 @@ mod tests {
         assert!(burning.radius > quiet.radius, "{quiet:?} {burning:?}");
 
         for e in sim.emitters() {
-            assert!(e.origin.distance(burning.centre) < 0.02, "{e:?}");
+            let skin = e.origin.distance(burning.centre);
+            assert!((skin - burning.radius).abs() < 1e-4, "{skin} {e:?}");
         }
     }
 
@@ -2979,12 +2988,9 @@ mod tests {
             sight: Vec3::new(0.2, -0.3, -1.0),
             reach: if i.is_multiple_of(7) { f32::NAN } else { 10.0 },
             depth: 10.0,
-            burst: 1e6,
-            puff: 50.0,
             eddy: 1e3,
             stir: Vec3::new(1e5, -1e5, 3.0),
             grip: 1e4,
-            sparks: 1e7,
             screen: [0.5, 0.5],
             hover: 1.0,
         };

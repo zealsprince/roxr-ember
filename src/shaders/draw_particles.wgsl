@@ -191,7 +191,11 @@ fn vs(@builtin(vertex_index) vertex: u32) -> Out {
     if (params.burn.x > 0.0) {
         let lit = burning(vertex / 2u, q.colour);
         burnt = min(lit.x, 1.6);
-        w *= params.burn.y + burnt;
+        var floor = params.burn.y;
+        if (params.burn_look.z > 0.0) {
+            floor *= exp(-age_at(vertex / 2u) / params.burn_look.z);
+        }
+        w *= floor + burnt;
         ab = lit.yz * mix(params.burn_look.x, 1.0, smoothstep(0.0, 0.6, burnt));
     }
     var hue = ramp(params.particle.w + ROOT_RAMP * heat + params.burn_look.y * burnt, ab);

@@ -10,6 +10,7 @@ use roxr_ember::fields::Fields;
 use roxr_ember::frames::{Layout, Writer};
 use roxr_ember::gpu::Gpu;
 use roxr_ember::hand::Hand;
+use roxr_ember::keep::{self, Kept};
 use roxr_ember::mode::MAX_JETS;
 use roxr_ember::mode::Mode;
 use roxr_ember::readback::Cost;
@@ -38,6 +39,9 @@ impl Lent {
 }
 
 const RATE: u32 = 60;
+
+/// Seconds between looks at whether the camera moved, so a drag isn't written every frame.
+const KEEP_EVERY: f32 = 1.0;
 
 const REPORT: Duration = Duration::from_secs(10);
 
@@ -156,6 +160,8 @@ struct Ember {
     resizes: bool,
     unasked: bool,
     host: Host,
+    kept: Option<(std::path::PathBuf, Kept)>,
+    since_kept: f32,
 
     freeze: Option<u64>,
     n: u64,
@@ -221,6 +227,8 @@ impl Ember {
             resizes,
             unasked: false,
             host,
+            kept: None,
+            since_kept: 0.0,
             freeze: freeze_at(),
             n: 0,
             tally: Tally::new(),
@@ -232,9 +240,36 @@ impl Ember {
         ember.camera.set_calm(calm);
         ember.auto.set_calm(calm);
         ember.sim.set_calm(calm);
+        if let Some(path) = keep::path(host) {
+            let kept = keep::load(&path);
+            ember.camera.restore(&kept.poses());
+            ember.kept = Some((path, kept));
+        }
         ember.set_mode(ember.scene());
         ember.steer();
         ember
+    }
+
+    fn keep_camera(&mut self, dt: f32) {
+        self.since_kept += dt;
+        if self.since_kept < KEEP_EVERY || self.camera.grabbed() {
+            return;
+        }
+        self.since_kept = 0.0;
+
+        let Some((path, kept)) = &mut self.kept else {
+            return;
+        };
+        let now = Kept::from_poses(&self.camera.poses());
+        if now == *kept {
+            return;
+        }
+        if let Err(why) = keep::save(path, &now) {
+            log::info!("couldn't keep the camera: {why}");
+            self.kept = None;
+            return;
+        }
+        *kept = now;
     }
 
     fn calm(&self) -> bool {
@@ -244,6 +279,7 @@ impl Ember {
     fn steer(&mut self) {
         let calm = self.calm();
         self.camera.set_drift(self.settings.drift);
+        self.camera.set_follows(self.settings.camera_follows);
         let depth = self.settings.depth.strength();
         self.render.set_depth(if calm {
             depth.min(DepthOfField::Soft.strength())
@@ -430,13 +466,16 @@ impl Ember {
         let frozen = self.freeze.is_some_and(|at| self.n >= at);
         self.render.hold(frozen);
         if !frozen {
+            self.camera.set_pace(self.sim.pace());
             self.camera.update(&drive, dt);
+            self.sim.watch(self.camera.eye, self.camera.target);
             self.sim.touch(self.hand.update(&drive, &self.camera, dt));
             self.sim.step(&mut self.fields, &drive, dt);
             self.render.follow(&self.sim);
             if let Some(focus) = self.sim.focus() {
                 self.camera.follow(focus.centre);
             }
+            self.keep_camera(dt);
         }
 
         let (n, (width, height)) = (self.n, self.size);
@@ -1091,24 +1130,24 @@ mod tests {
         assert_eq!(ember.sim.mode(), Mode::Jets);
         ember.frame().expect("a frame");
 
-        ember.wire.line(br#"{"settings":{"mode":"nebula"}}"#);
+        ember.wire.line(br#"{"settings":{"mode":"fission"}}"#);
         ember.frame().expect("a frame");
         assert_eq!(
             (ember.settings.auto, ember.sim.mode()),
-            (false, Mode::Nebula)
+            (false, Mode::Fission)
         );
         ember.wire.line(br#"{"settings":{"mode":"auto"}}"#);
         ember.frame().expect("a frame");
         assert_eq!(
             (ember.settings.auto, ember.sim.mode()),
-            (true, Mode::Nebula)
+            (true, Mode::Fission)
         );
-        assert_eq!(ember.camera.view(), Mode::Nebula.view());
+        assert_eq!(ember.camera.view(), Mode::Fission.view());
 
         for _ in 0..60 * 60 {
             ember.frame().expect("a frame");
         }
-        assert_eq!(ember.sim.mode(), Mode::Nebula);
+        assert_eq!(ember.sim.mode(), Mode::Fission);
     }
 
     #[test]

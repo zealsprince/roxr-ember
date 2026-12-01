@@ -121,6 +121,9 @@ fn seeded(i: u32, picked: vec2<f32>) -> Particle {
     let width = params.jet_width / n;
     let speed_full = params.directions[e].w / n;
 
+    if (params.seed.x > 2.5) {
+        return splat(i, e, local, r);
+    }
     if (params.seed.x > 1.5) {
         return line(e, local, r, energy, dir, t1, t2);
     }
@@ -230,6 +233,75 @@ fn line(e: u32, local: f32, r: vec3<f32>, energy: f32, dir: vec3<f32>, t1: vec3<
 
 const STILL: f32 = 3e-5;
 
+const SPLAT_CLUMPS: f32 = 7.0;
+
+const SPLAT_SPIN: f32 = 0.25;
+
+const SPLAT_GLINT: f32 = 0.035;
+
+// A dust cluster's particles are spread wide and lit low, so it reads as fine grain.
+const SPLAT_DUST: f32 = 0.35;
+const SPLAT_GLINT_GAIN: f32 = 4.0;
+
+// One of a fission cluster's particles. `trails` holds its kind, size in cells and seed, `sides` its axis.
+fn splat(i: u32, e: u32, local: f32, r: vec3<f32>) -> Particle {
+    var q: Particle;
+    let n = f32(params.n);
+    let shape = params.trails[e];
+    let size = shape.y / n;
+    let seed = u32(shape.z);
+    let axis = normalize(params.sides[e].xyz + vec3<f32>(0.0, 1e-4, 0.0));
+    let centre = params.origins[e].xyz / n;
+
+    let generation = params.frame / params.lifetime;
+    let s = random3(vec3<u32>(i, generation, 0x5a17u));
+    let t = random3(vec3<u32>(i, generation, 0x1f3du));
+    let g = r + s + t - 1.5;
+
+    let clump = floor(local * SPLAT_CLUMPS);
+    let along = (clump + fract(local * SPLAT_CLUMPS)) / SPLAT_CLUMPS;
+    let c = random3(vec3<u32>(seed, u32(clump), e)) * 2.0 - 1.0;
+    let tight = 0.12 + 0.22 * random3(vec3<u32>(seed, u32(clump), 0x77u)).x;
+    let bend = random3(vec3<u32>(seed, 0u, 0x99u)) * 2.0 - 1.0;
+
+    let side = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(axis.y) > 0.9);
+    let a1 = normalize(cross(axis, side));
+    let a2 = cross(axis, a1);
+
+    var offset: vec3<f32>;
+    var core = 1.0;
+    if (shape.x < 0.5) {
+        offset = c * 0.45 * size + g * tight * size;
+        core = exp(-0.8 * dot(c, c));
+    } else if (shape.x < 1.5) {
+        let u = 2.0 * along - 1.0;
+        offset = axis * (u * 1.8 * size) + (a1 * bend.x + a2 * bend.y) * ((1.0 - u * u) * 0.8 * size) + g * (tight * 0.5 * (1.2 - abs(u)) * size);
+        core = 1.0 - 0.5 * abs(u);
+    } else if (shape.x < 2.5) {
+        let angle = 6.2831853 * along + 0.3 * c.x;
+        let ring = a1 * cos(angle) + a2 * sin(angle);
+        offset = ring * ((0.9 + 0.1 * c.y) * size) + g * (0.08 * size) + axis * (g.z * 0.15 * size);
+        core = 0.8;
+    } else {
+        offset = c * (1.1 * size) + g * (0.9 * size);
+        core = SPLAT_DUST;
+    }
+
+    var position = centre + offset;
+    if (params.flow_shape.w > 0.5) {
+        position = wrapped(position);
+    }
+    q.position = position;
+    q.velocity = cross(axis, offset) * (SPLAT_SPIN * (0.5 + 0.5 * c.z));
+
+    let energy = params.origins[e].w;
+    let lit = select(energy, select(0.0, 1.0, energy > 0.0), params.clock.z > 0.5);
+    let glint = select(1.0, SPLAT_GLINT_GAIN, t.z < SPLAT_GLINT && shape.x < 2.5);
+    q.energy = lit * core * glint;
+    q.colour = pack2x16float(params.colours[e].xy);
+    return outside_dies(q);
+}
+
 // NaN is told by the bits, since a compiler may fold a NaN comparison away.
 fn outside_dies(p: Particle) -> Particle {
     var q = p;
@@ -258,6 +330,27 @@ fn flow_at(p: vec3<f32>) -> vec3<f32> {
     let drift = params.time * params.flow_shape.y;
     let curls = textureSampleLevel(curl_noise, repeat, p / (8.0 * params.flow_shape.x) + vec3<f32>(0.21, 0.07, 0.13) * drift, 0.0).xyz;
     return params.flow.xyz + curls * params.flow.w;
+}
+
+const BLAST_KICK: f32 = 0.014;
+const BLAST_KICK_REACH: f32 = 2.5;
+
+// A fission blast throws the particles round it straight out, without waiting for the gas to.
+fn blown(position: vec3<f32>) -> vec3<f32> {
+    let n = f32(params.n);
+    var v = vec3<f32>(0.0);
+    for (var b = 0u; b < u32(params.tempo.z); b++) {
+        let push = params.blasts[b].w;
+        if (push <= 0.0) {
+            continue;
+        }
+        var d = position - params.blasts[b].xyz / n;
+        d -= round(d);
+        let reach = BLAST_KICK_REACH * max(params.blast_fire[b].x, 2.0) / n;
+        let along = length(d) / reach;
+        v += d / max(length(d), 1e-5) * (push * BLAST_KICK * exp(-along * along));
+    }
+    return v;
 }
 
 fn tracer(position: vec3<f32>, dt: f32, n: f32) -> vec3<f32> {
@@ -307,6 +400,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let polar = normalize(towards_pole);
             v -= polar * dot(v, polar) * params.latitude_hold * reach;
         }
+    }
+
+    if (params.seed.x > 2.5) {
+        v += blown(q.position) * dt;
     }
 
     if (params.shove > 0.0) {

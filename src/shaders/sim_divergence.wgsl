@@ -41,10 +41,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
 
-    if (params.hand.x > 0.0) {
-        divergence -= params.hand.x * hand_at(p);
-    }
-
     for (var b = 0u; b < u32(params.tempo.z); b++) {
         let blast = params.blasts[b];
         let r = max(params.blast_fire[b].x, 2.0);

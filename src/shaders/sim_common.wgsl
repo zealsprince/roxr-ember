@@ -87,6 +87,8 @@ struct Params {
     blast_fire: array<vec4<f32>, 12>,
     tempo: vec4<f32>,
     clock: vec4<f32>,
+    burst: vec4<f32>,
+    spark_shape: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;

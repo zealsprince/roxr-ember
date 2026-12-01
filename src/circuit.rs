@@ -247,31 +247,6 @@ impl Circuit {
                 branch.last_level = branch.level;
             }
         }
-
-        let touch = &hearing.touch;
-        if touch.sparks > 0.0 && touch.reach > 0.0 {
-            let point = wrap(touch.point);
-            let band = self.nearest(point).map_or(0, |k| self.heads[k].band);
-            let ways = [(0, 0), (2, 0), (4, 0), (6, 0), (0, 2), (0, -2)];
-            for (n, (level, tilt)) in ways.into_iter().enumerate() {
-                let slot = self.free_branch();
-                self.branches[slot] = Trace {
-                    position: point,
-                    last: point,
-                    last_level: level,
-                    level,
-                    tilt,
-                    level_goal: level,
-                    tilt_goal: tilt,
-                    chamfer: 0.0,
-                    risen: 0.0,
-                    speed: BRANCH_FLOOR * 1.3,
-                    band: (band + n) % BANDS,
-                    life: 2.0 * BRANCH_LIFE.1,
-                    ..self.branches[slot]
-                };
-            }
-        }
     }
 
     fn branch(&mut self, hearing: &Hearing) {
@@ -310,13 +285,6 @@ impl Circuit {
         (0..BRANCHES)
             .min_by(|&a, &b| self.branches[a].life.total_cmp(&self.branches[b].life))
             .unwrap_or(0)
-    }
-
-    fn nearest(&self, point: Vec3) -> Option<usize> {
-        (0..HEADS).min_by(|&a, &b| {
-            let d = |k: usize| between(point, self.heads[k].position, FOLD).length();
-            d(a).total_cmp(&d(b))
-        })
     }
 
     fn steer_by_hand(&mut self, touch: &Touch) {

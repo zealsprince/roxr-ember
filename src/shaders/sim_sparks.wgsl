@@ -9,14 +9,10 @@ struct Particle {
 @group(0) @binding(2) var trilinear: sampler;
 @group(0) @binding(3) var<storage, read_write> sparks: array<Particle>;
 
-const SPARK_SPEED: f32 = 0.85;
-
 const SPARK_CONE: f32 = 0.85;
 
 const SPARK_GRIP: f32 = 2.5;
 const SPARK_DRAG: f32 = 1.0;
-
-const SPARK_FADE: vec2<f32> = vec2<f32>(3.5, 8.0);
 
 const SPARK_GONE: f32 = 0.05;
 
@@ -39,31 +35,31 @@ fn flaring(u: f32) -> u32 {
     return params.count - 1u;
 }
 
-const POKE_SPEED: f32 = 0.45;
+const BURST_START: f32 = 0.01;
 
-fn poke(i: u32) -> Particle {
+// A spark from the newest blast, out every way from its centre.
+fn burst(i: u32) -> Particle {
     var q: Particle;
-    let r = random3(vec3<u32>(i, params.frame, 0x6f1du));
-    let n = f32(params.n);
-    let sight = params.sight.xyz;
-    let side = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(sight.y) > 0.9);
-    let t1 = normalize(cross(sight, side));
-    let t2 = cross(sight, t1);
+    let r = random3(vec3<u32>(i, params.frame, 0x4b1du));
+    let s = random3(vec3<u32>(i, params.frame, 0x2e9fu));
+    let z = 2.0 * r.x - 1.0;
+    let angle = 6.2831853 * r.y;
+    let ring = sqrt(max(1.0 - z * z, 0.0));
+    let heading = vec3<f32>(ring * cos(angle), ring * sin(angle), z);
 
-    let angle = 6.2831853 * r.x;
-    let heading = normalize(t1 * cos(angle) + t2 * sin(angle) + sight * (r.y - 0.5));
-    q.position = params.poke.xyz / n + heading * 0.004 * r.z;
-    q.velocity = heading * POKE_SPEED * (0.4 + 0.6 * r.z);
-    q.energy = 0.6 + 0.4 * r.y;
-    q.colour = pack2x16float(params.touch.xy);
+    let newest = max(u32(params.tempo.z), 1u) - 1u;
+    q.position = params.burst.xyz / f32(params.n) + heading * (BURST_START * s.x);
+    q.velocity = heading * params.spark_shape.z * (0.3 + 0.9 * s.y * s.y);
+    q.energy = 0.7 + 0.6 * s.z;
+    q.colour = pack2x16float(params.blast_fire[newest].zw);
     return q;
 }
 
 fn spawn(i: u32, run: u32) -> Particle {
     var q: Particle;
     q.energy = 0.0;
-    if (run < u32(params.touch.w)) {
-        return poke(i);
+    if (run < u32(params.burst.w)) {
+        return burst(i);
     }
     if (params.count == 0u) {
         return q;
@@ -85,8 +81,13 @@ fn spawn(i: u32, run: u32) -> Particle {
 
     let angle = 6.2831853 * r.y;
     let spread = SPARK_CONE * sqrt(r.z);
-    let heading = normalize(dir + (t1 * cos(angle) + t2 * sin(angle)) * spread);
-    let speed = SPARK_SPEED * (0.45 + 0.55 * s.x) * (1.0 - 0.5 * spread) * (0.6 + 0.4 * min(flare, 1.0));
+    var heading = normalize(dir + (t1 * cos(angle) + t2 * sin(angle)) * spread);
+    if (params.spark_shape.w > 0.5) {
+        let z = 2.0 * r.z - 1.0;
+        let ring = sqrt(max(1.0 - z * z, 0.0));
+        heading = vec3<f32>(ring * cos(angle), ring * sin(angle), z);
+    }
+    let speed = params.spark_shape.z * (0.45 + 0.55 * s.x) * (1.0 - 0.5 * spread) * (0.6 + 0.4 * min(flare, 1.0));
 
     let width = params.jet_width / n;
     let ahead = heading * (SPARK_START * random3(vec3<u32>(i, params.frame, 0x3c6eu)).x);
@@ -128,6 +129,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let gas = textureSampleLevel(velocity_in, trilinear, q.position + 0.5, 0.0).xyz / n;
     var v = mix(q.velocity, gas, 1.0 - exp(-SPARK_GRIP * dt)) * exp(-SPARK_DRAG * dt);
     var position = q.position + v * dt;
+    if (params.flow_shape.w > 0.5) {
+        position = wrapped(position);
+    }
 
     let radius = params.radius / n;
     let r = length(position);
@@ -137,7 +141,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         v -= 1.6 * normal * min(dot(v, normal), 0.0);
     }
 
-    let life = mix(SPARK_FADE.x, SPARK_FADE.y, random3(vec3<u32>(i, 0u, 0x2b1cu)).x);
+    let life = mix(params.spark_shape.x, params.spark_shape.y, random3(vec3<u32>(i, 0u, 0x2b1cu)).x);
     let rate = life + params.fade_decay * faded(position * n);
     var energy = q.energy * exp(-rate * dt);
 

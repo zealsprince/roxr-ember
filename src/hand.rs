@@ -7,21 +7,17 @@ const REACH: f32 = 0.05;
 
 const DEPTH: f32 = 0.14;
 
-const BURST: f32 = 36.0;
-const BURST_TIME: f32 = 0.12;
-
-const PUFF_TIME: f32 = 0.1;
-
 const STIR_SPEED: f32 = 0.9;
 const STIR_GRIP: f32 = 8.0;
 
 const STIR_EASE: f32 = 0.05;
 
+/// How fast the pointer must move to grip the gas fully. Slower grips less, so a still pointer only lights it.
+const STIR_FULL: f32 = 0.15;
+
 const EDDY: f32 = 0.06;
 const HOVER_IN: f32 = 0.25;
 const HOVER_OUT: f32 = 0.6;
-
-const POKE_SPARKS: f32 = 140.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Touch {
@@ -29,12 +25,9 @@ pub struct Touch {
     pub sight: Vec3,
     pub reach: f32,
     pub depth: f32,
-    pub burst: f32,
-    pub puff: f32,
     pub eddy: f32,
     pub stir: Vec3,
     pub grip: f32,
-    pub sparks: f32,
     pub screen: [f32; 2],
     pub hover: f32,
 }
@@ -42,8 +35,6 @@ pub struct Touch {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Hand {
     hover: f32,
-    burst: f32,
-    puff: f32,
     stir: Vec3,
     dragged: Option<Vec3>,
     point: Vec3,
@@ -83,17 +74,8 @@ impl Hand {
         };
         self.hover += (over - self.hover) * ease(tau);
 
-        let poked = drive.poke.is_some() && pointer.is_some();
-        self.burst *= (-dt / BURST_TIME).exp();
-        self.puff *= (-dt / PUFF_TIME).exp();
-        if poked {
-            self.burst = 1.0;
-            self.puff = 1.0;
-        }
-
-        let held = drive.stir && pointer.is_some();
         let mut wanted = Vec3::ZERO;
-        if held {
+        if pointer.is_some() {
             if let Some(was) = self.dragged
                 && dt > 0.0
             {
@@ -105,7 +87,7 @@ impl Hand {
         }
         self.stir += (wanted - self.stir) * ease(STIR_EASE);
 
-        let alive = self.hover > 1e-3 || self.burst > 1e-3 || self.stir.length() > 1e-4;
+        let alive = self.hover > 1e-3 || self.stir.length() > 1e-4;
         if !alive || !self.sight.is_finite() || self.sight.length() < 0.5 {
             return Touch::default();
         }
@@ -115,16 +97,9 @@ impl Hand {
             sight: self.sight,
             reach: self.reach,
             depth: DEPTH,
-            burst: BURST * self.burst,
-            puff: self.puff,
             eddy: EDDY * self.hover,
             stir: self.stir,
-            grip: if held || self.stir.length() > 1e-3 {
-                STIR_GRIP
-            } else {
-                0.0
-            },
-            sparks: if poked { POKE_SPARKS } else { 0.0 },
+            grip: STIR_GRIP * (self.stir.length() / STIR_FULL).min(1.0),
             screen: self.screen,
             hover: self.hover,
         }
@@ -200,29 +175,7 @@ mod tests {
     }
 
     #[test]
-    fn a_click_bursts_once_and_dies() {
-        let camera = Camera::new(16.0 / 9.0);
-        let mut hand = Hand::default();
-        let click = Drive {
-            poke: Some([0.4, 0.5]),
-            stir: true,
-            ..over(0.4, 0.5)
-        };
-        let first = hand.update(&click, &camera, DT);
-        assert!(first.burst > 0.9 * BURST && first.sparks > 0.0 && first.puff > 0.9);
-
-        let mut last = first.burst;
-        for _ in 0..30 {
-            let now = hand.update(&over(0.4, 0.5), &camera, DT);
-            assert_eq!(now.sparks, 0.0);
-            assert!(now.burst < last);
-            last = now.burst;
-        }
-        assert!(last < 0.02 * BURST, "{last}");
-    }
-
-    #[test]
-    fn a_drag_stirs_along_its_path_and_no_faster_than_the_cap() {
+    fn moving_stirs_along_its_path_and_no_faster_than_the_cap() {
         let camera = Camera::new(16.0 / 9.0);
         let mut hand = Hand::default();
         let forward = (camera.target - camera.eye).normalize();
@@ -231,32 +184,42 @@ mod tests {
         let mut touch = Touch::default();
         for i in 0..30 {
             let x = 0.3 + 0.004 * i as f32;
-            touch = hand.update(
-                &Drive {
-                    stir: true,
-                    ..over(x, 0.5)
-                },
-                &camera,
-                DT,
-            );
+            touch = hand.update(&over(x, 0.5), &camera, DT);
         }
         assert!(touch.stir.dot(right) > 0.01, "{:?}", touch.stir);
         assert!(touch.grip > 0.0);
 
-        let flick = hand.update(
-            &Drive {
-                stir: true,
-                ..over(1.0, 0.0)
-            },
-            &camera,
-            DT,
-        );
+        let flick = hand.update(&over(1.0, 0.0), &camera, DT);
         assert!(flick.stir.length() <= STIR_SPEED + 1e-4);
 
         for _ in 0..60 {
             touch = hand.update(&over(1.0, 0.0), &camera, DT);
         }
         assert!(touch.stir.length() < 1e-3);
+        assert!(
+            touch.grip < 0.01 * STIR_GRIP,
+            "a still pointer holds the gas: {}",
+            touch.grip
+        );
+    }
+
+    #[test]
+    fn a_click_does_nothing_a_move_wouldnt() {
+        let camera = Camera::new(16.0 / 9.0);
+        let mut clicked = Hand::default();
+        let mut moved = Hand::default();
+        for i in 0..30 {
+            let at = over(0.3 + 0.004 * i as f32, 0.5);
+            let click = Drive {
+                poke: Some([0.4, 0.5]),
+                stir: true,
+                ..at
+            };
+            assert_eq!(
+                clicked.update(&click, &camera, DT),
+                moved.update(&at, &camera, DT)
+            );
+        }
     }
 
     #[test]
@@ -268,7 +231,7 @@ mod tests {
             touch = hand.update(&over(0.5, 0.5), &camera, DT);
         }
         assert!(touch.hover > 0.95 && touch.eddy > 0.9 * EDDY);
-        assert_eq!(touch.burst, 0.0);
+        assert_eq!(touch.grip, 0.0);
 
         for _ in 0..300 {
             touch = hand.update(&Drive::default(), &camera, DT);
@@ -295,8 +258,6 @@ mod tests {
                         dt,
                     );
                     let numbers = [
-                        touch.burst,
-                        touch.puff,
                         touch.eddy,
                         touch.reach,
                         touch.depth,
@@ -313,7 +274,6 @@ mod tests {
                             && touch.sight.is_finite()
                     );
                     assert!(touch.stir.length() <= STIR_SPEED + 1e-4);
-                    assert!(touch.burst <= BURST);
                 }
             }
         }

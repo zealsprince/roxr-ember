@@ -15,16 +15,12 @@ const BODY_EASE: (f32, f32) = (0.4, 1.5);
 
 const BODY_PACE: f32 = 0.75;
 
-const HAND_HOVER: f32 = 0.35;
-const HAND_EASE: f32 = 0.6;
-
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Heard {
     pub going: f32,
     pub open: f32,
     pub hit: f32,
     pub level: f32,
-    pub hand: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -34,7 +30,6 @@ pub struct Clock {
     rate: f32,
     body: f32,
     pace: f32,
-    hand: f32,
 }
 
 impl Default for Clock {
@@ -45,7 +40,6 @@ impl Default for Clock {
             rate: 0.0,
             body: 0.0,
             pace: 1.0,
-            hand: 0.0,
         }
     }
 }
@@ -116,13 +110,9 @@ impl Clock {
             self.pace = 0.0;
         }
 
-        self.hand = (self.hand * (-wall / HAND_EASE).exp()).max(unit(heard.hand));
-
-        self.pace.max(self.hand).clamp(0.0, 1.0)
+        self.pace.clamp(0.0, 1.0)
     }
 }
-
-pub const HOVERING: f32 = HAND_HOVER;
 
 fn smoothstep(from: f32, to: f32, x: f32) -> f32 {
     let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
@@ -309,21 +299,5 @@ mod tests {
             3.0,
         );
         assert_eq!(stopped, 0.0);
-    }
-
-    #[test]
-    fn the_pointer_lifts_a_frozen_clock() {
-        let mut clock = held();
-        run(&mut clock, Heard::default(), 2.0);
-        let touched = clock.advance(
-            &Heard {
-                hand: 1.0,
-                ..Heard::default()
-            },
-            STEP,
-        );
-        assert_eq!(touched, 1.0);
-        let after = run(&mut clock, Heard::default(), 3.0);
-        assert!(after < 0.01, "{after}");
     }
 }

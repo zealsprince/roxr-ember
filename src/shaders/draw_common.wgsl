@@ -45,6 +45,8 @@ struct Params {
     hits: array<vec4<f32>, 256>,
     hues: array<vec4<f32>, 12>,
     bands: array<vec4<f32>, 64>,
+    smoke: vec4<f32>,
+    smoke_light: vec4<f32>,
 }
 
 const KNEE: f32 = 0.6;

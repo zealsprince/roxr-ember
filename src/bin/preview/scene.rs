@@ -150,6 +150,7 @@ pub fn values(settings: &Settings) -> Values {
     values.insert("pulse".into(), f64::from(settings.pulse).into());
     values.insert("sparks".into(), f64::from(settings.sparks).into());
     values.insert("camera_drift".into(), settings.drift.into());
+    values.insert("camera_follows".into(), settings.camera_follows.into());
     values.insert("depth_of_field".into(), settings.depth.name().into());
     values
 }
@@ -198,6 +199,7 @@ impl Scene {
         chosen.take(&values(&setup.settings()));
         let mut sim = sim;
         chosen.now().steer(&mut sim, &mut theme);
+        camera.set_follows(chosen.now().camera_follows);
         render.set_depth(chosen.now().depth.strength());
         let mut mapper = mapper;
         let feel = Feel::default();
@@ -252,6 +254,7 @@ impl Scene {
             self.theme.set_colours(now.colours);
         }
         self.camera.set_drift(now.drift);
+        self.camera.set_follows(now.camera_follows);
         self.render.set_depth(now.depth.strength());
         self.mapper
             .set_sensitivity(settings::sensitivity(self.wild()));
@@ -371,7 +374,9 @@ impl Scene {
         let look = self.theme.step(DT);
         self.render.set_look(&look);
         self.sim.set_look(&look);
+        self.camera.set_pace(self.sim.pace());
         self.camera.update(&drive, DT);
+        self.sim.watch(self.camera.eye, self.camera.target);
         self.sim.touch(self.hand.update(&drive, &self.camera, DT));
         self.sim.step(&mut self.fields, &drive, DT);
         self.render.follow(&self.sim);
@@ -407,5 +412,29 @@ impl Scene {
 
     pub fn beats(&self) -> (u64, u64) {
         (self.mapper.beats(), self.mapper.high_beats())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_come_back_whole_from_their_values() {
+        let settings = Settings {
+            auto: false,
+            mode: Mode::Fission,
+            music_clock: 40.0,
+            trails: 70.0,
+            pulse: 20.0,
+            sparks: 60.0,
+            emitter_drift: 10.0,
+            drift: false,
+            camera_follows: true,
+            ..Settings::default()
+        };
+        let mut chosen = Chosen::default();
+        chosen.take(&values(&settings));
+        assert_eq!(chosen.now(), settings);
     }
 }
