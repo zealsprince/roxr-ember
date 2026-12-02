@@ -408,8 +408,11 @@ const FLOCK_SPEED: f32 = 0.12;
 const FLOCK_PULL: f32 = 14.0;
 const FLOCK_SWIRL: f32 = 1.0;
 const FLOCK_SCALE: f32 = 0.12;
-const FLOCK_BURST: f32 = 3.0;
+const FLOCK_BURST: f32 = 6.0;
 const FLOCK_PACE: vec2<f32> = vec2<f32>(0.12, 0.45);
+const FLOCK_SCATTER: f32 = 8.0;
+const FLOCK_SCATTER_PACE: f32 = 0.25;
+const FLOCK_LET_GO: f32 = 0.6;
 
 // One of a swarm's points, born about its leader and heading where the leader heads.
 fn flock_born(e: u32, r: vec3<f32>) -> Particle {
@@ -417,7 +420,7 @@ fn flock_born(e: u32, r: vec3<f32>) -> Particle {
     let n = f32(params.n);
     q.position = params.origins[e].xyz / n + (r - 0.5) * 2.0 * FLOCK_BORN;
     q.velocity = params.directions[e].xyz * FLOCK_SPEED;
-    q.energy = select(0.0, 1.0, params.origins[e].w > 0.0);
+    q.energy = select(0.0, 0.6 + 0.4 * min(params.trails[e].z, 1.0), params.origins[e].w > 0.0);
     q.colour = pack2x16float(params.colours[e].xy);
     return outside_dies(q);
 }
@@ -432,10 +435,19 @@ fn flocked(q: Particle, v_in: vec3<f32>, dt: f32) -> vec3<f32> {
     let far = max(length(to), 1e-4);
     let stir = textureSampleLevel(curl_noise, repeat, q.position / (8.0 * FLOCK_SCALE) + vec3<f32>(0.11, 0.23, 0.07) * params.time, 0.0).xyz;
 
-    var v = v_in + to * (FLOCK_PULL * dt) + stir * (FLOCK_SWIRL * dt);
-    v -= to / far * (params.trails[e].x * FLOCK_BURST * dt);
+    let burst = params.trails[e].x;
+    let scatter = params.trails[e].y;
+    let strength = params.trails[e].z;
+
+    // A scatter lets go of the leader and throws the flock out, past its usual pace.
+    let pull = FLOCK_PULL * (1.0 - FLOCK_LET_GO * min(scatter, 1.0));
+    var v = v_in + to * (pull * dt) + stir * (FLOCK_SWIRL * (0.4 + strength) * dt);
+    v -= to / far * ((burst * FLOCK_BURST + scatter * FLOCK_SCATTER) * dt);
+
+    // A loud band's flock runs looser and quicker, a quiet one tight and slow.
+    let most = FLOCK_PACE.y * (0.6 + 0.6 * strength) + scatter * FLOCK_SCATTER_PACE;
     let speed = max(length(v), 1e-5);
-    return v / speed * clamp(speed, FLOCK_PACE.x, FLOCK_PACE.y);
+    return v / speed * clamp(speed, FLOCK_PACE.x, most);
 }
 
 const BLAST_KICK: f32 = 0.014;

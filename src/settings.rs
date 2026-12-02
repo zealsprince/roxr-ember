@@ -143,7 +143,7 @@ impl Default for Settings {
             sparks: SPARKS_DEFAULT,
             emitter_drift: EMITTER_DRIFT,
             drift: true,
-            camera_follows: false,
+            camera_follows: true,
             depth: DepthOfField::Soft,
         }
     }

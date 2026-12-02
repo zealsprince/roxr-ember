@@ -2102,9 +2102,10 @@ impl Sim {
                     moment.tips[i] = leader.position;
                     moment.tip_headings[i] = leader.heading;
                     moment.tip_at[i] = leader.at;
+                    // A louder flock holds more of the points.
                     self.seeds.push(Seed {
-                        trail: [leader.burst, 0.0, 0.0, 0.0],
-                        share: Some(1.0),
+                        trail: [leader.burst, leader.scatter, leader.strength, 0.0],
+                        share: Some(SWARM_SHARE + leader.strength),
                         ..Seed::default()
                     });
                 }
@@ -2666,6 +2667,8 @@ const TENDRIL_GLOW: Glow = Glow {
 /// On rox's loudness scale, peak dB from -66 up: the camera stands still at the first and runs flat out at the second.
 const VOLUME: (f32, f32) = (0.5, 0.95);
 const VOLUME_EASE: f32 = 0.06;
+
+const SWARM_SHARE: f32 = 0.15;
 
 const STORM_BOLT: f32 = 1800.0;
 

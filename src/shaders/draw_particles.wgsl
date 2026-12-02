@@ -147,6 +147,16 @@ const MOTE_CAP: f32 = 0.015;
 const RAIN_CAP: f32 = 0.07;
 const RAIN_HUE: vec3<f32> = vec3<f32>(0.62, 0.7, 0.85);
 const RAIN_FLASH: f32 = 6.0;
+const RAIN_SHARE: f32 = 0.45;
+const RAIN_DRIFT: vec2<f32> = vec2<f32>(0.05, 0.035);
+
+// Showers through the wrapped world: whole waves across it so there's no seam, drifting so they pass.
+fn shower(p: vec3<f32>) -> f32 {
+    let t = params.eye.w;
+    let a = sin(6.2831853 * (2.0 * p.x + RAIN_DRIFT.x * t)) * sin(6.2831853 * (p.z - RAIN_DRIFT.y * t) + 1.3);
+    let b = sin(6.2831853 * (p.x + p.z + 0.5 * RAIN_DRIFT.y * t));
+    return smoothstep(0.15, 0.7, 0.5 + 0.35 * a + 0.25 * b);
+}
 
 const NOWHERE: vec4<f32> = vec4<f32>(2.0, 2.0, 2.0, 1.0);
 
@@ -319,7 +329,10 @@ fn vs_motes(@builtin(vertex_index) vertex: u32) -> Out {
 
     let r = f32(pcg3(vec3<u32>(i, 3u, 9u)).x >> 8u) / 16777216.0;
     let twinkle = 0.5 + 0.5 * sin(params.eye.w * (2.0 + 5.0 * r) + r * 40.0);
-    let shine = select(0.3 + params.motes.y * twinkle * twinkle, 1.0 + RAIN_FLASH * params.bolt_from.w, rain);
+    var shine = 0.3 + params.motes.y * twinkle * twinkle;
+    if (rain) {
+        shine = (1.0 + RAIN_FLASH * params.bolt_from.w) * shower(q.position) * select(0.0, 1.0, r < RAIN_SHARE);
+    }
     let w = q.energy * fade_at(q.position) * params.motes.x * shine * (1.0 - 0.7 * tail) * head.w * through_smoke(at.xyz);
     let l = textureSampleLevel(light, filtered, q.position + 0.5, 0.0).rgb;
     var hue = mix(vec3<f32>(0.9, 0.86, 0.8), l / max(max(l.r, max(l.g, l.b)), 1e-3), 0.65);

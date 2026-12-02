@@ -380,7 +380,9 @@ impl Camera {
         if self.drift {
             let pace = self.drift_pace();
             self.clock += dt * pace;
-            self.turn = (self.turn + IDLE_TURN * dt * pace) % TAU;
+            // Unwrapped: the views scale it by factors that aren't whole, so wrapping at a full turn
+            // swung their heading at once.
+            self.turn += IDLE_TURN * dt * pace;
         }
 
         let (near, far) = self.view.zoom_range();
@@ -982,6 +984,28 @@ mod tests {
         camera.update(&held(0.9, 0.1), DT);
         assert!((camera.offset - released).length() < 1e-6);
         assert_eq!(released, offset);
+    }
+
+    #[test]
+    fn the_drift_never_swings_the_view_at_once() {
+        for view in [
+            View::Fly,
+            View::Glide,
+            View::Inside,
+            View::Tumble,
+            View::Orbit,
+            View::Funnel,
+        ] {
+            let mut camera = Camera::with_view(16.0 / 9.0, view);
+            let mut was = (camera.target - camera.eye).normalize();
+            for step in 0..(150.0 / DT) as usize {
+                camera.update(&Drive::default(), DT);
+                let now = (camera.target - camera.eye).normalize();
+                let angle = was.dot(now).clamp(-1.0, 1.0).acos();
+                assert!(angle < 0.02, "{view:?} swung {angle} at step {step}");
+                was = now;
+            }
+        }
     }
 
     #[test]

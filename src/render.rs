@@ -206,6 +206,8 @@ struct Style {
     knee: f32,
     ramp: f32,
     heart: f32,
+    /// How bright sparks draw, when it isn't the particles' weight.
+    sparks: Option<f32>,
     motes: (f32, f32),
     /// The motes fall as rain: long cool streaks that light up with a bolt.
     rain: bool,
@@ -281,6 +283,7 @@ impl Style {
             knee: 0.0,
             ramp: 1.0,
             heart: 1.0,
+            sparks: None,
             motes: (MOTE_WEIGHT, MOTE_STREAK),
             rain: false,
             lens: 0.0,
@@ -411,7 +414,9 @@ impl Style {
                 veil: 0.2,
                 near: (0.15, 0.28),
                 fade: (2.0, 3.0),
-                particles: 4.0,
+                // The clouds are gas: their particles drew as stray embers.
+                particles: 0.0,
+                sparks: Some(4.0),
                 shoulder: 1.0,
                 knee: 0.1,
                 white: 0.6,
@@ -429,7 +434,7 @@ impl Style {
                     bleed: 0.3,
                     ..Print::SHARED
                 },
-                motes: (4.0 * MOTE_WEIGHT, 25.0 * MOTE_STREAK),
+                motes: (3.0 * MOTE_WEIGHT, 25.0 * MOTE_STREAK),
                 rain: true,
                 ..shared
             },
@@ -2011,7 +2016,7 @@ impl Render {
             ],
             waves: self.waves,
             sparks: [
-                SPARK_WEIGHT * style.particles,
+                SPARK_WEIGHT * style.sparks.unwrap_or(style.particles),
                 SPARK_STREAK,
                 SPARK_RAMP,
                 0.0,

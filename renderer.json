@@ -164,7 +164,7 @@
           "key": "camera_follows",
           "type": "bool",
           "title": "Camera Follows Music",
-          "default": false,
+          "default": true,
           "apply": "line"
         },
         {
