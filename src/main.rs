@@ -145,6 +145,7 @@ struct Ember {
     hand: Hand,
     auto: Auto,
     tempo: Tempo,
+    heard_at: Option<Instant>,
     told: Option<f32>,
     octave: bool,
     feel: Feel,
@@ -213,6 +214,7 @@ impl Ember {
             hand: Hand::default(),
             auto: Auto::new(settings.mode),
             tempo: Tempo::default(),
+            heard_at: None,
             told: None,
             octave: false,
             feel: Feel::default(),
@@ -428,7 +430,10 @@ impl Ember {
         if let Some(told) = self.wire.tempo() {
             self.take_tempo(told);
         }
-        self.tempo.hear(&heard.heard, playing, dt);
+        // A dropped frame still takes its time: the estimator counts seconds, not calls.
+        let since = self.heard_at.replace(Instant::now());
+        let real = since.map_or(dt, |at| at.elapsed().as_secs_f32().clamp(dt * 0.5, 0.25));
+        self.tempo.hear(&heard.heard, playing, real);
         let bpm = self.bpm();
         self.feel
             .step(&heard.heard, self.tempo.flux(), playing, bpm, dt);

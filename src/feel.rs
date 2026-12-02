@@ -5,14 +5,16 @@ const STEPS_A_SECOND: f32 = 60.0;
 
 const WINDOW: usize = 480;
 const LAGS: (usize, usize) = (18, 60);
+const FINE: f32 = 0.1;
 
-/// Centre and width in octaves: tempo estimates without a prior split their votes between half and double.
-const PRIOR: (f32, f32) = (130.0, 1.0);
+/// Centre and width in octaves, against half and double: 130 and 1 halved 184 and up, and doubled a 60 with offbeat hats.
+const PRIOR: (f32, f32) = (160.0, 1.5);
 
 const BLUR: [f32; 5] = [1.0, 2.0, 3.0, 2.0, 1.0];
 
 const EVERY: usize = 15;
-const WARM: usize = 180;
+/// Twice the longest lag needs about as much again behind it: at 180, r at 110 read 1.19 of r[0] and a waltz's bar won.
+const WARM: usize = 225;
 
 const AUDIBLE: f32 = 0.3;
 const FORGET: f32 = 3.0;
@@ -31,6 +33,8 @@ pub struct Tempo {
     last: [f32; TONES],
     fresh: bool,
     since: usize,
+    owed: f32,
+    pending: f32,
     quiet: f32,
     bpm: Option<f32>,
     rival: Option<(f32, f32)>,
@@ -46,6 +50,8 @@ impl Default for Tempo {
             last: [0.0; TONES],
             fresh: true,
             since: 0,
+            owed: 0.0,
+            pending: 0.0,
             quiet: 0.0,
             bpm: None,
             rival: None,
@@ -64,15 +70,20 @@ impl Tempo {
     }
 
     pub fn hear(&mut self, hearing: &Hearing, playing: bool, dt: f32) {
-        if !playing || hearing.loudness.is_nan() || hearing.loudness < AUDIBLE {
+        if playing && hearing.loudness >= AUDIBLE {
+            self.quiet = 0.0;
+        } else {
             self.quiet += dt.max(0.0);
-            self.latest = 0.0;
-            if self.quiet > FORGET {
-                *self = Tempo::default();
-            }
+        }
+        if self.quiet > FORGET {
+            *self = Tempo::default();
             return;
         }
-        self.quiet = 0.0;
+        // The quiet between hits is still time: skipping it shortened every lag, and a 96 kick quiet 17% of the time read 116.
+        if !playing {
+            self.latest = 0.0;
+            return;
+        }
 
         let mut flux = 0.0;
         for (tone, last) in hearing.tone.iter().zip(&mut self.last) {
@@ -86,11 +97,17 @@ impl Tempo {
         }
         self.latest = flux;
 
-        self.flux[self.at] = flux;
-        self.at = (self.at + 1) % WINDOW;
-        self.filled = (self.filled + 1).min(WINDOW);
+        // Lags count 1/60 s slots of dt, not calls: a 96 heard 50 times a second read 115.
+        self.pending += flux;
+        self.owed = (self.owed + dt.max(0.0) * STEPS_A_SECOND).min(WINDOW as f32);
+        while self.owed >= 0.5 {
+            self.owed -= 1.0;
+            self.flux[self.at] = std::mem::take(&mut self.pending);
+            self.at = (self.at + 1) % WINDOW;
+            self.filled = (self.filled + 1).min(WINDOW);
+            self.since += 1;
+        }
 
-        self.since += 1;
         if self.filled >= WARM && self.since >= EVERY {
             self.since = 0;
             if let Some(found) = self.estimate() {
@@ -131,40 +148,48 @@ impl Tempo {
             return None;
         }
 
+        // Linear steps cut the top off a peak between whole lags, which handed 176 to 88: r 0.93 at 20, 0.99 at 41.
         let at = |lag: f32| {
-            let below = lag.floor() as usize;
-            let t = lag - below as f32;
-            let above = (below + 1).min(most);
-            r[below.min(most)] * (1.0 - t) + r[above] * t
+            let i = lag.floor() as isize;
+            let t = lag - i as f32;
+            let p = |k: isize| r[k.clamp(0, most as isize) as usize];
+            let (a, b, c, d) = (p(i - 1), p(i), p(i + 1), p(i + 2));
+            let bend = 2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a);
+            b + 0.5 * t * (c - a + t * bend)
         };
-        let score = |lag: usize| {
-            let bpm = 60.0 * STEPS_A_SECOND / lag as f32;
+        let score = |lag: f32| {
+            let bpm = 60.0 * STEPS_A_SECOND / lag;
             let octaves = (bpm / PRIOR.0).log2() / PRIOR.1;
             let prior = (-0.5 * octaves * octaves).exp();
             // Offbeat hats make a pulse at half the beat, and three of those can outscore two.
-            let lag = lag as f32;
             let threes = (at(lag / 3.0) - at(lag / 2.0)).max(0.0);
-            prior * (r[lag as usize] + 0.5 * at(2.0 * lag) - threes)
+            prior * (at(lag) + 0.5 * at(2.0 * lag) - threes)
         };
 
-        let scores: Vec<(usize, f32)> = (LAGS.0..=LAGS.1.min(most / 2))
+        let longest = LAGS.1.min(most / 2) as f32;
+        let scores: Vec<(f32, f32)> = (0..)
+            .map(|i| LAGS.0 as f32 + i as f32 * FINE)
+            .take_while(|lag| *lag <= longest)
             .map(|lag| (lag, score(lag)))
             .collect();
-        let &(best, top) = scores.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
-        if r[best] / r[0] < CLEAR || top <= 0.0 {
+        let (i, &(best, top)) = scores
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.1.total_cmp(&b.1.1))?;
+        if at(best) / r[0] < CLEAR || top <= 0.0 {
             return None;
         }
 
-        // A parabola through the peak's neighbours finds it between whole steps.
-        let side = |lag: usize| scores.iter().find(|s| s.0 == lag).map_or(top, |s| s.1);
-        let (left, right) = (side(best.saturating_sub(1)), side(best + 1));
+        // A parabola through the peak's neighbours finds it between grid points.
+        let side = |i: Option<usize>| i.and_then(|i| scores.get(i)).map_or(top, |s| s.1);
+        let (left, right) = (side(i.checked_sub(1)), side(Some(i + 1)));
         let bend = left - 2.0 * top + right;
         let shift = if bend < 0.0 {
             (0.5 * (left - right) / bend).clamp(-0.5, 0.5)
         } else {
             0.0
         };
-        Some(60.0 * STEPS_A_SECOND / (best as f32 + shift))
+        Some(60.0 * STEPS_A_SECOND / (best + shift * FINE))
     }
 
     fn settle(&mut self, found: f32) {
@@ -208,8 +233,9 @@ pub fn trusted(told: Option<f32>, heard: Option<f32>) -> Option<f32> {
     Some(octave.unwrap_or(told))
 }
 
+/// A fast waltz's beat and bar score within a few percent: before threes were kin, one took over from the other at 29 s.
 fn kin(found: f32, now: f32) -> Option<f32> {
-    [found, found * 2.0, found / 2.0]
+    [found, found * 2.0, found / 2.0, found * 3.0, found / 3.0]
         .into_iter()
         .find(|v| (v / now - 1.0).abs() < SAME)
 }
@@ -413,6 +439,239 @@ mod tests {
                 .iter()
                 .fold((f32::MAX, 0.0f32), |(l, h), &v| (l.min(v), h.max(v)));
             assert!(high / low < 1.1, "{bpm}: from {low} to {high}");
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct Drum {
+        tones: (usize, usize),
+        peak: f32,
+        fall: f32,
+    }
+
+    const KICK: Drum = Drum {
+        tones: (0, 2),
+        peak: 0.9,
+        fall: 1.5,
+    };
+    const SNARE: Drum = Drum {
+        tones: (2, 6),
+        peak: 0.75,
+        fall: 3.0,
+    };
+    const HAT: Drum = Drum {
+        tones: (6, 7),
+        peak: 0.6,
+        fall: 10.0,
+    };
+
+    /// A bar of `beats`, each drum struck at its offsets in beats, and the tempos a listener would take for it.
+    struct Groove {
+        name: &'static str,
+        beats: f32,
+        parts: &'static [(Drum, &'static [f32])],
+        heard_as: &'static [f32],
+    }
+
+    const FOUR: Groove = Groove {
+        name: "four on the floor",
+        beats: 1.0,
+        parts: &[(KICK, &[0.0]), (HAT, &[0.5])],
+        heard_as: &[1.0],
+    };
+    const KICKS: Groove = Groove {
+        name: "a kick on every beat",
+        beats: 1.0,
+        parts: &[(KICK, &[0.0])],
+        heard_as: &[1.0],
+    };
+    // The backbeat of these lands every other beat, so half the tempo is a fair hearing of them.
+    const SWUNG: Groove = Groove {
+        name: "swung",
+        beats: 4.0,
+        parts: &[
+            (KICK, &[0.0, 2.0]),
+            (SNARE, &[1.0, 3.0]),
+            (HAT, &[0.0, 0.667, 1.0, 1.667, 2.0, 2.667, 3.0, 3.667]),
+        ],
+        heard_as: &[1.0, 0.5],
+    };
+    const HALF: Groove = Groove {
+        name: "half-time",
+        beats: 4.0,
+        parts: &[
+            (KICK, &[0.0]),
+            (SNARE, &[2.0]),
+            (HAT, &[0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5]),
+        ],
+        heard_as: &[1.0, 0.5],
+    };
+    const SPARSE: Groove = Groove {
+        name: "a kick on one and three",
+        beats: 4.0,
+        parts: &[(KICK, &[0.0, 2.0])],
+        heard_as: &[1.0, 0.5],
+    };
+    const BUSY: Groove = Groove {
+        name: "sixteenth hats",
+        beats: 4.0,
+        parts: &[
+            (KICK, &[0.0, 2.0]),
+            (SNARE, &[1.0, 3.0]),
+            (
+                HAT,
+                &[
+                    0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0, 3.25,
+                    3.5, 3.75,
+                ],
+            ),
+        ],
+        heard_as: &[1.0, 0.5],
+    };
+    // A fast waltz is counted one to the bar.
+    const THREE: Groove = Groove {
+        name: "in three",
+        beats: 3.0,
+        parts: &[(KICK, &[0.0]), (HAT, &[1.0, 2.0])],
+        heard_as: &[1.0, 1.0 / 3.0],
+    };
+
+    /// Levels on rox's 0 to 1 scale are decibels, so a struck drum fades in a straight line.
+    fn play(groove: &Groove, bpm: f32, gain: f32, t: f32) -> Hearing {
+        let beat = 60.0 / bpm;
+        let bar = groove.beats * beat;
+        let mut tone = [0.0f32; TONES];
+        for (drum, offsets) in groove.parts {
+            let since = offsets
+                .iter()
+                .map(|o| (t - o * beat).rem_euclid(bar))
+                .fold(f32::MAX, f32::min);
+            let level = (drum.peak + gain - drum.fall * since).max(0.0) * (since / 0.03).min(1.0);
+            for v in &mut tone[drum.tones.0..=drum.tones.1] {
+                *v = v.max(level);
+            }
+        }
+
+        Hearing {
+            loudness: tone.iter().copied().fold(0.0, f32::max),
+            tone,
+            beat: false,
+        }
+    }
+
+    /// A minute of the groove heard `rate` times a second: every estimate, and the time of each.
+    fn a_minute(groove: &Groove, bpm: f32, gain: f32, rate: f32) -> Vec<(f32, Option<f32>)> {
+        let mut tempo = Tempo::default();
+        (0..(60.0 * rate) as usize)
+            .map(|i| {
+                let t = i as f32 / rate;
+                tempo.hear(&play(groove, bpm, gain, t), true, 1.0 / rate);
+                (t, tempo.bpm())
+            })
+            .collect()
+    }
+
+    /// Settled within four seconds on a tempo the groove can be heard at, and never left it by more than 2%.
+    fn settles(groove: &Groove, bpm: f32) -> Result<f32, String> {
+        let heard = a_minute(groove, bpm, 0.0, 60.0);
+        let name = groove.name;
+
+        let Some((_, Some(last))) = heard.last().copied() else {
+            return Err(format!("{name} at {bpm}: no tempo"));
+        };
+        if !groove
+            .heard_as
+            .iter()
+            .any(|m| (last / (bpm * m) - 1.0).abs() <= 0.02)
+        {
+            return Err(format!("{name} at {bpm}: {last:.1}"));
+        }
+
+        for &(t, got) in heard.iter().filter(|(t, _)| *t >= 4.0) {
+            match got {
+                Some(got) if (got / last - 1.0).abs() <= 0.02 => {}
+                _ => {
+                    return Err(format!(
+                        "{name} at {bpm}: {got:?} at {t:.1} s, then {last:.1}"
+                    ));
+                }
+            }
+        }
+        Ok(last)
+    }
+
+    fn sweep(cases: &[(&Groove, f32)]) {
+        let wrong: Vec<String> = cases
+            .iter()
+            .filter_map(|(groove, bpm)| settles(groove, *bpm).err())
+            .collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn grooves_across_the_range_settle_on_a_tempo_a_listener_would_take() {
+        sweep(&[
+            (&FOUR, 60.0),
+            (&FOUR, 96.0),
+            (&FOUR, 140.0),
+            (&FOUR, 176.0),
+            (&FOUR, 200.0),
+            (&SWUNG, 96.0),
+            (&HALF, 80.0),
+            (&HALF, 150.0),
+            (&THREE, 110.0),
+            (&THREE, 196.0),
+            (&SPARSE, 150.0),
+            (&BUSY, 64.0),
+            (&BUSY, 174.0),
+        ]);
+    }
+
+    /// `cargo test --lib feel -- --ignored`
+    #[test]
+    #[ignore = "a minute of music for each of 80 cases"]
+    fn every_groove_from_60_to_200() {
+        let mut cases: Vec<(&Groove, f32)> = (60..=200)
+            .step_by(4)
+            .map(|bpm| (&FOUR, bpm as f32))
+            .collect();
+        for groove in [&KICKS, &SWUNG, &HALF, &THREE, &BUSY] {
+            for bpm in [64.0, 80.0, 96.0, 110.0, 128.0, 150.0, 174.0, 196.0] {
+                cases.push((groove, bpm));
+            }
+        }
+        for bpm in [128.0, 150.0, 174.0, 196.0] {
+            cases.push((&SPARSE, bpm));
+        }
+        sweep(&cases);
+    }
+
+    #[test]
+    fn a_kick_slower_than_the_slowest_lag_gives_no_tempo_rather_than_a_wrong_one() {
+        for bpm in [64.0, 80.0, 96.0, 110.0] {
+            let heard = a_minute(&SPARSE, bpm, 0.0, 60.0);
+            assert!(heard.iter().all(|(_, got)| got.is_none()), "{bpm}");
+        }
+    }
+
+    #[test]
+    fn the_quiet_between_hits_still_counts_as_time() {
+        let quiet = (0..600)
+            .filter(|i| play(&KICKS, 96.0, 0.18, *i as f32 * DT).loudness < AUDIBLE)
+            .count();
+        assert!(quiet > 60, "only {quiet} of 600 steps are quiet");
+
+        let heard = a_minute(&KICKS, 96.0, 0.18, 60.0);
+        let got = heard.last().unwrap().1.expect("a tempo");
+        assert!((got / 96.0 - 1.0).abs() < 0.02, "{got}");
+    }
+
+    #[test]
+    fn heard_fewer_times_a_second_it_counts_the_time_it_is_given() {
+        for rate in [40.0, 50.0, 75.0] {
+            let heard = a_minute(&FOUR, 96.0, 0.0, rate);
+            let got = heard.last().unwrap().1.expect("a tempo");
+            assert!((got / 96.0 - 1.0).abs() < 0.02, "{got} at {rate} a second");
         }
     }
 
