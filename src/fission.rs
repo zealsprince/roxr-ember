@@ -73,6 +73,18 @@ pub enum Kind {
     Stream,
     Shell,
     Dust,
+    /// Dust inside a billow of smoke of its own: a storm's cloud.
+    Mist,
+    /// A jellyfish's dome, brightest at its rim.
+    Bell,
+    /// Strands hanging and waving below a bell.
+    Hang,
+    /// Lens-shaped petals round a ring.
+    Petals,
+    /// A thin ring.
+    Ripple,
+    /// A school of small fish.
+    Fish,
 }
 
 impl Kind {
@@ -82,9 +94,46 @@ impl Kind {
             Kind::Stream => 1.0,
             Kind::Shell => 2.0,
             Kind::Dust => 3.0,
+            Kind::Mist => 4.0,
+            Kind::Bell => 5.0,
+            Kind::Hang => 6.0,
+            Kind::Petals => 7.0,
+            Kind::Ripple => 8.0,
+            Kind::Fish => 9.0,
         }
     }
 }
+
+/// What sets one scene built on these clusters apart from another.
+#[derive(Clone, Copy, Debug)]
+pub struct Flavour {
+    kinds: &'static [Kind],
+    size: (f32, f32),
+    /// A big blast sends its cluster to gather again elsewhere.
+    moves: bool,
+    /// Pops and blasts throw a bolt of lightning out of their cluster.
+    bolts: bool,
+    /// How far off the camera's path a cluster gathers at the least, so the camera flies past and not through.
+    clear: f32,
+}
+
+pub const FISSION: Flavour = Flavour {
+    kinds: &KINDS,
+    size: SIZE,
+    moves: true,
+    bolts: false,
+    clear: 0.0,
+};
+
+pub const STORM: Flavour = Flavour {
+    kinds: &[Kind::Puff, Kind::Puff, Kind::Puff, Kind::Mist],
+    size: (0.15, 0.09),
+    moves: false,
+    bolts: true,
+    clear: 0.24,
+};
+
+const BOLT: (f32, f32) = (0.12, 0.26);
 
 #[derive(Clone, Copy, Debug)]
 struct Cluster {
@@ -131,10 +180,18 @@ pub struct Fission {
     since_pop: f32,
     since_recycle: f32,
     eye: Option<(Vec3, Vec3)>,
+    flavour: Flavour,
+    bolt: Option<(Vec3, Vec3)>,
 }
 
 impl Default for Fission {
     fn default() -> Fission {
+        Fission::with(FISSION)
+    }
+}
+
+impl Fission {
+    pub fn with(flavour: Flavour) -> Fission {
         let mut luck = 0x2545_f491u32;
         let mut placed: Vec<Vec3> = Vec::with_capacity(CLUSTERS);
         for _ in 0..CLUSTERS {
@@ -143,7 +200,7 @@ impl Default for Fission {
         }
 
         let clusters = std::array::from_fn(|k| {
-            let kind = KINDS[k % KINDS.len()];
+            let kind = flavour.kinds[k % flavour.kinds.len()];
             Cluster {
                 centre: placed[k],
                 axis: unit(&mut luck),
@@ -163,11 +220,11 @@ impl Default for Fission {
             since_pop: POP_GAP,
             since_recycle: 0.0,
             eye: None,
+            flavour,
+            bolt: None,
         }
     }
-}
 
-impl Fission {
     /// A scene coming back starts its clusters gathering again, since the particles were another scene's.
     pub fn regrow(&mut self) {
         for cluster in &mut self.clusters {
@@ -194,6 +251,7 @@ impl Fission {
     pub fn advance(&mut self, hearing: &Hearing, dt: f32, wall: f32) {
         let dt = dt.clamp(0.0, 0.1);
         let wall = wall.clamp(0.0, 0.1);
+        self.bolt = None;
 
         let ease = 1.0 - (-wall * GATHER).exp();
         for k in 0..CLUSTERS {
@@ -233,10 +291,17 @@ impl Fission {
                 .blasts
                 .newest()
                 .map_or((0, 1.0), |b| (b.band.min(CLUSTERS - 1), b.strength));
+            let centre = self.clusters[k].centre;
             if let Some(blast) = self.blasts.newest_mut() {
-                blast.centre = self.clusters[k].centre;
+                blast.centre = centre;
             }
-            self.burst(k, strength);
+            self.strike(centre);
+            if self.flavour.moves {
+                self.burst(k, strength);
+            } else {
+                let cluster = &mut self.clusters[k];
+                cluster.flash = cluster.flash.max(strength.min(1.2));
+            }
         }
 
         self.since_recycle += wall;
@@ -278,12 +343,30 @@ impl Fission {
             && self.seen(k) < 0.05
         {
             let ahead = eye + forward * POP_AHEAD;
-            self.blasts.pop(k, strength, ahead - ahead.round());
+            let ahead = ahead - ahead.round();
+            self.blasts.pop(k, strength, ahead);
+            self.strike(ahead);
             return;
         }
         self.blasts.pop(k, strength, self.clusters[k].centre);
+        self.strike(self.clusters[k].centre);
         let cluster = &mut self.clusters[k];
         cluster.flash = cluster.flash.max(strength);
+    }
+
+    /// A bolt out of `from`, leaning down, for a flavour that throws them.
+    fn strike(&mut self, from: Vec3) {
+        if !self.flavour.bolts {
+            return;
+        }
+        let way = (unit(&mut self.luck) + Vec3::NEG_Y * 0.8).normalize_or(Vec3::NEG_Y);
+        let reach = BOLT.0 + (BOLT.1 - BOLT.0) * (0.5 + 0.5 * signed(&mut self.luck));
+        self.bolt = Some((from, from + way * reach));
+    }
+
+    /// This step's bolt of lightning, from where to where, if one was thrown.
+    pub fn bolt(&self) -> Option<(Vec3, Vec3)> {
+        self.bolt
     }
 
     /// The cluster that went off flares, then gathers again at a new spot, leaving what it was to drift apart.
@@ -300,7 +383,9 @@ impl Fission {
                 let (first, second) = across(forward);
                 let far = AHEAD.0 + (AHEAD.1 - AHEAD.0) * (0.5 + 0.5 * signed(&mut self.luck));
                 let side = first * signed(&mut self.luck) + second * signed(&mut self.luck);
-                let p = eye + forward * far + side * AHEAD_WIDE;
+                let side = side.normalize_or(first)
+                    * (self.flavour.clear + AHEAD_WIDE * side.length().min(1.0));
+                let p = eye + forward * far + side;
                 (p - p.round()).clamp(Vec3::splat(-EDGE), Vec3::splat(EDGE))
             }
             None => {
@@ -313,7 +398,8 @@ impl Fission {
         };
         let axis = unit(&mut self.luck);
         let seed = next(&mut self.luck);
-        let kind = KINDS[(next(&mut self.luck) >> 8) as usize % KINDS.len()];
+        let kinds = self.flavour.kinds;
+        let kind = kinds[(next(&mut self.luck) >> 8) as usize % kinds.len()];
 
         let cluster = &mut self.clusters[k];
         cluster.centre = centre;
@@ -347,7 +433,7 @@ impl Fission {
                 centre: cluster.centre,
                 axis: cluster.axis,
                 kind: cluster.kind,
-                size: SIZE.0 + (SIZE.1 - SIZE.0) * high,
+                size: self.flavour.size.0 + (self.flavour.size.1 - self.flavour.size.0) * high,
                 seed: cluster.seed,
                 at: (k as f32 + 0.5) / CLUSTERS as f32,
                 weight: self.shares[k] * gathering * (1.0 + POP_GATHER * cluster.flash),

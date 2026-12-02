@@ -121,6 +121,12 @@ fn seeded(i: u32, picked: vec2<f32>) -> Particle {
     let width = params.jet_width / n;
     let speed_full = params.directions[e].w / n;
 
+    if (params.extras[e].z > 2.5) {
+        return splat(i, e, local, r);
+    }
+    if (params.seed.x > 3.5) {
+        return flock_born(e, r);
+    }
     if (params.seed.x > 2.5) {
         return splat(i, e, local, r);
     }
@@ -239,11 +245,17 @@ const SPLAT_SPIN: f32 = 0.25;
 
 const SPLAT_GLINT: f32 = 0.035;
 
+const HANG_STRANDS: f32 = 8.0;
+
+const SCHOOL_SPREAD: f32 = 0.05;
+const SCHOOL_TAIL: f32 = 0.25;
+const HANG_LENGTH: f32 = 3.0;
+
 // A dust cluster's particles are spread wide and lit low, so it reads as fine grain.
 const SPLAT_DUST: f32 = 0.35;
 const SPLAT_GLINT_GAIN: f32 = 4.0;
 
-// One of a fission cluster's particles. `trails` holds its kind, size in cells and seed, `sides` its axis.
+// One of a cluster's particles. `trails` holds its kind, size in cells and seed, `sides` its axis.
 fn splat(i: u32, e: u32, local: f32, r: vec3<f32>) -> Particle {
     var q: Particle;
     let n = f32(params.n);
@@ -282,9 +294,64 @@ fn splat(i: u32, e: u32, local: f32, r: vec3<f32>) -> Particle {
         let ring = a1 * cos(angle) + a2 * sin(angle);
         offset = ring * ((0.9 + 0.1 * c.y) * size) + g * (0.08 * size) + axis * (g.z * 0.15 * size);
         core = 0.8;
-    } else {
+    } else if (shape.x < 4.5) {
         offset = c * (1.1 * size) + g * (0.9 * size);
         core = SPLAT_DUST;
+    } else if (shape.x < 5.5) {
+        // A dome: even over its area, a frill on its rim, brightest there.
+        let up = 1.0 - r.x;
+        let round = sqrt(max(1.0 - up * up, 0.0));
+        let angle = 6.2831853 * r.y;
+        let frill = 1.0 + 0.06 * sin(angle * 9.0 + params.time * 2.0) * round;
+        offset = ((a1 * cos(angle) + a2 * sin(angle)) * round * frill + axis * (up * 0.75)) * size;
+        core = 0.45 + 0.9 * pow(round, 4.0);
+    } else if (shape.x < 6.5) {
+        // Strands hanging from the rim, waving more the further down they hang.
+        let strand = floor(local * HANG_STRANDS);
+        let down = r.x;
+        let angle = 6.2831853 * (strand + 0.5) / HANG_STRANDS + 0.2 * c.x;
+        let out = a1 * cos(angle) + a2 * sin(angle);
+        let across_way = a2 * cos(angle) - a1 * sin(angle);
+        let wave = sin(down * 7.0 - params.time * 2.5 + strand * 1.7) * 0.15 * down;
+        offset = (out * (0.85 - 0.3 * down) + across_way * wave - axis * (down * HANG_LENGTH)) * size + g * (0.01 * size);
+        core = 1.0 - 0.7 * down;
+    } else if (shape.x < 7.5) {
+        // Petals round a ring: `bends` holds their length, width and curl, `trails.z` how many.
+        let count = max(shape.z, 1.0);
+        let petal = floor(local * count);
+        let out_by = r.x;
+        let edge = 2.0 * r.y - 1.0;
+        let curl = params.bends[e].z;
+        let angle = shape.w + 6.2831853 * (petal + 0.5) / count + curl * out_by;
+        let out = a1 * cos(angle) + a2 * sin(angle);
+        let across_way = a2 * cos(angle) - a1 * sin(angle);
+        let width = params.bends[e].y * pow(sin(3.141593 * out_by), 0.8);
+        offset = out * (size + out_by * params.bends[e].x) + across_way * (edge * width) + axis * ((r.z - 0.5) * 0.008);
+        core = (0.6 + 0.4 * sin(3.141593 * out_by)) * select(1.0, 1.6, abs(edge) > 0.85);
+    } else if (shape.x < 8.5) {
+        let angle = 6.2831853 * r.x;
+        offset = (a1 * cos(angle) + a2 * sin(angle)) * (size * (1.0 + 0.02 * (r.y - 0.5)));
+        core = 1.0;
+    } else {
+        // A school of `trails.w` fish heading along the axis: each a slim body with a waggling tail.
+        let count = max(shape.w, 1.0);
+        let fish = floor(local * count);
+        let h = random3(vec3<u32>(seed, u32(fish), 0xf15u)) * 2.0 - 1.0;
+        let bob = sin(params.time * 1.3 + h.x * 5.0);
+        let spot = (a1 * h.x + a2 * (0.4 * h.y + 0.15 * bob) + axis * h.z) * SCHOOL_SPREAD;
+        let wag = sin(params.time * 9.0 + fish * 1.7);
+        var body: vec3<f32>;
+        if (r.z < SCHOOL_TAIL) {
+            let back = r.y;
+            body = axis * (-0.5 - 0.35 * back) * size + a1 * ((2.0 * r.x - 1.0) * 0.25 * back + 0.15 * wag * back) * size;
+        } else {
+            let along = 2.0 * r.x - 1.0;
+            let round = 0.18 * sqrt(max(1.0 - along * along, 0.0)) * r.y;
+            let turn = 6.2831853 * fract(r.y * 7.13);
+            body = axis * (0.5 * along) * size + (a1 * (cos(turn) + 0.1 * wag * (1.0 - along)) + a2 * sin(turn) * 0.6) * round * size;
+        }
+        offset = spot + body;
+        core = 1.0;
     }
 
     var position = centre + offset;
@@ -293,6 +360,10 @@ fn splat(i: u32, e: u32, local: f32, r: vec3<f32>) -> Particle {
     }
     q.position = position;
     q.velocity = cross(axis, offset) * (SPLAT_SPIN * (0.5 + 0.5 * c.z));
+    if (shape.x > 4.5) {
+        // A shape that moves: its own pace, and a turn about its axis.
+        q.velocity = params.bends[e].xyz * select(1.0, 0.0, shape.x > 6.5) + cross(axis, offset) * params.sides[e].w;
+    }
 
     let energy = params.origins[e].w;
     let lit = select(energy, select(0.0, 1.0, energy > 0.0), params.clock.z > 0.5);
@@ -330,6 +401,41 @@ fn flow_at(p: vec3<f32>) -> vec3<f32> {
     let drift = params.time * params.flow_shape.y;
     let curls = textureSampleLevel(curl_noise, repeat, p / (8.0 * params.flow_shape.x) + vec3<f32>(0.21, 0.07, 0.13) * drift, 0.0).xyz;
     return params.flow.xyz + curls * params.flow.w;
+}
+
+const FLOCK_BORN: f32 = 0.03;
+const FLOCK_SPEED: f32 = 0.12;
+const FLOCK_PULL: f32 = 14.0;
+const FLOCK_SWIRL: f32 = 1.0;
+const FLOCK_SCALE: f32 = 0.12;
+const FLOCK_BURST: f32 = 3.0;
+const FLOCK_PACE: vec2<f32> = vec2<f32>(0.12, 0.45);
+
+// One of a swarm's points, born about its leader and heading where the leader heads.
+fn flock_born(e: u32, r: vec3<f32>) -> Particle {
+    var q: Particle;
+    let n = f32(params.n);
+    q.position = params.origins[e].xyz / n + (r - 0.5) * 2.0 * FLOCK_BORN;
+    q.velocity = params.directions[e].xyz * FLOCK_SPEED;
+    q.energy = select(0.0, 1.0, params.origins[e].w > 0.0);
+    q.colour = pack2x16float(params.colours[e].xy);
+    return outside_dies(q);
+}
+
+// A swarm's point pulled towards its own leader, stirred, thrown out while its flock bursts, and kept to a pace.
+fn flocked(q: Particle, v_in: vec3<f32>, dt: f32) -> vec3<f32> {
+    let e = jet_of(q.colour);
+    if (e >= params.count) {
+        return v_in;
+    }
+    let to = params.origins[e].xyz / f32(params.n) - q.position;
+    let far = max(length(to), 1e-4);
+    let stir = textureSampleLevel(curl_noise, repeat, q.position / (8.0 * FLOCK_SCALE) + vec3<f32>(0.11, 0.23, 0.07) * params.time, 0.0).xyz;
+
+    var v = v_in + to * (FLOCK_PULL * dt) + stir * (FLOCK_SWIRL * dt);
+    v -= to / far * (params.trails[e].x * FLOCK_BURST * dt);
+    let speed = max(length(v), 1e-5);
+    return v / speed * clamp(speed, FLOCK_PACE.x, FLOCK_PACE.y);
 }
 
 const BLAST_KICK: f32 = 0.014;
@@ -402,8 +508,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
 
-    if (params.seed.x > 2.5) {
+    if (params.tempo.z > 0.5) {
         v += blown(q.position) * dt;
+    }
+    if (params.seed.x > 3.5) {
+        v = flocked(q, v, dt);
     }
 
     if (params.shove > 0.0) {
@@ -444,6 +553,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var rate = params.particle_decay + params.fade_decay * faded(position * n);
     if (params.flow_shape.z < 1.0) {
         rate = params.particle_decay + params.fade_decay * params.flow_shape.z * faded(position * n);
+    }
+    let own = jet_of(q.colour);
+    if (own < params.count) {
+        rate += params.extras[own].w;
     }
     var energy = q.energy * exp(-rate * dt);
 

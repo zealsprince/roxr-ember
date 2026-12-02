@@ -18,7 +18,7 @@ In the window, Space pauses, R resets the gas, M steps to the next scene, 1 to 9
 | `--no-cover` | Draws as if the track had no cover |
 | `--palette ACCENT,HIGHLIGHT[,BACKGROUND][@SECONDS]` | Stands in for rox's theme, colours as `#rrggbb`. Repeats, with `@SECONDS` in a render |
 | `--colours cover\|palette\|own` | The Colours setting |
-| `--mode jets\|row\|vortex\|rings\|head\|ribbons\|circuit\|fission\|ink` | Holds one scene. Without it the preview is on Auto |
+| `--mode jets\|row\|vortex\|rings\|head\|ribbons\|circuit\|fission\|tendrils\|storm\|reef\|swarm\|mandala\|ink` | Holds one scene. Without it the preview is on Auto |
 | `--set KEY=VALUE[@SECONDS]` | A setting by its key in `renderer.json`. Repeats, with `@SECONDS` in a render |
 | `--no-beat` | Leaves Ember's own beat out |
 | `--no-spectrum` | Leaves the spectrum out, so the jets follow the three bands |

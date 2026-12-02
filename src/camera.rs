@@ -56,6 +56,41 @@ const FLY_PITCH: f32 = 0.12;
 const FLY_TURN: f32 = 0.9;
 const FLY_GLIDE: (f32, f32) = (0.045, 0.06);
 
+/// The flight weaves from side to side, and the camera rolls into each turn by `BANK` a radian a second of turning.
+const FLY_WEAVE: f32 = 0.35;
+const FLY_WEAVE_PERIOD: f32 = 23.0;
+const BANK: f32 = 0.9;
+const BANK_MOST: f32 = 0.3;
+const BANK_EASE: f32 = 0.6;
+
+/// How much faster a big blast sends the flight on, falling away over `SURGE_FALL` seconds.
+const SURGE: f32 = 1.8;
+
+/// The glide drifts slowly and turns gently, for a calm scene.
+const GLIDE_VIEW: (f32, f32) = (0.022, 0.02);
+const GLIDE_TURN: f32 = 0.5;
+const GLIDE_WEAVE: f32 = 0.25;
+const GLIDE_PITCH: f32 = 0.25;
+
+/// The orbiting views wander slowly so they never sit at one angle: in yaw, in pitch, and in a dolly
+/// in and out that also comes closer while the music is loud. The periods share no factor, so it never repeats.
+const ROAM_YAW: f32 = 0.35;
+const ROAM_PITCH: f32 = 0.22;
+const ROAM_DOLLY: f32 = 0.12;
+const LOUD_DOLLY: f32 = 0.15;
+const ROAM_PERIODS: [f32; 4] = [37.0, 23.0, 29.0, 41.0];
+const LOUD_EASE: (f32, f32) = (1.5, 4.0);
+
+/// The face-on view sits this far back and wanders by these shares of the orbiting views' roam.
+const FACE_DISTANCE: f32 = 0.7;
+const FACE_ROAM: (f32, f32) = (0.6, 0.5);
+
+/// How many times the idle turn each orbiting view goes round at.
+const TUMBLE_SPIN: f32 = 1.6;
+const ORBIT_SPIN: f32 = 2.2;
+const FUNNEL_SPIN: f32 = 0.6;
+const SURGE_FALL: f32 = 0.9;
+
 const NEAR_DISTANCE: f32 = 0.6;
 const NEAR_PITCH: f32 = 0.28;
 
@@ -161,6 +196,10 @@ pub struct Camera {
     homing: bool,
     follows: bool,
     pace: f32,
+    roll: f32,
+    last_yaw: Option<f32>,
+    surge: f32,
+    loud: f32,
 }
 
 impl Camera {
@@ -194,6 +233,10 @@ impl Camera {
             homing: false,
             follows: false,
             pace: 1.0,
+            roll: 0.0,
+            last_yaw: None,
+            surge: 0.0,
+            loud: 0.0,
         };
         camera.place();
         camera
@@ -267,7 +310,7 @@ impl Camera {
         self.calm = on;
     }
 
-    /// With this on, the drift runs at the pace `set_pace` gives, the simulation's.
+    /// With this on, the drift runs at the pace `set_pace` gives: the track's loudness.
     pub fn set_follows(&mut self, on: bool) {
         self.follows = on;
     }
@@ -278,6 +321,31 @@ impl Camera {
         } else {
             1.0
         };
+    }
+
+    /// The newest big blast, which sends the flight on.
+    pub fn cue(&mut self, cue: Option<crate::sim::Cue>) {
+        self.surge = cue.map_or(0.0, |cue| {
+            cue.strength.min(1.0) * (-cue.age.max(0.0) / SURGE_FALL).exp()
+        });
+    }
+
+    fn fly_yaw(&self) -> f32 {
+        let (turn, weave) = match self.view {
+            View::Glide => (GLIDE_TURN, GLIDE_WEAVE),
+            _ => (FLY_TURN, FLY_WEAVE),
+        };
+        let weave = weave * (self.clock * TAU / FLY_WEAVE_PERIOD).sin();
+        self.turn * turn + weave + self.offset.x
+    }
+
+    /// The orbiting views' slow wander: a turn, a tilt, and a share of their distance.
+    fn roam(&self) -> (f32, f32, f32) {
+        let wave = |k: usize| (self.clock * TAU / ROAM_PERIODS[k]).sin();
+        let yaw = ROAM_YAW * (wave(0) + 0.5 * wave(1)) / 1.5;
+        let pitch = ROAM_PITCH * wave(2);
+        let dolly = 1.0 + ROAM_DOLLY * wave(3) - LOUD_DOLLY * self.loud;
+        (yaw, pitch, dolly)
     }
 
     fn drift_pace(&self) -> f32 {
@@ -297,6 +365,18 @@ impl Camera {
     }
 
     pub fn update(&mut self, drive: &Drive, dt: f32) {
+        let level = if drive.level.is_finite() {
+            drive.level.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let ease = if level > self.loud {
+            LOUD_EASE.0
+        } else {
+            LOUD_EASE.1
+        };
+        self.loud += (level - self.loud) * (1.0 - (-dt / ease).exp());
+
         if self.drift {
             let pace = self.drift_pace();
             self.clock += dt * pace;
@@ -340,18 +420,30 @@ impl Camera {
             let level = drive.level.clamp(0.0, 1.0);
             let (glide, louder) = match self.view {
                 View::Fly => FLY_GLIDE,
+                View::Glide => GLIDE_VIEW,
                 _ => (GLIDE, LEVEL_GLIDE),
             };
-            self.glide += (glide + louder * level - self.glide) * (1.0 - (-dt / GLIDE_EASE).exp());
+            if self.follows {
+                // Speed is the pace and nothing else, so it tracks the volume one to one.
+                self.glide = glide + louder;
+            } else {
+                self.glide +=
+                    (glide + louder * level - self.glide) * (1.0 - (-dt / GLIDE_EASE).exp());
+            }
             let ahead = match self.view {
-                View::Fly => (self.target - self.eye).normalize_or(Vec3::NEG_Z),
+                View::Fly | View::Glide => (self.target - self.eye).normalize_or(Vec3::NEG_Z),
                 _ => {
                     let yaw = self.turn * INSIDE_TURN;
                     Vec3::new(-yaw.sin(), 0.0, -yaw.cos())
                 }
             };
             let music = if self.follows { self.pace } else { 1.0 };
-            self.travel = repeat(self.travel + ahead * self.glide * dt * music);
+            let surge = if self.follows {
+                1.0
+            } else {
+                1.0 + SURGE * self.surge
+            };
+            self.travel = repeat(self.travel + ahead * self.glide * dt * music * surge);
         }
 
         let aim = match self.view {
@@ -369,14 +461,35 @@ impl Camera {
             }
         }
 
+        self.bank(dt);
         self.place();
+    }
+
+    fn bank(&mut self, dt: f32) {
+        let ease = 1.0 - (-dt / BANK_EASE).exp();
+        if !matches!(self.view, View::Fly | View::Glide) || dt <= 0.0 {
+            self.roll -= self.roll * ease;
+            self.last_yaw = None;
+            return;
+        }
+
+        let yaw = self.fly_yaw();
+        if let Some(was) = self.last_yaw {
+            let goal = (-BANK * (yaw - was) / dt).clamp(-BANK_MOST, BANK_MOST);
+            self.roll += (goal - self.roll) * ease;
+        }
+        self.last_yaw = Some(yaw);
     }
 
     fn place(&mut self) {
         let (yaw, pitch) = match self.view {
             View::Tumble => {
                 let swing = TUMBLE * (self.clock * TAU / TUMBLE_PERIOD).sin();
-                (self.turn + self.offset.x, PITCH + swing + self.offset.y)
+                let (yaw, pitch, _) = self.roam();
+                (
+                    self.turn * TUMBLE_SPIN + yaw + self.offset.x,
+                    PITCH + swing + 0.6 * pitch + self.offset.y,
+                )
             }
             View::Front => {
                 let sway = SWAY * (self.clock * TAU / 60.0).sin();
@@ -400,10 +513,20 @@ impl Camera {
                 let pitch = (INSIDE_PITCH + bob + self.offset.y).clamp(-PITCH_LIMIT, PITCH_LIMIT);
                 (self.turn * INSIDE_TURN + self.offset.x, pitch)
             }
+            View::Face => {
+                let (yaw, tilt, _) = self.roam();
+                let pitch = (FACE_ROAM.1 * tilt + self.offset.y).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+                (FACE_ROAM.0 * yaw + self.offset.x, pitch)
+            }
+            View::Glide => {
+                let bob = BOB * (self.clock * BOB_RATE * 0.5 * TAU).sin();
+                let pitch = (GLIDE_PITCH + bob + self.offset.y).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+                (self.fly_yaw(), pitch)
+            }
             View::Fly => {
                 let bob = BOB * (self.clock * BOB_RATE * 0.5 * TAU).sin();
                 let pitch = (FLY_PITCH + bob + self.offset.y).clamp(-PITCH_LIMIT, PITCH_LIMIT);
-                (self.turn * FLY_TURN + self.offset.x, pitch)
+                (self.fly_yaw(), pitch)
             }
             View::Near => {
                 let bob = 1.5 * BOB * (self.clock * BOB_RATE * 0.5 * TAU).sin();
@@ -415,10 +538,22 @@ impl Camera {
                 let tall = ((1.0 - self.aspect) / 0.5).clamp(0.0, 1.0);
                 let slant = FUNNEL_PITCH.0 + (FUNNEL_PITCH.1 - FUNNEL_PITCH.0) * tall;
                 let bob = BOB * (self.clock * BOB_RATE * TAU).sin();
-                let pitch = (slant + bob + self.offset.y).clamp(-PITCH_LIMIT, PITCH_LIMIT);
-                (sway + self.offset.x, pitch)
+                let (yaw, tilt, _) = self.roam();
+                let pitch =
+                    (slant + bob + 0.4 * tilt + self.offset.y).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+                (
+                    sway + self.turn * FUNNEL_SPIN + 0.5 * yaw + self.offset.x,
+                    pitch,
+                )
             }
-            View::Orbit | View::Follow | View::Drift => {
+            View::Orbit => {
+                let bob = 2.0 * BOB * (self.clock * BOB_RATE * 0.5 * TAU).sin();
+                let (yaw, tilt, _) = self.roam();
+                let pitch =
+                    (ORBIT_PITCH + bob + tilt + self.offset.y).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+                (self.turn * ORBIT_SPIN + yaw + self.offset.x, pitch)
+            }
+            View::Follow | View::Drift => {
                 let bob = 2.0 * BOB * (self.clock * BOB_RATE * 0.5 * TAU).sin();
                 let pitch = (ORBIT_PITCH + bob + self.offset.y).clamp(-PITCH_LIMIT, PITCH_LIMIT);
                 (self.turn + self.offset.x, pitch)
@@ -426,7 +561,7 @@ impl Camera {
         };
 
         let turn = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(-pitch);
-        self.up = turn * Vec3::Y;
+        self.up = turn * Quat::from_rotation_z(self.roll) * Vec3::Y;
 
         if self.view.flies() {
             self.eye = self.travel;
@@ -435,6 +570,10 @@ impl Camera {
             return;
         }
 
+        let dolly = match self.view {
+            View::Tumble | View::Orbit | View::Funnel | View::Face => self.roam().2,
+            _ => 1.0,
+        };
         let distance = match self.view {
             View::Tumble => DISTANCE,
             View::Front => self.front.1,
@@ -444,8 +583,10 @@ impl Camera {
             View::Follow => FOLLOW_DISTANCE,
             View::Drift => DRIFT_DISTANCE,
             View::Near => NEAR_DISTANCE,
-            View::Inside | View::Fly => 0.0,
+            View::Face => FACE_DISTANCE,
+            View::Inside | View::Fly | View::Glide => 0.0,
         } * self.zoom
+            * dolly
             * if self.calm { CALM_DISTANCE } else { 1.0 };
         self.target = if self.view == View::Front {
             self.front.0
@@ -510,7 +651,7 @@ impl Camera {
 
     fn unblended_fov(&self) -> f32 {
         let fov_y = match self.view {
-            View::Inside | View::Fly => (INSIDE_FOV * self.zoom).min(2.0),
+            View::Inside | View::Fly | View::Glide => (INSIDE_FOV * self.zoom).min(2.0),
             View::Front if self.aspect > FRONT_WIDEST => {
                 2.0 * ((self.fov_y * 0.5).tan() * FRONT_WIDEST / self.aspect).atan()
             }
@@ -588,8 +729,8 @@ impl View {
             View::Follow => (0.5, 1.5),
             View::Drift => (0.5, 1.4),
             View::Wide => (0.5, 1.6),
-            View::Near => (0.5, 1.5),
-            View::Inside | View::Fly => (0.55, 1.6),
+            View::Near | View::Face => (0.5, 1.5),
+            View::Inside | View::Fly | View::Glide => (0.55, 1.6),
         }
     }
 }
@@ -647,7 +788,10 @@ mod tests {
         for _ in 0..60 * 30 {
             camera.update(&Drive::default(), DT);
             let distance = (camera.eye - camera.target).length();
-            assert!((distance - DISTANCE).abs() < 1e-4, "{distance}");
+            assert!(
+                (distance / DISTANCE - 1.0).abs() <= ROAM_DOLLY + 1e-4,
+                "{distance}"
+            );
         }
 
         assert!(

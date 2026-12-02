@@ -374,7 +374,8 @@ impl Scene {
         let look = self.theme.step(DT);
         self.render.set_look(&look);
         self.sim.set_look(&look);
-        self.camera.set_pace(self.sim.pace());
+        self.camera.set_pace(self.sim.volume());
+        self.camera.cue(self.sim.cue());
         self.camera.update(&drive, DT);
         self.sim.watch(self.camera.eye, self.camera.target);
         self.sim.touch(self.hand.update(&drive, &self.camera, DT));

@@ -20,9 +20,9 @@ const BLAST_SMOKE: f32 = 0.5;
 
 const BLAST_LUMP: f32 = 4.0;
 
-const CLOUD_REACH: f32 = 0.55;
+const CLOUD_REACH: f32 = 0.3;
 const CLOUD_LUMPS: f32 = 2.5;
-const CLOUD_LUMPY: f32 = 0.35;
+const CLOUD_LUMPY: f32 = 0.2;
 
 // A fission cluster's own smoke: a lumpy ball round its centre, `trails[e].y` cells across.
 fn cloud_at(e: u32, p: vec3<f32>) -> f32 {
@@ -104,7 +104,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
         if (params.seed.x > 2.5) {
             // Dust has no smoke of its own.
-            if (params.trails[e].x > 2.5) {
+            if (params.trails[e].x > 2.5 && params.trails[e].x < 3.5) {
                 continue;
             }
             let cloud = cloud_at(e, p);
@@ -138,6 +138,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let lump = textureSampleLevel(curl_noise, repeat, p / (8.0 * BLAST_LUMP) + vec3<f32>(0.37 * f32(b), 0.1 * params.time, 0.0), 0.0).xyz;
         let d = distance(p, params.blasts[b].xyz) / (fire.x * (0.75 + 0.35 * length(lump)));
         let w = exp(-d * d * d * d);
+
         if (w > 0.01) {
             heat = max(heat, fire.y * w);
             density = max(density, BLAST_SMOKE * min(fire.y, 1.0) * w);

@@ -238,9 +238,12 @@ impl Look {
             Mode::Head => HEAD_HUES,
             Mode::Ink => INK_HUES,
             Mode::Circuit => CIRCUIT_HUES,
-            Mode::Fission => FISSION_HUES,
+            Mode::Fission | Mode::Tendrils | Mode::Storm => FISSION_HUES,
+            Mode::Reef => CIRCUIT_HUES,
+            Mode::Swarm => RIBBON_HUES,
+            Mode::Mandala => RING_HUES,
         };
-        let chroma = if mode == Mode::Fission {
+        let chroma = if matches!(mode, Mode::Fission | Mode::Tendrils | Mode::Storm) {
             FISSION_CHROMA
         } else {
             1.0

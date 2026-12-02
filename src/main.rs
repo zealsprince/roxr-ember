@@ -43,6 +43,9 @@ const RATE: u32 = 60;
 /// Seconds between looks at whether the camera moved, so a drag isn't written every frame.
 const KEEP_EVERY: f32 = 1.0;
 
+/// Steps of nothing moving before drawing stops, so flashes and focus pulls finish easing first.
+const STILL_AFTER: u32 = 90;
+
 const REPORT: Duration = Duration::from_secs(10);
 
 const CALM_RESPONSE: f32 = 0.7;
@@ -113,11 +116,12 @@ fn run() -> Result<(), String> {
             ember.tally = Tally::new();
         }
 
-        let line = ember.frame()?;
-        stdout
-            .write_all(line.as_bytes())
-            .and_then(|_| stdout.flush())
-            .map_err(|e| format!("stdout: {e}"))?;
+        if let Some(line) = ember.frame()? {
+            stdout
+                .write_all(line.as_bytes())
+                .and_then(|_| stdout.flush())
+                .map_err(|e| format!("stdout: {e}"))?;
+        }
 
         if ember.n == 1 {
             let ms = |d: Duration| d.as_secs_f64() * 1e3;
@@ -162,6 +166,8 @@ struct Ember {
     host: Host,
     kept: Option<(std::path::PathBuf, Kept)>,
     since_kept: f32,
+    still: u32,
+    drawn: Option<(glam::Mat4, roxr_ember::theme::Look)>,
 
     freeze: Option<u64>,
     n: u64,
@@ -229,6 +235,8 @@ impl Ember {
             host,
             kept: None,
             since_kept: 0.0,
+            still: 0,
+            drawn: None,
             freeze: freeze_at(),
             n: 0,
             tally: Tally::new(),
@@ -380,17 +388,22 @@ impl Ember {
         );
     }
 
-    fn frame(&mut self) -> Result<String, String> {
+    /// The line announcing this step's frame, or none when nothing has moved for a while and rox can keep showing the last.
+    fn frame(&mut self) -> Result<Option<String>, String> {
         let dt = 1.0 / RATE as f32;
+        let mut told = false;
 
         if let Some(size) = self.wire.size() {
             self.resize(size);
+            told = true;
         }
         if let Some(values) = self.wire.settings() {
             self.take_settings(&values);
+            told = true;
         }
 
         let themes = self.wire.themes();
+        told |= themes.cover.is_some() || themes.palette.is_some();
         let mut new_track = false;
         if themes.cover.is_some() {
             new_track = self.covered;
@@ -466,7 +479,8 @@ impl Ember {
         let frozen = self.freeze.is_some_and(|at| self.n >= at);
         self.render.hold(frozen);
         if !frozen {
-            self.camera.set_pace(self.sim.pace());
+            self.camera.set_pace(self.sim.volume());
+            self.camera.cue(self.sim.cue());
             self.camera.update(&drive, dt);
             self.sim.watch(self.camera.eye, self.camera.target);
             self.sim.touch(self.hand.update(&drive, &self.camera, dt));
@@ -477,6 +491,22 @@ impl Ember {
             }
             self.keep_camera(dt);
         }
+
+        let view = self.camera.view_projection();
+        let unchanged = self
+            .drawn
+            .is_some_and(|(was, seen)| seen == look && was.abs_diff_eq(view, 1e-7));
+        let still =
+            !told && !frozen && unchanged && drive.pointer.is_none() && self.sim.pace() <= 0.0;
+        self.still = if still {
+            self.still.saturating_add(1)
+        } else {
+            0
+        };
+        if self.still > STILL_AFTER {
+            return Ok(None);
+        }
+        self.drawn = Some((view, look));
 
         let (n, (width, height)) = (self.n, self.size);
         let mut line = None;
@@ -534,7 +564,7 @@ impl Ember {
             self.spectrum.as_mut(),
         );
         self.fired = fired;
-        Ok(line)
+        Ok(Some(line))
     }
 }
 
@@ -1046,7 +1076,7 @@ mod tests {
 
                 let line = ember.frame().expect("a frame");
                 let slot = (n % 2) as u32;
-                assert_eq!(line, format!("f {n} {slot}\n"));
+                assert_eq!(line, Some(format!("f {n} {slot}\n")));
 
                 let (seq, width, height) = block.slot(slot);
                 assert_eq!(seq, 2 * n + 2);
@@ -1201,10 +1231,37 @@ mod tests {
         for n in 0..3u64 {
             assert_eq!(
                 ember.frame().expect("a frame"),
-                format!("f {n} {}\n", n % 2)
+                Some(format!("f {n} {}\n", n % 2))
             );
             assert_eq!(block.slot((n % 2) as u32), (2 * n + 2, 128, 64));
         }
         assert_eq!(announce_texture(3, ember.size, ember.resizes), "t 3\n");
+    }
+
+    #[test]
+    fn a_still_scene_stops_drawing_and_a_pointer_starts_it_again() {
+        let _turn = GPU.lock().unwrap_or_else(|e| e.into_inner());
+        let (gpu, _) = Gpu::new().expect("this test needs a GPU");
+        let block = Block::new(160, 96);
+
+        let mut hello = resizing_hello(160, 96, (160, 96));
+        hello.settings = serde_json::from_str(r#"{"mode":"row","camera_drift":false}"#).ok();
+        let mut ember = ember(&gpu, &block, &hello);
+
+        let mut drawn = 0;
+        let mut quiet = 0;
+        for _ in 0..600 {
+            match ember.frame().expect("a frame") {
+                Some(_) => drawn += 1,
+                None => quiet += 1,
+            }
+        }
+        assert!(drawn > STILL_AFTER as usize, "{drawn} drawn");
+        assert!(quiet > 100, "only {quiet} steps went undrawn with no music");
+
+        ember
+            .wire
+            .line(br#"{"pointer":{"kind":"move","x":0.5,"y":0.5}}"#);
+        assert!(ember.frame().expect("a frame").is_some());
     }
 }

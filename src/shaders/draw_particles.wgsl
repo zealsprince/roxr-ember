@@ -11,6 +11,28 @@ struct Particle {
 @group(0) @binding(3) var filtered: sampler;
 
 @group(0) @binding(4) var<storage, read> births: array<vec4<f32>>;
+@group(0) @binding(5) var smoke: texture_3d<f32>;
+
+const BEHIND_TAPS: u32 = 10u;
+const BEHIND_REACH: f32 = 0.5;
+
+// How much of a particle gets through the shaded smoke between it and the eye. Only scenes
+// whose smoke is shaded have smoke thick enough to hide anything, so the rest skip it.
+fn through_smoke(p: vec3<f32>) -> f32 {
+    if (params.smoke.x <= 0.0) {
+        return 1.0;
+    }
+    let to = params.eye.xyz - p;
+    let far = min(length(to), BEHIND_REACH);
+    let way = to / max(length(to), 1e-5);
+    let step = far / f32(BEHIND_TAPS);
+    var depth = 0.0;
+    for (var k = 0u; k < BEHIND_TAPS; k++) {
+        let q = wrapped(p + way * (step * (f32(k) + 0.5)));
+        depth += smoke_at(smoke, filtered, q).x;
+    }
+    return exp(-depth * step * params.shape.x * params.smoke.w);
+}
 
 const ROOT_REACH: f32 = 0.025;
 
@@ -122,6 +144,9 @@ const SHIMMER_RATE: f32 = 3.0;
 const STREAK_CAP: f32 = 0.008;
 const SPARK_CAP: f32 = 0.03;
 const MOTE_CAP: f32 = 0.015;
+const RAIN_CAP: f32 = 0.07;
+const RAIN_HUE: vec3<f32> = vec3<f32>(0.62, 0.7, 0.85);
+const RAIN_FLASH: f32 = 6.0;
 
 const NOWHERE: vec4<f32> = vec4<f32>(2.0, 2.0, 2.0, 1.0);
 
@@ -159,7 +184,7 @@ fn vs(@builtin(vertex_index) vertex: u32) -> Out {
     }
 
     var w = q.energy * fade_at(q.position) * params.particle.x * (1.0 - 0.6 * tail) * (1.0 + ROOT_GLOW * heat) * start * head.w;
-    w *= depth_weight(at.xyz);
+    w *= depth_weight(at.xyz) * through_smoke(at.xyz);
 
     if (params.change.y > 0.0 && age_at(vertex / 2u) > params.change.x) {
         w *= max(1.0 - params.change.x / params.change.y, 0.0);
@@ -262,7 +287,7 @@ fn vs_sparks(@builtin(vertex_index) vertex: u32) -> Out {
     out.clip = params.view_projection * vec4<f32>(at.xyz, 1.0);
     out.layers = layers_at(out.clip.w);
 
-    let w = q.energy * fade_at(q.position) * params.sparks.x * (1.0 - tail) * head.w * depth_weight(at.xyz);
+    let w = q.energy * fade_at(q.position) * params.sparks.x * (1.0 - tail) * head.w * depth_weight(at.xyz) * through_smoke(at.xyz);
     let ab = unpack2x16float(q.colour);
     var hue = ramp(params.sparks.z, ab);
     if (params.scene.y > 0.5) {
@@ -280,21 +305,27 @@ fn vs_motes(@builtin(vertex_index) vertex: u32) -> Out {
     let q = particles[i];
     let tail = f32(vertex % 2u);
 
-    let head = place(q, 0.0, params.motes.z, MOTE_CAP);
+    let rain = params.motes.w > 0.5;
+    let cap = select(MOTE_CAP, RAIN_CAP, rain);
+    let head = place(q, 0.0, params.motes.z, cap);
     if (head.w <= 0.0) {
         out.clip = NOWHERE;
         out.colour = vec4<f32>(0.0);
         return out;
     }
-    let at = place(q, tail, params.motes.z, MOTE_CAP);
+    let at = place(q, tail, params.motes.z, cap);
     out.clip = params.view_projection * vec4<f32>(at.xyz, 1.0);
     out.layers = layers_at(out.clip.w);
 
     let r = f32(pcg3(vec3<u32>(i, 3u, 9u)).x >> 8u) / 16777216.0;
     let twinkle = 0.5 + 0.5 * sin(params.eye.w * (2.0 + 5.0 * r) + r * 40.0);
-    let w = q.energy * fade_at(q.position) * params.motes.x * (0.3 + params.motes.y * twinkle * twinkle) * (1.0 - 0.7 * tail) * head.w;
+    let shine = select(0.3 + params.motes.y * twinkle * twinkle, 1.0 + RAIN_FLASH * params.bolt_from.w, rain);
+    let w = q.energy * fade_at(q.position) * params.motes.x * shine * (1.0 - 0.7 * tail) * head.w * through_smoke(at.xyz);
     let l = textureSampleLevel(light, filtered, q.position + 0.5, 0.0).rgb;
-    let hue = mix(vec3<f32>(0.9, 0.86, 0.8), l / max(max(l.r, max(l.g, l.b)), 1e-3), 0.65);
+    var hue = mix(vec3<f32>(0.9, 0.86, 0.8), l / max(max(l.r, max(l.g, l.b)), 1e-3), 0.65);
+    if (rain) {
+        hue = RAIN_HUE;
+    }
     out.colour = vec4<f32>(hue * w, w);
     return out;
 }

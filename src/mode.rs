@@ -18,6 +18,11 @@ pub enum Mode {
     Head,
     Circuit,
     Fission,
+    Tendrils,
+    Storm,
+    Reef,
+    Swarm,
+    Mandala,
     Ink,
 }
 
@@ -78,10 +83,12 @@ pub enum View {
     Inside,
     Near,
     Fly,
+    Glide,
+    Face,
 }
 
 impl View {
-    pub const ALL: [View; 10] = [
+    pub const ALL: [View; 12] = [
         View::Tumble,
         View::Front,
         View::Orbit,
@@ -92,6 +99,8 @@ impl View {
         View::Inside,
         View::Near,
         View::Fly,
+        View::Glide,
+        View::Face,
     ];
 
     pub fn name(self) -> &'static str {
@@ -106,12 +115,14 @@ impl View {
             View::Inside => "inside",
             View::Near => "near",
             View::Fly => "fly",
+            View::Glide => "glide",
+            View::Face => "face",
         }
     }
 
     /// A view from inside a space that wraps, travelling through it.
     pub fn flies(self) -> bool {
-        matches!(self, View::Inside | View::Fly)
+        matches!(self, View::Inside | View::Fly | View::Glide)
     }
 
     pub(crate) fn index(self) -> usize {
@@ -171,7 +182,7 @@ const INK_REACH: f32 = 0.33;
 const INK_SKEW: f32 = 1.1;
 
 impl Mode {
-    pub const ALL: [Mode; 9] = [
+    pub const ALL: [Mode; 14] = [
         Mode::Jets,
         Mode::Row,
         Mode::Vortex,
@@ -180,6 +191,11 @@ impl Mode {
         Mode::Ribbons,
         Mode::Circuit,
         Mode::Fission,
+        Mode::Tendrils,
+        Mode::Storm,
+        Mode::Reef,
+        Mode::Swarm,
+        Mode::Mandala,
         Mode::Ink,
     ];
 
@@ -193,6 +209,11 @@ impl Mode {
             Mode::Head => "head",
             Mode::Circuit => "circuit",
             Mode::Fission => "fission",
+            Mode::Tendrils => "tendrils",
+            Mode::Storm => "storm",
+            Mode::Reef => "reef",
+            Mode::Swarm => "swarm",
+            Mode::Mandala => "mandala",
             Mode::Ink => "ink",
         }
     }
@@ -227,7 +248,9 @@ impl Mode {
             Mode::Rings => 6,
             Mode::Head => 8,
             Mode::Ink => 6,
-            Mode::Circuit | Mode::Fission => 12,
+            Mode::Circuit | Mode::Fission | Mode::Tendrils | Mode::Storm | Mode::Reef => 12,
+            Mode::Swarm => crate::swarm::LEADERS,
+            Mode::Mandala => crate::mandala::LAYERS,
         }
     }
 
@@ -236,7 +259,11 @@ impl Mode {
             Mode::Rings => 2 * self.jets(),
             Mode::Head => HEAD_RINGS * self.jets(),
             Mode::Circuit => crate::circuit::SLOTS,
-            Mode::Fission => crate::fission::SLOTS,
+            Mode::Fission | Mode::Storm => crate::fission::SLOTS,
+            Mode::Tendrils => crate::tendrils::SLOTS,
+            Mode::Reef => crate::reef::SLOTS,
+            Mode::Swarm => crate::swarm::SLOTS,
+            Mode::Mandala => crate::mandala::SLOTS,
             _ => self.jets(),
         }
     }
@@ -251,7 +278,12 @@ impl Mode {
             | Mode::Head
             | Mode::Ink
             | Mode::Circuit
-            | Mode::Fission => 0.0,
+            | Mode::Fission
+            | Mode::Tendrils
+            | Mode::Storm
+            | Mode::Reef
+            | Mode::Swarm
+            | Mode::Mandala => 0.0,
         }
     }
 
@@ -279,7 +311,10 @@ impl Mode {
             Mode::Rings => View::Orbit,
             Mode::Head => View::Follow,
             Mode::Circuit => View::Inside,
-            Mode::Fission => View::Fly,
+            Mode::Fission | Mode::Tendrils | Mode::Storm => View::Fly,
+            Mode::Reef => View::Glide,
+            Mode::Swarm => View::Follow,
+            Mode::Mandala => View::Face,
         }
     }
 
@@ -306,7 +341,18 @@ impl Mode {
                 Mode::Rings => ring_place(i, slices, moment),
                 Mode::Head => head_place(i, slices, moment),
                 Mode::Ink => ink_place(i, slices, moment),
-                Mode::Circuit | Mode::Fission => tip_place(i, moment),
+                Mode::Circuit | Mode::Fission | Mode::Tendrils | Mode::Storm | Mode::Reef => {
+                    tip_place(i, moment)
+                }
+                Mode::Swarm => Place {
+                    at: (i as f32 + 0.5) / slices as f32,
+                    ..tip_place(i, moment)
+                },
+                Mode::Mandala if i < slices => Place {
+                    at: (i as f32 + 0.5) / slices as f32,
+                    ..tip_place(i, moment)
+                },
+                Mode::Mandala => tip_place(i, moment),
             })
             .collect()
     }
@@ -367,7 +413,16 @@ impl Mode {
                 }
             }
 
-            Mode::Jets | Mode::Row | Mode::Ink | Mode::Circuit | Mode::Fission => place,
+            Mode::Jets
+            | Mode::Row
+            | Mode::Ink
+            | Mode::Circuit
+            | Mode::Fission
+            | Mode::Tendrils
+            | Mode::Storm
+            | Mode::Reef
+            | Mode::Swarm
+            | Mode::Mandala => place,
         }
     }
 }
@@ -688,7 +743,7 @@ mod tests {
         assert_eq!(Mode::from_name("bars"), None);
         assert_eq!(
             Mode::names(),
-            "jets|row|vortex|rings|head|ribbons|circuit|fission|ink"
+            "jets|row|vortex|rings|head|ribbons|circuit|fission|tendrils|storm|reef|swarm|mandala|ink"
         );
     }
 

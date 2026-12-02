@@ -11,6 +11,10 @@ const FOCUS_REACH: f32 = 0.05;
 
 const FOCUS_LIGHT: f32 = 0.8;
 
+const BOLT_REACH: f32 = 0.06;
+const BOLT_LIGHT: f32 = 3.0;
+const BOLT_TINT: vec3<f32> = vec3<f32>(0.8, 0.86, 1.0);
+
 const SHADOW_STEP: f32 = 0.0125;
 const SHADOW_STEPS: u32 = 64u;
 
@@ -33,6 +37,15 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let e = params.emitters[i];
         let d = distance(p, e.xyz) / VENT_REACH;
         vent += params.colours[i].rgb * e.w / (1.0 + d * d);
+    }
+
+    if (params.bolt_from.w > 0.0) {
+        // A bolt lights the smoke round its whole length, not only where it struck.
+        let a = params.bolt_from.xyz;
+        let span = params.bolt_to.xyz - a;
+        let t = clamp(dot(p - a, span) / max(dot(span, span), 1e-6), 0.0, 1.0);
+        let d = distance(p, a + span * t) / BOLT_REACH;
+        vent += BOLT_TINT * (params.bolt_from.w * BOLT_LIGHT / (1.0 + d * d));
     }
 
     if (params.glow.w > 0.0) {

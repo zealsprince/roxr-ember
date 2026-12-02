@@ -24,7 +24,10 @@ fn born(i: u32) -> Particle {
     let t2 = cross(axis, t1);
 
     var position: vec3<f32>;
-    if (params.motes.w > 0.5) {
+    if (params.motes.w > 1.5) {
+        // Snow through a space that wraps, with no middle to gather round.
+        position = (random3(vec3<u32>(i, params.frame, 0x5a0du)) - 0.5) * 0.98;
+    } else if (params.motes.w > 0.5) {
         let angle = 6.2831853 * r.x;
         let radius = params.motes.z * (0.75 + 0.25 * r.y);
         position = (t1 * cos(angle) + t2 * sin(angle)) * radius + axis * (r.z - 0.5) * 0.12;
@@ -62,6 +65,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let heart = select(-params.swirl_axis.xyz * params.drain.z / n, vec3<f32>(0.0), params.radius > 0.0);
     let towards = heart - q.position;
     var fall = towards / max(length(towards), 1e-4) * params.motes.y;
+    if (params.motes.w > 1.5) {
+        fall = vec3<f32>(0.0, -params.motes.y, 0.0);
+    }
 
     if (params.radius <= 0.0) {
         fall *= 1.0 + MOTE_SINK * drained(q.position * n);
@@ -69,7 +75,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let gas = textureSampleLevel(velocity_in, trilinear, q.position + 0.5, 0.0).xyz / n;
     let v = mix(q.velocity, gas, 1.0 - exp(-MOTE_GRIP * dt));
-    let position = q.position + (v + fall) * dt;
+    var position = q.position + (v + fall) * dt;
+    if (params.motes.w > 1.5) {
+        position = wrapped(position);
+    }
 
     let own = 0.4 + 0.6 * random3(vec3<u32>(i, 7u, 0x11u)).x;
     var energy = min(q.energy + MOTE_BIRTH * own * dt, own);

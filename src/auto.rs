@@ -32,12 +32,17 @@ const DROP_DIP: f32 = 0.03;
 
 const DROP_EASE: f32 = 0.25;
 
-const ENERGY: [(Mode, f32); 9] = [
+const ENERGY: [(Mode, f32); 14] = [
     (Mode::Rings, 0.15),
+    (Mode::Reef, 0.18),
     (Mode::Ink, 0.2),
+    (Mode::Mandala, 0.3),
     (Mode::Fission, 0.35),
+    (Mode::Tendrils, 0.45),
     (Mode::Ribbons, 0.5),
+    (Mode::Storm, 0.55),
     (Mode::Head, 0.6),
+    (Mode::Swarm, 0.65),
     (Mode::Circuit, 0.7),
     (Mode::Row, 0.75),
     (Mode::Vortex, 0.8),
@@ -729,7 +734,8 @@ mod tests {
         };
         let mut track = 0;
         let mut t = 0.0;
-        while t < 1200.0 {
+        // About two minutes of music a scene, as it was when there were nine.
+        while t < 133.0 * ENERGY.len() as f32 {
             let dt = 1.0 / 120.0 + random() * (1.0 / 30.0 - 1.0 / 120.0);
             t += dt;
             let now = (t / 60.0) as u32;

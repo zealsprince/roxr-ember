@@ -47,6 +47,8 @@ struct Params {
     bands: array<vec4<f32>, 64>,
     smoke: vec4<f32>,
     smoke_light: vec4<f32>,
+    bolt_from: vec4<f32>,
+    bolt_to: vec4<f32>,
 }
 
 const KNEE: f32 = 0.6;

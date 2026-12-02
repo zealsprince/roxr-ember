@@ -46,6 +46,11 @@
             { "value": "ribbons", "label": "Ribbons" },
             { "value": "circuit", "label": "Circuit" },
             { "value": "fission", "label": "Fission" },
+            { "value": "tendrils", "label": "Tendrils" },
+            { "value": "storm", "label": "Storm" },
+            { "value": "reef", "label": "Reef" },
+            { "value": "swarm", "label": "Swarm" },
+            { "value": "mandala", "label": "Mandala" },
             { "value": "ink", "label": "Ink" }
           ],
           "default": "auto",

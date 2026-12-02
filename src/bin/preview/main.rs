@@ -28,7 +28,7 @@ const USAGE: &str = "usage: roxr-ember-preview [FILE] [--mute] [--no-audio-devic
        roxr-ember-preview FILE --row SECONDS
 LOOK:  [--cover IMAGE | --no-cover] [--palette #ACCENT,#HIGHLIGHT[,#BACKGROUND][@SECONDS]]... [--colours cover|palette|own]
        [--mode MODE] [--no-beat] [--no-spectrum] [--reduce peak|mean] [--set KEY=VALUE[@SECONDS]]...
-MODE:  jets|row|vortex|rings|head|ribbons|circuit|fission|ink
+MODE:  jets|row|vortex|rings|head|ribbons|circuit|fission|tendrils|storm|reef|swarm|mandala|ink
 KEY:   mode (auto or a MODE), colours (cover, palette, own), colour_range (faithful, wide),
        ground (theme, dark), wild (music, calm, even, wild), music_clock (0 to 100),
        trail_colour (note, band), trail_length (0 to 100), pulse (0 to 100), sparks (0 to 100),

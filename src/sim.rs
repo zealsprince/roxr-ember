@@ -7,14 +7,18 @@ use crate::circuit::Circuit;
 use crate::clock::Clock;
 use crate::drive::Drive;
 use crate::fields::{Fields, MOTES, N, PARTICLES, SPARKS, SPHERE_RADIUS, Volume};
-use crate::fission::Fission;
+use crate::fission::{Fission, STORM};
 use crate::glow::{Bands, Glow, Hits};
 use crate::gpu::Gpu;
 use crate::hand::Touch;
 use crate::head::Head;
+use crate::mandala::Mandala;
 use crate::mode::{
     MAX_EMITTERS, MAX_JETS, Mode, Moment, RIBBON_ROOT, RIBBONS, ROW_FLOOR, ROW_SOURCE,
 };
+use crate::reef::Reef;
+use crate::swarm::Swarm;
+use crate::tendrils::{Strand, Tendrils};
 use crate::theme::{Look, TrailColour, oklab};
 
 const CURL_N: u32 = 64;
@@ -454,6 +458,97 @@ pub fn tuning_for(mode: Mode, base: Tuning) -> Tuning {
             ..still(base)
         },
 
+        Mode::Tendrils => Tuning {
+            jet_width: 0.008,
+            jet_heat: 0.0,
+            jet_smoke: 0.0,
+            cooling: 1.6,
+            // Its pops throw sparks, not smoke: what the blast fire leaves is gone within a frame or two.
+            density_decay: 12.0,
+            flare_reach: 1.5,
+            high_flare_reach: 0.4,
+            particle_drag: 0.1,
+            turbulence: 0.4,
+            confinement: 1.0,
+            velocity_decay: 0.9,
+            particle_decay: 0.02,
+            lifetime: 2880,
+            fade: (0.9, 1.0),
+            particle_fade: 0.0,
+            wrap: true,
+            glow: Some(TENDRIL_GLOW),
+            idle: 0.4,
+            ..still(base)
+        },
+
+        Mode::Mandala => Tuning {
+            jet_width: 0.01,
+            jet_heat: 0.0,
+            jet_smoke: 0.0,
+            cooling: 1.6,
+            density_decay: 0.5,
+            particle_decay: 0.0,
+            lifetime: 360,
+            fade: (0.45, 0.5),
+            idle: 0.4,
+            ..still(base)
+        },
+
+        Mode::Swarm => Tuning {
+            jet_width: 0.01,
+            jet_heat: 0.0,
+            jet_smoke: 0.0,
+            cooling: 1.6,
+            density_decay: 0.5,
+            particle_decay: 0.08,
+            lifetime: 720,
+            fade: (0.45, 0.5),
+            idle: 0.5,
+            ..still(base)
+        },
+
+        Mode::Reef => Tuning {
+            jet_width: 0.008,
+            jet_heat: 0.0,
+            jet_smoke: 0.0,
+            cooling: 1.6,
+            density_decay: 0.3,
+            particle_decay: 0.005,
+            lifetime: 2880,
+            fade: (0.9, 1.0),
+            particle_fade: 0.0,
+            wrap: true,
+            glow: Some(REEF_GLOW),
+            idle: 0.5,
+            mote_fall: 0.008,
+            ..still(base)
+        },
+
+        Mode::Storm => Tuning {
+            jet_width: 0.01,
+            jet_heat: 0.5,
+            jet_smoke: 0.7,
+            cooling: 1.2,
+            density_decay: 0.18,
+            flare_reach: 1.5,
+            high_flare_reach: 0.4,
+            particle_drag: 0.1,
+            turbulence: 1.2,
+            high_turbulence: 0.5,
+            kick_turbulence: 1.0,
+            turbulence_scale: 0.2,
+            turbulence_rate: 0.12,
+            confinement: 2.5,
+            velocity_decay: 0.8,
+            particle_decay: 0.1,
+            lifetime: 900,
+            fade: (0.9, 1.0),
+            particle_fade: 0.0,
+            wrap: true,
+            mote_fall: 0.6,
+            ..still(base)
+        },
+
         Mode::Ink => Tuning {
             jet_width: 0.05,
             jet_depth: 0.06,
@@ -547,6 +642,20 @@ const HEAD_SWELL: f32 = 0.8;
 const HEAD_FLARE: f32 = 0.8;
 
 const HEAD_IDLE: f32 = 0.45;
+
+/// The newest big blast, for the camera to play to: focus on it, surge towards it, slow down for it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cue {
+    pub point: Vec3,
+    pub age: f32,
+    pub strength: f32,
+}
+
+const CUE_LIFE: f32 = 2.0;
+
+/// How far a big blast slows the simulation's clock, and how fast it comes back.
+const SLOW_DEPTH: f32 = 0.6;
+const SLOW_FALL: f32 = 0.6;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Focus {
@@ -658,6 +767,7 @@ struct Params {
     clock: [f32; 4],
     burst: [f32; 4],
     spark_shape: [f32; 4],
+    bolt: [f32; 4],
 }
 
 const STAGES: [&str; 9] = [
@@ -708,6 +818,7 @@ pub struct Sim {
 
     time: f64,
     clock: Clock,
+    volume: f32,
     ring: f32,
     advanced: bool,
     lay: f32,
@@ -749,6 +860,12 @@ pub struct Sim {
     lines: [f32; MAX_EMITTERS],
     circuit: Circuit,
     fission: Fission,
+    tendrils: Tendrils,
+    storm: Fission,
+    reef: Reef,
+    swarm: Swarm,
+    mandala: Mandala,
+    bolt_now: Option<(Vec3, Vec3)>,
     calm: bool,
     rested: f32,
     hits: Hits,
@@ -769,6 +886,12 @@ struct Seed {
     birth: Option<f32>,
     share: Option<f32>,
     laying: f32,
+    /// A splat kind this emitter's particles take whatever the scene seeds, or 0 for the scene's.
+    kind: f32,
+    /// A fade of its own a second, for particles that move with a shape and mustn't smear behind it.
+    fade: f32,
+    /// How much brighter than the scene's other particles this emitter's are.
+    bright: f32,
 }
 
 impl Default for Seed {
@@ -781,6 +904,9 @@ impl Default for Seed {
             birth: None,
             share: None,
             laying: 0.0,
+            kind: 0.0,
+            fade: 0.0,
+            bright: 1.0,
         }
     }
 }
@@ -887,6 +1013,7 @@ impl Sim {
             timer,
             time: 0.0,
             clock: Clock::default(),
+            volume: 0.0,
             ring: 0.0,
             advanced: true,
             lay: 0.0,
@@ -925,6 +1052,12 @@ impl Sim {
             lines: [0.0; MAX_EMITTERS],
             circuit: Circuit::default(),
             fission: Fission::default(),
+            tendrils: Tendrils::default(),
+            storm: Fission::with(STORM),
+            reef: Reef::default(),
+            swarm: Swarm::default(),
+            mandala: Mandala::default(),
+            bolt_now: None,
             calm: false,
             rested: 0.0,
             hits: Hits::default(),
@@ -957,8 +1090,11 @@ impl Sim {
     /// Where the camera is and what it looks at, so the fission can pop what's in view.
     pub fn watch(&mut self, eye: Vec3, target: Vec3) {
         if eye.is_finite() && target.is_finite() {
-            self.fission
-                .watch(eye, (target - eye).normalize_or(Vec3::NEG_Z));
+            let forward = (target - eye).normalize_or(Vec3::NEG_Z);
+            self.fission.watch(eye, forward);
+            self.tendrils.watch(eye, forward);
+            self.storm.watch(eye, forward);
+            self.reef.watch(eye, forward);
         }
     }
 
@@ -984,16 +1120,52 @@ impl Sim {
         self.clock.set_hold(hold);
     }
 
-    pub fn blast_flash(&self) -> f32 {
-        if self.mode == Mode::Fission {
-            self.fission.blasts().fresh()
-        } else {
-            0.0
+    /// The scene's own blasts, for the scenes that have them.
+    fn scene_blasts(&self) -> Option<&crate::blasts::Blasts> {
+        match self.mode {
+            Mode::Fission => Some(self.fission.blasts()),
+            Mode::Tendrils => Some(self.tendrils.blasts()),
+            Mode::Storm => Some(self.storm.blasts()),
+            _ => None,
         }
+    }
+
+    pub fn cue(&self) -> Option<Cue> {
+        self.scene_blasts()?
+            .blasts()
+            .iter()
+            .rev()
+            .find(|b| !b.beat)
+            .filter(|b| b.age < CUE_LIFE)
+            .map(|b| Cue {
+                point: b.centre,
+                age: b.age,
+                strength: b.strength.min(1.2),
+            })
+    }
+
+    fn slowed(&self) -> f32 {
+        self.cue().map_or(1.0, |cue| {
+            1.0 - SLOW_DEPTH * cue.strength.min(1.0) * (-cue.age / SLOW_FALL).exp()
+        })
+    }
+
+    /// This step's bolt of lightning, from where to where, if one was thrown.
+    pub fn bolt(&self) -> Option<(Vec3, Vec3)> {
+        self.bolt_now
+    }
+
+    pub fn blast_flash(&self) -> f32 {
+        self.scene_blasts().map_or(0.0, |blasts| blasts.fresh())
     }
 
     pub fn pace(&self) -> f32 {
         self.clock.pace()
+    }
+
+    /// How loud the track is now, 0 to 1, for a camera that moves with the music.
+    pub fn volume(&self) -> f32 {
+        self.volume
     }
 
     pub fn axis(&self) -> Vec3 {
@@ -1152,7 +1324,7 @@ impl Sim {
         let drive = clean(drive);
 
         let pace = self.listen(&drive, wall);
-        let dt = wall * pace;
+        let dt = wall * pace * self.slowed();
         self.time += f64::from(dt);
         self.lay += dt;
 
@@ -1510,10 +1682,20 @@ impl Sim {
         let open = drive.open.clamp(0.0, 1.0);
         let heard = crate::clock::Heard {
             going: self.going(),
-            open,
             hit: struck.max(kicked).max(high_kicked) * (0.3 + 0.7 * open),
             level: drive.heard.loudness,
         };
+
+        // The camera's pace is the track's loudness as it plays, with only enough smoothing to hide jitter.
+        let stopped = drive.playing == Some(false);
+        let loud = drive.heard.loudness;
+        let goal = if stopped || !loud.is_finite() {
+            0.0
+        } else {
+            ((loud - VOLUME.0) / (VOLUME.1 - VOLUME.0)).clamp(0.0, 1.0)
+        };
+        self.volume += (goal - self.volume) * (1.0 - (-wall / VOLUME_EASE).exp());
+
         self.clock.advance(&heard, wall)
     }
 
@@ -1531,6 +1713,7 @@ impl Sim {
         self.spark_life = (self.spark_life - dt).max(0.0);
         self.spark_count = 0;
         self.burst_sparks = 0;
+        self.bolt_now = None;
 
         if kicked > 0.0 {
             self.fired += 1;
@@ -1591,7 +1774,15 @@ impl Sim {
             let idle = tuning.idle * breath * drive.open * self.going();
 
             let mut band = drive.energy(place.at) * (1.0 - LEVEL_SHARE + LEVEL_SHARE * drive.level);
-            if matches!(self.mode, Mode::Ribbons | Mode::Circuit | Mode::Fission) {
+            if matches!(
+                self.mode,
+                Mode::Ribbons
+                    | Mode::Circuit
+                    | Mode::Fission
+                    | Mode::Tendrils
+                    | Mode::Storm
+                    | Mode::Reef
+            ) {
                 let eased = &mut self.lines[i];
                 *eased += (band - *eased) * (1.0 - (-dt / LINE_EASE).exp());
                 band = *eased;
@@ -1777,7 +1968,7 @@ impl Sim {
                             0.0
                         }),
                         laying: laid(tip.last, tip.position) * CIRCUIT_LINES,
-                        birth: None,
+                        ..Seed::default()
                     });
                 }
             }
@@ -1793,36 +1984,247 @@ impl Sim {
                 };
 
                 self.fission.advance(&hearing, lay, wall);
+                self.throw_burst(self.fission.blasts().fresh());
+                let splats = self.fission.splats();
+                self.splat_seeds(moment, &splats);
+            }
 
-                let fresh = self.fission.blasts().fresh();
-                if fresh > 0.0 && self.sparks > 0.0 {
+            Mode::Storm => {
+                let hearing = crate::fission::Hearing {
+                    energy,
+                    open: drive.open,
+                    kick: kicked,
+                    high: high_kicked,
+                    playing: self.rest < 0.5,
+                    calm: self.calm,
+                };
+                self.storm.advance(&hearing, lay, wall);
+                if let Some(bolt) = self.storm.bolt() {
                     let spare = SPARKS - self.spark_count;
-                    self.burst_sparks = ((FISSION_BURST * self.sparks * fresh) as u32).min(spare);
+                    self.burst_sparks = ((STORM_BOLT * self.sparks.max(0.5)) as u32).min(spare);
                     self.spark_count += self.burst_sparks;
                     self.spark_life = SPARK_LIFE;
+                    self.bolt_now = Some(bolt);
                 }
+                let splats = self.storm.splats();
+                self.splat_seeds(moment, &splats);
+            }
 
-                for (i, splat) in self.fission.splats().into_iter().enumerate() {
-                    moment.tips[i] = splat.centre;
-                    moment.tip_headings[i] = splat.axis;
-                    moment.tip_at[i] = splat.at;
+            Mode::Tendrils => {
+                let hearing = crate::tendrils::Hearing {
+                    energy,
+                    open: drive.open,
+                    kick: kicked,
+                    high: high_kicked,
+                    playing: self.rest < 0.5,
+                    calm: self.calm,
+                };
+                if lay > 0.0 {
+                    self.tendrils.advance(&hearing, lay, wall);
+                }
+                self.throw_burst(self.tendrils.blasts().fresh());
+                let strands = self.tendrils.strands();
+                self.strand_seeds(moment, &strands, TENDRIL_LINES, TENDRIL_HALF);
+            }
 
+            Mode::Mandala => {
+                let hearing = crate::mandala::Hearing {
+                    energy,
+                    level: drive.level,
+                    kick: kicked,
+                    playing: self.rest < 0.5,
+                    calm: self.calm,
+                };
+                self.mandala.advance(&hearing, lay, wall);
+                let facing = crate::mandala::FACING;
+                for (i, part) in self.mandala.parts().into_iter().enumerate() {
+                    moment.tips[i] = Vec3::ZERO;
+                    moment.tip_headings[i] = facing;
+                    let seed = match part {
+                        crate::mandala::Part::Petals {
+                            radius,
+                            count,
+                            length,
+                            width,
+                            curl,
+                            phase,
+                            spin,
+                            at,
+                            weight,
+                        } => {
+                            moment.tip_at[i] = at;
+                            Seed {
+                                trail: [
+                                    crate::fission::Kind::Petals.index(),
+                                    radius * cells,
+                                    count,
+                                    phase,
+                                ],
+                                side: facing.extend(spin).to_array(),
+                                bend: [length, width, curl, 0.0],
+                                share: Some(weight),
+                                kind: crate::fission::Kind::Petals.index(),
+                                fade: MANDALA_FADE,
+                                ..Seed::default()
+                            }
+                        }
+                        crate::mandala::Part::Ripple { radius, at, weight } => {
+                            moment.tip_at[i] = at;
+                            Seed {
+                                trail: [
+                                    crate::fission::Kind::Ripple.index(),
+                                    radius * cells,
+                                    0.0,
+                                    0.0,
+                                ],
+                                side: facing.extend(0.0).to_array(),
+                                share: Some(weight),
+                                kind: crate::fission::Kind::Ripple.index(),
+                                fade: MANDALA_FADE,
+                                ..Seed::default()
+                            }
+                        }
+                    };
+                    self.seeds.push(seed);
+                }
+            }
+
+            Mode::Swarm => {
+                let hearing = crate::swarm::Hearing {
+                    energy,
+                    kick: kicked,
+                    high: high_kicked,
+                    playing: self.rest < 0.5,
+                    calm: self.calm,
+                };
+                self.swarm.advance(&hearing, lay, wall);
+                for (i, leader) in self.swarm.leaders().into_iter().enumerate() {
+                    moment.tips[i] = leader.position;
+                    moment.tip_headings[i] = leader.heading;
+                    moment.tip_at[i] = leader.at;
                     self.seeds.push(Seed {
-                        trail: [
-                            splat.kind.index(),
-                            splat.size * cells,
-                            (splat.seed & 0x00ff_ffff) as f32,
-                            0.0,
-                        ],
-                        side: splat.axis.extend(0.0).to_array(),
-                        gain: 1.0 + FISSION_BIRTH * splat.boost,
-                        share: Some(splat.weight),
+                        trail: [leader.burst, 0.0, 0.0, 0.0],
+                        share: Some(1.0),
                         ..Seed::default()
                     });
                 }
             }
 
+            Mode::Reef => {
+                let hearing = crate::reef::Hearing {
+                    energy,
+                    kick: kicked,
+                    high: high_kicked,
+                    playing: self.rest < 0.5,
+                    calm: self.calm,
+                };
+                if lay > 0.0 {
+                    self.reef.advance(&hearing, lay, wall);
+                }
+                let strands = self.reef.strands();
+                self.strand_seeds(moment, &strands, REEF_LINES, REEF_HALF);
+
+                for (j, jelly) in self.reef.jellies().into_iter().enumerate() {
+                    let kinds = if jelly.school {
+                        [Some(crate::fission::Kind::Fish), None]
+                    } else {
+                        [
+                            Some(crate::fission::Kind::Bell),
+                            Some(crate::fission::Kind::Hang),
+                        ]
+                    };
+                    for (n, kind) in kinds.into_iter().enumerate() {
+                        let i = crate::reef::TIPS + 2 * j + n;
+                        moment.tips[i] = jelly.centre;
+                        moment.tip_headings[i] = jelly.axis;
+                        moment.tip_at[i] = jelly.at;
+                        let Some(kind) = kind else {
+                            self.seeds.push(Seed {
+                                share: Some(0.0),
+                                ..Seed::default()
+                            });
+                            continue;
+                        };
+                        let count = if jelly.school {
+                            crate::reef::SCHOOL_FISH
+                        } else {
+                            0.0
+                        };
+                        self.seeds.push(Seed {
+                            trail: [
+                                kind.index(),
+                                jelly.size * cells,
+                                (jelly.seed & 0x00ff_ffff) as f32,
+                                count,
+                            ],
+                            side: jelly
+                                .axis
+                                .extend(if jelly.school { 0.0 } else { JELLY_SPIN })
+                                .to_array(),
+                            bend: jelly.velocity.extend(0.0).to_array(),
+                            share: Some(JELLY_SHARE[n]),
+                            kind: kind.index(),
+                            fade: JELLY_FADE,
+                            bright: CREATURE_BRIGHT,
+                            ..Seed::default()
+                        });
+                    }
+                }
+            }
+
             _ => {}
+        }
+    }
+
+    /// Seeds for tips laying strands behind them, Tendrils' and Reef's.
+    fn strand_seeds(&mut self, moment: &mut Moment, strands: &[Strand], lines: f32, half: f32) {
+        let cells = N as f32;
+        for (i, strand) in strands.iter().enumerate() {
+            moment.tips[i] = strand.position;
+            moment.tip_headings[i] = strand.heading;
+            moment.tip_at[i] = strand.at;
+
+            let stretch = laid(strand.last, strand.position);
+            self.seeds.push(Seed {
+                trail: (strand.last * cells).extend(lines).to_array(),
+                side: strand.side.extend(half * cells).to_array(),
+                share: Some(stretch),
+                laying: stretch * lines,
+                ..Seed::default()
+            });
+        }
+    }
+
+    /// Seeds for clusters of splats, Fission's and the scenes that borrow its clusters.
+    fn splat_seeds(&mut self, moment: &mut Moment, splats: &[crate::fission::Splat]) {
+        let cells = N as f32;
+        for (i, splat) in splats.iter().enumerate() {
+            moment.tips[i] = splat.centre;
+            moment.tip_headings[i] = splat.axis;
+            moment.tip_at[i] = splat.at;
+
+            self.seeds.push(Seed {
+                trail: [
+                    splat.kind.index(),
+                    splat.size * cells,
+                    (splat.seed & 0x00ff_ffff) as f32,
+                    0.0,
+                ],
+                side: splat.axis.extend(0.0).to_array(),
+                gain: 1.0 + FISSION_BIRTH * splat.boost,
+                share: Some(splat.weight),
+                ..Seed::default()
+            });
+        }
+    }
+
+    /// Sparks out every way from a blast that just went off.
+    fn throw_burst(&mut self, fresh: f32) {
+        if fresh > 0.0 && self.sparks > 0.0 {
+            let spare = SPARKS - self.spark_count;
+            self.burst_sparks = ((FISSION_BURST * self.sparks * fresh) as u32).min(spare);
+            self.spark_count += self.burst_sparks;
+            self.spark_life = SPARK_LIFE;
         }
     }
 
@@ -1853,7 +2255,17 @@ impl Sim {
             | Mode::Ribbons
             | Mode::Ink
             | Mode::Circuit
-            | Mode::Fission => None,
+            | Mode::Fission
+            | Mode::Tendrils
+            | Mode::Storm
+            | Mode::Reef
+            | Mode::Mandala => None,
+            Mode::Swarm => Some(Focus {
+                centre: self.swarm.middle(),
+                radius: 0.0,
+                colour,
+                strength: 0.0,
+            }),
         }
     }
 
@@ -1874,7 +2286,8 @@ impl Sim {
             .map_or(0, |(i, _)| i);
         self.waves[faintest] = (0.0, strength * share);
 
-        if self.sparks > 0.0 {
+        // Storm's bolts and Reef's water carry no sparks of their own on a kick.
+        if self.sparks > 0.0 && !matches!(self.mode, Mode::Storm | Mode::Reef) {
             let spare = SPARKS - self.spark_count;
             let burst =
                 SPARK_BURST * self.sparks * strength * if share < 1.0 { HIGH_SPARKS } else { 1.0 };
@@ -1937,6 +2350,11 @@ impl Sim {
                 shares[i] / room.max(1e-6),
             ];
             extras[i] = [0.0, emitter.glow, 0.0, 0.0];
+            if let Some(seed) = self.seeds.get(i) {
+                extras[i][1] *= seed.bright;
+                extras[i][2] = seed.kind;
+                extras[i][3] = seed.fade;
+            }
             shapes[i] = [shape.note, shape.gust, shape.clock as f32, 0.0];
             if let Some(seed) = self.seeds.get(i) {
                 trails[i] = seed.trail;
@@ -1964,11 +2382,9 @@ impl Sim {
 
         let mut blasts = [[0.0; 4]; crate::blasts::MOST];
         let mut blast_fire = [[0.0; 4]; crate::blasts::MOST];
-        let live = if self.mode == Mode::Fission {
-            self.fission.blasts().blasts()
-        } else {
-            &[]
-        };
+        let live = self
+            .scene_blasts()
+            .map_or(&[][..], |blasts| blasts.blasts());
         for (i, blast) in live.iter().take(crate::blasts::MOST).enumerate() {
             let lab = oklab(self.look.jet(blast.at()));
             blasts[i] = (blast.centre * cells).extend(blast.push()).to_array();
@@ -2059,7 +2475,13 @@ impl Sim {
                 if self.motes_fly() { 1.0 } else { 0.0 },
                 t.mote_fall,
                 t.mote_radius,
-                if t.mote_disc { 1.0 } else { 0.0 },
+                if t.wrap {
+                    2.0
+                } else if t.mote_disc {
+                    1.0
+                } else {
+                    0.0
+                },
             ],
 
             poke: (touch.point * cells).extend(reach).to_array(),
@@ -2076,23 +2498,28 @@ impl Sim {
                 ],
                 Mode::Ribbons => [2.0, RIBBON_HAIR * cells, 0.0, RIBBON_WANDER],
                 Mode::Circuit => [2.0, CIRCUIT_HAIR * cells, 0.0, 0.0],
-                Mode::Fission => [3.0, 0.0, 0.0, 0.0],
+                Mode::Fission | Mode::Storm => [3.0, 0.0, 0.0, 0.0],
+                Mode::Tendrils => [2.0, TENDRIL_HAIR * cells, 0.0, TENDRIL_WANDER],
+                Mode::Reef => [2.0, REEF_HAIR * cells, 0.0, 0.0],
+                Mode::Swarm => [4.0, 0.0, 0.0, 0.0],
+                Mode::Mandala => [3.0, 0.0, 0.0, 0.0],
                 _ => [0.0; 4],
             },
             flow: match self.mode {
-                Mode::Fission => [0.0, 0.0, 0.0, FISSION_FLOW.0],
+                Mode::Fission | Mode::Storm => [0.0, 0.0, 0.0, FISSION_FLOW.0],
+                Mode::Tendrils => [0.0, 0.0, 0.0, TENDRIL_FLOW.0],
                 _ => [0.0; 4],
             },
             flow_shape: [
-                if self.mode == Mode::Fission {
-                    FISSION_FLOW.1
-                } else {
-                    0.0
+                match self.mode {
+                    Mode::Fission | Mode::Storm => FISSION_FLOW.1,
+                    Mode::Tendrils => TENDRIL_FLOW.1,
+                    _ => 0.0,
                 },
-                if self.mode == Mode::Fission {
-                    FISSION_FLOW.2
-                } else {
-                    0.0
+                match self.mode {
+                    Mode::Fission | Mode::Storm => FISSION_FLOW.2,
+                    Mode::Tendrils => TENDRIL_FLOW.2,
+                    _ => 0.0,
                 },
                 t.particle_fade,
                 if t.wrap { 1.0 } else { 0.0 },
@@ -2126,14 +2553,22 @@ impl Sim {
                 if t.glow.is_some() { 1.0 } else { 0.0 },
                 0.0,
             ],
-            burst: match live.last() {
-                Some(blast) if self.burst_sparks > 0 => (blast.centre * cells)
+            burst: match (self.bolt_now, live.last()) {
+                (Some((from, _)), _) if self.burst_sparks > 0 => {
+                    (from * cells).extend(self.burst_sparks as f32).to_array()
+                }
+                (None, Some(blast)) if self.burst_sparks > 0 => (blast.centre * cells)
                     .extend(self.burst_sparks as f32)
                     .to_array(),
                 _ => [0.0; 4],
             },
+            bolt: match self.bolt_now {
+                Some((_, to)) if self.burst_sparks > 0 => (to * cells).extend(1.0).to_array(),
+                _ => [0.0; 4],
+            },
             spark_shape: match self.mode {
-                Mode::Fission => FISSION_SPARKS,
+                Mode::Fission | Mode::Tendrils | Mode::Swarm | Mode::Mandala => FISSION_SPARKS,
+                Mode::Storm => STORM_SPARKS,
                 _ => SPARK_SHAPE,
             },
         }
@@ -2142,7 +2577,14 @@ impl Sim {
 
 fn drift_share(mode: Mode) -> f32 {
     match mode {
-        Mode::Ribbons | Mode::Circuit | Mode::Fission => 0.0,
+        Mode::Ribbons
+        | Mode::Circuit
+        | Mode::Fission
+        | Mode::Tendrils
+        | Mode::Storm
+        | Mode::Reef
+        | Mode::Swarm
+        | Mode::Mandala => 0.0,
         Mode::Head => 0.5,
         Mode::Rings => 0.6,
         Mode::Ink => 1.5,
@@ -2177,6 +2619,59 @@ const FISSION_FLOW: (f32, f32, f32) = (0.004, 0.05, 0.08);
 
 /// A spark's fade rates per second (the slowest and the quickest), its speed, and 1 to fly out every way.
 const SPARK_SHAPE: [f32; 4] = [3.5, 8.0, 0.85, 0.0];
+/// Each jellyfish's share of the particles born a step, its bell's and its strands', beside the tips' laid lengths.
+const JELLY_SHARE: [f32; 2] = [0.012, 0.012];
+const JELLY_FADE: f32 = 1.5;
+const JELLY_SPIN: f32 = 0.4;
+
+/// Creatures stand out against the dimmer reef.
+const CREATURE_BRIGHT: f32 = 3.0;
+
+/// How fast a petal's particles fade a second, so a turning layer leaves no smear.
+const MANDALA_FADE: f32 = 2.2;
+
+const REEF_LINES: f32 = 3.0;
+const REEF_HALF: f32 = 0.0025;
+const REEF_HAIR: f32 = 0.0003;
+
+const REEF_GLOW: Glow = Glow {
+    cool: 3.0,
+    floor: 0.3,
+    chroma: 0.6,
+    speed: 4.0,
+    reach: 8.0,
+    ramp: 0.3,
+    fade: 40.0,
+};
+
+const TENDRIL_LINES: f32 = 4.0;
+const TENDRIL_HALF: f32 = 0.006;
+const TENDRIL_HAIR: f32 = 0.0004;
+const TENDRIL_WANDER: f32 = 0.3;
+
+/// The curl flow a tendril's laid strands drift on: speed, scale and how fast it turns over.
+const TENDRIL_FLOW: (f32, f32, f32) = (0.007, 0.06, 0.1);
+
+const TENDRIL_GLOW: Glow = Glow {
+    cool: 2.0,
+    floor: 0.25,
+    chroma: 0.5,
+    speed: 8.0,
+    reach: 6.0,
+    ramp: 0.3,
+    fade: 25.0,
+};
+
+/// Sparks a bolt of lightning is drawn with, before the Sparkle setting scales them (never below half).
+/// On rox's loudness scale, peak dB from -66 up: the camera stands still at the first and runs flat out at the second.
+const VOLUME: (f32, f32) = (0.5, 0.95);
+const VOLUME_EASE: f32 = 0.06;
+
+const STORM_BOLT: f32 = 1800.0;
+
+/// A bolt's sparks hang still where they're laid for about a third of a second, then fade.
+const STORM_SPARKS: [f32; 4] = [2.8, 4.5, 0.0, 2.0];
+
 const FISSION_SPARKS: [f32; 4] = [0.9, 2.4, 0.7, 1.0];
 
 fn laid(from: Vec3, to: Vec3) -> f32 {
@@ -2865,7 +3360,7 @@ mod tests {
             assert_eq!(sim.emitters().len(), mode.emitters());
             assert_eq!(
                 sim.focus().is_some(),
-                matches!(mode, Mode::Rings | Mode::Head)
+                matches!(mode, Mode::Rings | Mode::Head | Mode::Swarm)
             );
 
             let smoke = read_volume(&gpu, fields.smoke.read());

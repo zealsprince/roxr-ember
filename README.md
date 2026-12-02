@@ -1,6 +1,6 @@
 # roxr-ember
 
-Ember is a renderer for [rox](https://github.com/zealsprince/rox), the desktop music player. It draws glowing gas on the GPU, driven by the music and coloured from the track's cover or rox's theme, in nine scenes it moves between as the music changes.
+Ember is a renderer for [rox](https://github.com/zealsprince/rox), the desktop music player. It draws glowing gas on the GPU, driven by the music and coloured from the track's cover or rox's theme, in thirteen scenes it moves between as the music changes.
 
 <p>
   <img src="previews/jets.webp" width="49%" alt="Jets">
