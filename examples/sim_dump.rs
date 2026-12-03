@@ -678,8 +678,8 @@ fn stress(gpu: &Gpu, seconds: f32) {
             }),
         ),
         (
-            "nebula, full, pulse 1 every other step",
-            Mode::Nebula,
+            "fission, full, pulse 1 every other step",
+            Mode::Fission,
             Box::new(move |i, _| Drive {
                 pulse: if i.is_multiple_of(2) { 1.0 } else { 0.0 },
                 high_pulse: if i.is_multiple_of(3) { 1.0 } else { 0.0 },
@@ -757,8 +757,8 @@ fn stress(gpu: &Gpu, seconds: f32) {
             Box::new(random_drive),
         ),
         (
-            "nebula, features on, pointer held stirring and clicking, full, pulse 1 every other step",
-            Mode::Nebula,
+            "fission, features on, pointer held stirring and clicking, full, pulse 1 every other step",
+            Mode::Fission,
             Box::new(move |i, _| Drive {
                 pulse: if i.is_multiple_of(2) { 1.0 } else { 0.0 },
                 high_pulse: if i.is_multiple_of(3) { 1.0 } else { 0.0 },
@@ -766,8 +766,8 @@ fn stress(gpu: &Gpu, seconds: f32) {
             }),
         ),
         (
-            "nebula, features on, pointer held stirring and clicking, random every step",
-            Mode::Nebula,
+            "fission, features on, pointer held stirring and clicking, random every step",
+            Mode::Fission,
             Box::new(random_drive),
         ),
         (
@@ -790,8 +790,8 @@ fn stress(gpu: &Gpu, seconds: f32) {
             Box::new(|_, _| Drive::default()),
         ),
         (
-            "nebula, features on, rest",
-            Mode::Nebula,
+            "fission, features on, rest",
+            Mode::Fission,
             Box::new(|_, _| Drive::default()),
         ),
     ];

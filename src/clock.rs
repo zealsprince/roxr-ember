@@ -2,11 +2,6 @@ const CREEP: f32 = 0.05;
 
 const HIT_EASE: f32 = 0.3;
 
-const FLOW_RATE: (f32, f32) = (4.0, 9.0);
-const RATE_EASE: f32 = 1.5;
-
-const RATE_HIT: f32 = 0.3;
-
 const PACE_EASE: (f32, f32) = (0.05, 0.25);
 
 /// On rox's level scale, peak dB from -66 up: a mastered chorus sits near the top, a quiet bed near 0.66.
@@ -15,26 +10,19 @@ const BODY_EASE: (f32, f32) = (0.4, 1.5);
 
 const BODY_PACE: f32 = 0.75;
 
-const HAND_HOVER: f32 = 0.35;
-const HAND_EASE: f32 = 0.6;
-
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Heard {
     pub going: f32,
-    pub open: f32,
     pub hit: f32,
     pub level: f32,
-    pub hand: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct Clock {
     hold: f32,
     hit: f32,
-    rate: f32,
     body: f32,
     pace: f32,
-    hand: f32,
 }
 
 impl Default for Clock {
@@ -42,10 +30,8 @@ impl Default for Clock {
         Clock {
             hold: 0.0,
             hit: 0.0,
-            rate: 0.0,
             body: 0.0,
             pace: 1.0,
-            hand: 0.0,
         }
     }
 }
@@ -81,12 +67,6 @@ impl Clock {
 
         self.hit = (self.hit * (-wall / HIT_EASE).exp()).max(unit(heard.hit));
 
-        self.rate *= (-wall / RATE_EASE).exp();
-        if heard.hit > RATE_HIT {
-            self.rate += heard.hit.min(1.0) / RATE_EASE;
-        }
-        let flow = smoothstep(FLOW_RATE.0, FLOW_RATE.1, self.rate) * unit(heard.open);
-
         let level = unit(heard.level);
         let rise = if level > self.body {
             BODY_EASE.0
@@ -94,8 +74,10 @@ impl Clock {
             BODY_EASE.1
         };
         self.body = toward(self.body, level, rise);
-        let body = smoothstep(BODY.0, BODY.1, self.body) * BODY_PACE;
-        let pushed = body + (1.0 - body) * self.hit.max(flow);
+        // Loudness sets a floor and each hit adds on top as it eases out, with nothing gathered over
+        // time, so the picture moves with the music as it plays rather than catching up later.
+        let body = ((self.body - BODY.0) / (BODY.1 - BODY.0)).clamp(0.0, 1.0) * BODY_PACE;
+        let pushed = (body + self.hit).min(1.0);
 
         let going = unit(heard.going);
         let music = going * (CREEP + (1.0 - CREEP) * pushed);
@@ -116,17 +98,8 @@ impl Clock {
             self.pace = 0.0;
         }
 
-        self.hand = (self.hand * (-wall / HAND_EASE).exp()).max(unit(heard.hand));
-
-        self.pace.max(self.hand).clamp(0.0, 1.0)
+        self.pace.clamp(0.0, 1.0)
     }
-}
-
-pub const HOVERING: f32 = HAND_HOVER;
-
-fn smoothstep(from: f32, to: f32, x: f32) -> f32 {
-    let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 #[cfg(test)]
@@ -152,7 +125,6 @@ mod tests {
     fn playing() -> Heard {
         Heard {
             going: 1.0,
-            open: 1.0,
             ..Heard::default()
         }
     }
@@ -181,7 +153,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lull_creeps_a_beat_pulses_and_a_wall_flows_at_most_at_the_old_pace() {
+    fn a_lull_creeps_a_beat_pulses_and_a_wall_keeps_it_going() {
         let mut clock = held();
         let lull = run(&mut clock, playing(), 4.0);
         assert!(lull < 0.1 && lull > 0.0, "{lull}");
@@ -190,7 +162,30 @@ mod tests {
         assert!(least < 0.5 && most > 0.7, "{least} to {most}");
 
         let (least, most) = beat(&mut clock, 10.0, 6.0);
-        assert!(least > 0.95 && most <= 1.0, "{least} to {most}");
+        assert!(least > 0.6 && most <= 1.0, "{least} to {most}");
+    }
+
+    #[test]
+    fn the_first_beat_lifts_it_as_much_as_the_tenth() {
+        let lift = |beats: usize| {
+            let mut clock = held();
+            run(&mut clock, playing(), 3.0);
+            let mut top = 0.0_f32;
+            for b in 0..beats {
+                let heard = Heard {
+                    hit: 1.0,
+                    ..playing()
+                };
+                clock.advance(&heard, STEP);
+                let after = run(&mut clock, playing(), 0.5);
+                if b + 1 == beats {
+                    top = after;
+                }
+            }
+            top
+        };
+        let (first, tenth) = (lift(1), lift(10));
+        assert!((first - tenth).abs() < 0.02, "{first} then {tenth}");
     }
 
     #[test]
@@ -280,7 +275,6 @@ mod tests {
         let mut clock = held();
         let every = 102;
         let (least, _, mean) = spread(&mut clock, 12.0, |i| Heard {
-            open: 0.5,
             hit: if i % every == 0 { 0.65 } else { 0.0 },
             ..loud(0.66)
         });
@@ -309,21 +303,5 @@ mod tests {
             3.0,
         );
         assert_eq!(stopped, 0.0);
-    }
-
-    #[test]
-    fn the_pointer_lifts_a_frozen_clock() {
-        let mut clock = held();
-        run(&mut clock, Heard::default(), 2.0);
-        let touched = clock.advance(
-            &Heard {
-                hand: 1.0,
-                ..Heard::default()
-            },
-            STEP,
-        );
-        assert_eq!(touched, 1.0);
-        let after = run(&mut clock, Heard::default(), 3.0);
-        assert!(after < 0.01, "{after}");
     }
 }

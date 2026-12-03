@@ -126,6 +126,11 @@ const DOF_BREATHE: f32 = 0.2;
 
 const FOCUS_NEAREST: f32 = 0.05;
 
+const CUE_FARTHEST: f32 = 0.5;
+
+/// How fast a bolt's light on the smoke dies away, in seconds.
+const BOLT_FADE: f32 = 0.15;
+
 const CHANGE_DIP: f32 = 1.0;
 
 const CHANGE_HAZE: f32 = 4.0;
@@ -201,7 +206,11 @@ struct Style {
     knee: f32,
     ramp: f32,
     heart: f32,
+    /// How bright sparks draw, when it isn't the particles' weight.
+    sparks: Option<f32>,
     motes: (f32, f32),
+    /// The motes fall as rain: long cool streaks that light up with a bolt.
+    rain: bool,
     lens: f32,
     print: Print,
     repeat: f32,
@@ -211,6 +220,17 @@ struct Style {
     shimmer: f32,
     tip: (f32, f32),
     depth: Option<Depth>,
+    smoke: Option<Smoke>,
+}
+
+/// Smoke shaded like ink's: lit through itself from `from`, so a billow has a lit side and a dark one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Smoke {
+    light: f32,
+    body: f32,
+    shadow: f32,
+    thick: f32,
+    from: Vec3,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -263,7 +283,9 @@ impl Style {
             knee: 0.0,
             ramp: 1.0,
             heart: 1.0,
+            sparks: None,
             motes: (MOTE_WEIGHT, MOTE_STREAK),
+            rain: false,
             lens: 0.0,
             print: Print::SHARED,
             repeat: 0.0,
@@ -273,6 +295,7 @@ impl Style {
             shimmer: 0.0,
             tip: (0.0, 0.1),
             depth: None,
+            smoke: None,
         };
 
         match mode {
@@ -290,6 +313,14 @@ impl Style {
                 veil: 0.8,
                 particles: 1.0,
                 knee: 0.3,
+                near: (0.0, 0.02),
+                smoke: Some(Smoke {
+                    light: 1.2,
+                    body: 0.06,
+                    shadow: 60.0,
+                    thick: 6.0,
+                    from: Vec3::new(0.0, -1.0, 0.35),
+                }),
                 ..shared
             },
             Mode::Vortex => Style {
@@ -355,6 +386,7 @@ impl Style {
                 }),
                 repeat: CIRCUIT_REPEAT,
                 sight: 0.48 * CIRCUIT_REPEAT,
+                veil: 0.0,
                 near: (0.0, 0.05),
                 fade: (2.0, 3.0),
                 particles: 5.0,
@@ -371,21 +403,149 @@ impl Style {
                 },
                 ..shared
             },
-            Mode::Nebula => Style {
+            Mode::Storm => Style {
                 roots: Roots::None,
                 depth: Some(Depth {
-                    subject: Subject::Ahead(0.6),
-                    aperture: 0.035,
+                    subject: Subject::Ahead(0.25),
+                    aperture: 0.01,
                 }),
-                near: (0.05, 0.15),
-                particles: 1.5,
+                repeat: 1.0,
+                sight: 0.6,
+                veil: 0.2,
+                near: (0.15, 0.28),
+                fade: (2.0, 3.0),
+                // The clouds are gas: their particles drew as stray embers.
+                particles: 0.0,
+                sparks: Some(4.0),
                 shoulder: 1.0,
-                knee: 0.8,
+                knee: 0.1,
+                white: 0.6,
+                bloom: 1.5,
+                albedo: 0.7,
+                smoke: Some(Smoke {
+                    light: 1.8,
+                    body: 0.3,
+                    shadow: 70.0,
+                    thick: 4.0,
+                    from: Vec3::new(-0.3, 1.0, 0.2),
+                }),
+                print: Print {
+                    ink: 2.3,
+                    bleed: 0.3,
+                    ..Print::SHARED
+                },
+                motes: (3.0 * MOTE_WEIGHT, 25.0 * MOTE_STREAK),
+                rain: true,
+                ..shared
+            },
+            Mode::Mandala => Style {
+                roots: Roots::None,
+                particles: 3.0,
+                knee: 0.3,
+                shoulder: 1.0,
+                white: 0.5,
+                bloom: 1.4,
+                veil: 0.5,
+                print: Print {
+                    ink: 2.3,
+                    bleed: 0.3,
+                    ..Print::SHARED
+                },
+                ..shared
+            },
+            Mode::Swarm => Style {
+                roots: Roots::None,
+                depth: Some(Depth {
+                    subject: Subject::Body,
+                    aperture: 0.01,
+                }),
+                particles: 0.7,
+                knee: 0.6,
+                shoulder: 1.0,
                 white: 0.5,
                 bloom: 1.2,
-                veil: 0.6,
-                emission: 0.8,
-                albedo: 0.25,
+                veil: 0.4,
+                print: Print {
+                    ink: 2.3,
+                    bleed: 0.3,
+                    ..Print::SHARED
+                },
+                ..shared
+            },
+            Mode::Reef => Style {
+                roots: Roots::None,
+                depth: Some(Depth {
+                    subject: Subject::Ahead(0.25),
+                    aperture: 0.014,
+                }),
+                repeat: 1.0,
+                sight: 0.42,
+                veil: 0.0,
+                near: (0.04, 0.12),
+                fade: (2.0, 3.0),
+                particles: 2.5,
+                shoulder: 0.6,
+                knee: 0.6,
+                white: 0.1,
+                bloom: 0.7,
+                vignette: 0.4,
+                tip: (1.2, 0.12),
+                motes: (3.0 * MOTE_WEIGHT, MOTE_STREAK),
+                print: Print {
+                    ink: 2.4,
+                    bleed: 0.2,
+                    ..Print::SHARED
+                },
+                ..shared
+            },
+            Mode::Tendrils => Style {
+                roots: Roots::None,
+                depth: Some(Depth {
+                    subject: Subject::Ahead(0.2),
+                    aperture: 0.015,
+                }),
+                repeat: 1.0,
+                sight: 0.6,
+                veil: 0.0,
+                near: (0.04, 0.12),
+                fade: (2.0, 3.0),
+                particles: 6.0,
+                shoulder: 1.1,
+                knee: 0.6,
+                white: 0.45,
+                bloom: 1.3,
+                tip: (2.0, 0.12),
+                print: Print {
+                    ink: 2.4,
+                    bleed: 0.2,
+                    ..Print::SHARED
+                },
+                ..shared
+            },
+            Mode::Fission => Style {
+                roots: Roots::None,
+                depth: Some(Depth {
+                    subject: Subject::Ahead(0.2),
+                    aperture: 0.012,
+                }),
+                repeat: 1.0,
+                sight: 0.6,
+                near: (0.06, 0.16),
+                fade: (2.0, 3.0),
+                particles: 10.0,
+                shoulder: 1.0,
+                knee: 0.05,
+                white: 0.5,
+                bloom: 1.3,
+                veil: 0.5,
+                albedo: 0.6,
+                smoke: Some(Smoke {
+                    light: 1.4,
+                    body: 0.08,
+                    shadow: 50.0,
+                    thick: 4.0,
+                    from: Vec3::new(-0.5, 0.8, 0.3),
+                }),
                 print: Print {
                     ink: 2.3,
                     bleed: 0.3,
@@ -456,6 +616,10 @@ struct Params {
     hits: [[f32; 4]; MAX_EMITTERS * crate::glow::HITS],
     hues: [[f32; 4]; crate::theme::STOPS],
     bands: [[f32; 4]; MAX_EMITTERS],
+    smoke: [f32; 4],
+    smoke_light: [f32; 4],
+    bolt_from: [f32; 4],
+    bolt_to: [f32; 4],
 }
 
 struct Image {
@@ -892,6 +1056,8 @@ pub struct Render {
     burn: Option<(crate::glow::Glow, Vec<[f32; 4]>)>,
     resting: bool,
     blast: f32,
+    cue: Option<Vec3>,
+    bolt: Option<(Vec3, Vec3, f32)>,
     bands_to: [[f32; 2]; MAX_EMITTERS],
     bands: [[f32; 2]; MAX_EMITTERS],
 
@@ -1061,6 +1227,8 @@ impl Render {
             burn: None,
             resting: false,
             blast: 0.0,
+            cue: None,
+            bolt: None,
             bands_to: [[0.0; 2]; MAX_EMITTERS],
             bands: [[0.0; 2]; MAX_EMITTERS],
             depth: 0.0,
@@ -1117,8 +1285,8 @@ impl Render {
     pub fn set_mode(&mut self, mode: Mode) {
         if mode != self.mode && self.frame > 0 {
             let (from, to) = (self.mode.view(), mode.view());
-            let inside = from == View::Inside || to == View::Inside;
-            let close = matches!(to, View::Inside | View::Near);
+            let inside = from.flies() || to.flies();
+            let close = matches!(to, View::Inside | View::Near | View::Fly);
             self.change = Some(Change {
                 since: 0.0,
                 dip: if inside { CHANGE_DIP } else { 0.0 },
@@ -1147,6 +1315,10 @@ impl Render {
         self.burn = sim.glow();
         self.resting = sim.resting();
         self.blast = sim.blast_flash();
+        self.cue = sim.cue().map(|cue| cue.point);
+        if let Some(bolt) = sim.bolt() {
+            self.bolt = Some((bolt.0, bolt.1, 1.0));
+        }
         self.bands_to = sim.bands_now();
     }
 
@@ -1347,6 +1519,10 @@ impl Render {
                         binding: 4,
                         resource: fields.births.as_entire_binding(),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(&fields.smoke.read().view),
+                    },
                 ],
             });
 
@@ -1372,6 +1548,10 @@ impl Render {
                         wgpu::BindGroupEntry {
                             binding: 3,
                             resource: wgpu::BindingResource::Sampler(&self.filtered),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: wgpu::BindingResource::TextureView(&fields.smoke.read().view),
                         },
                     ],
                 })
@@ -1399,6 +1579,10 @@ impl Render {
                         wgpu::BindGroupEntry {
                             binding: 3,
                             resource: wgpu::BindingResource::Sampler(&self.filtered),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: wgpu::BindingResource::TextureView(&fields.smoke.read().view),
                         },
                     ],
                 })
@@ -1650,7 +1834,7 @@ impl Render {
         self.frame = self.frame.wrapping_add(1);
         self.clock += FRAME;
 
-        let pulse = if self.mode == Mode::Nebula {
+        let pulse = if matches!(self.mode, Mode::Fission | Mode::Tendrils | Mode::Storm) {
             (self.blast * BLAST_FLASH).clamp(0.0, BLAST_FLASH)
         } else {
             drive.pulse.clamp(0.0, 1.0)
@@ -1719,7 +1903,9 @@ impl Render {
             self.aperture = 0.0;
         }
         if let Some(depth) = style.depth {
-            let goal = self.subject_depth(depth.subject, camera, forward);
+            let goal = self
+                .cue_depth(camera, forward)
+                .unwrap_or_else(|| self.subject_depth(depth.subject, camera, forward));
             if self.focus_depth <= 0.0 {
                 self.focus_depth = goal;
             }
@@ -1743,6 +1929,14 @@ impl Render {
             }
             _ => style.near,
         };
+
+        if let Some(bolt) = &mut self.bolt {
+            bolt.2 *= (-FRAME / BOLT_FADE).exp();
+        }
+        self.bolt = self.bolt.filter(|bolt| bolt.2 > 0.01);
+        let (bolt_from, bolt_to) = self.bolt.map_or(([0.0; 4], [0.0; 4]), |(a, b, flash)| {
+            (a.extend(flash).to_array(), b.extend(0.0).to_array())
+        });
 
         let view_projection = camera.view_projection();
         Params {
@@ -1822,7 +2016,7 @@ impl Render {
             ],
             waves: self.waves,
             sparks: [
-                SPARK_WEIGHT * style.particles,
+                SPARK_WEIGHT * style.sparks.unwrap_or(style.particles),
                 SPARK_STREAK,
                 SPARK_RAMP,
                 0.0,
@@ -1837,7 +2031,7 @@ impl Render {
                 style.motes.0 * calm.motes * lines.sqrt(),
                 MOTE_TWINKLE * calm.twinkle * high,
                 style.motes.1,
-                0.0,
+                if style.rain { 1.0 } else { 0.0 },
             ],
             hand: [
                 self.touch.screen[0],
@@ -1880,7 +2074,7 @@ impl Render {
                 None => [0.0; 4],
             },
             burn_look: match &self.burn {
-                Some((glow, _)) => [glow.chroma, glow.ramp, 0.0, 0.0],
+                Some((glow, _)) => [glow.chroma, glow.ramp, glow.fade, 0.0],
                 None => [0.0; 4],
             },
             hits: match &self.burn {
@@ -1891,6 +2085,17 @@ impl Render {
             },
             hues: self.look.hues(),
             bands: self.bands.map(|ab| [ab[0], ab[1], 0.0, 0.0]),
+            smoke: match style.smoke {
+                Some(smoke) if !style.lit => [smoke.light, smoke.body, smoke.shadow, smoke.thick],
+                _ => [0.0; 4],
+            },
+            bolt_from,
+            bolt_to,
+            smoke_light: style
+                .smoke
+                .map_or(Vec3::NEG_Y, |smoke| smoke.from.normalize_or(Vec3::NEG_Y))
+                .extend(0.0)
+                .to_array(),
         }
     }
 
@@ -1906,6 +2111,16 @@ impl Render {
             _ => params.dof[3] = 0.0,
         }
         params
+    }
+
+    /// How far ahead a big blast is, for the focus to pull to while it's in front.
+    fn cue_depth(&self, camera: &Camera, forward: Vec3) -> Option<f32> {
+        let mut to = self.cue? - camera.eye;
+        if camera.inside() {
+            to -= to.round();
+        }
+        let depth = to.dot(forward);
+        (depth > FOCUS_NEAREST && depth < CUE_FARTHEST).then_some(depth)
     }
 
     fn subject_depth(&self, subject: Subject, camera: &Camera, forward: Vec3) -> f32 {
@@ -2192,7 +2407,8 @@ mod tests {
                 .count();
             let total = (width * height) as usize;
 
-            if mode != Mode::Circuit {
+            // A view that flies starts inside the known field's shell, looking through its far wall.
+            if !mode.view().flies() {
                 assert!(
                     lit > total / 50,
                     "{mode:?}: only {lit} of {total} pixels lit"

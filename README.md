@@ -1,10 +1,10 @@
 # roxr-ember
 
-Ember is a renderer for [rox](https://github.com/zealsprince/rox), the desktop music player. It draws glowing gas on the GPU, driven by the music and coloured from the track's cover or rox's theme, in nine scenes it moves between as the music changes.
+Ember is a renderer for [rox](https://github.com/zealsprince/rox), the desktop music player. It draws glowing gas on the GPU, driven by the music and coloured from the track's cover or rox's theme, in thirteen scenes it moves between as the music changes.
 
 <p>
   <img src="previews/jets.webp" width="49%" alt="Jets">
-  <img src="previews/nebula.webp" width="49%" alt="Nebula">
+  <img src="previews/fission.webp" width="49%" alt="Fission">
   <img src="previews/circuit.webp" width="49%" alt="Circuit">
   <img src="previews/ink-light.webp" width="49%" alt="Ink on a light theme">
 </p>
@@ -51,9 +51,7 @@ git push origin v0.1.0
 
 ## The pointer
 
-- Hover lights the gas under the pointer.
-- Left click bursts the gas apart.
-- Left drag pulls the gas along.
+- Hover lights the gas under the pointer, and moving it pushes the gas along.
 - Middle or right drag turns the camera. On a Renderer panel, use the middle button.
 - Scroll moves the camera in and out. A middle or right click puts it back.
 

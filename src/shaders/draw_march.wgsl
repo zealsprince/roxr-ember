@@ -131,6 +131,28 @@ fn surface(n: vec3<f32>, dir: vec3<f32>, beside: vec3<f32>) -> vec3<f32> {
 
 const SEAM: f32 = 0.44;
 
+const SMOKE_TAPS: u32 = 5u;
+const SMOKE_REACH: f32 = 0.018;
+
+const SMOKE_BODY: f32 = 0.25;
+const SMOKE_OPEN: f32 = 0.35;
+
+const SMOKE_EDGE: vec2<f32> = vec2<f32>(0.1, 0.28);
+
+fn smoke_shade(p: vec3<f32>) -> f32 {
+    var depth = 0.0;
+    for (var k = 1u; k <= SMOKE_TAPS; k++) {
+        let q = wrapped(p + params.smoke_light.xyz * (f32(k) * SMOKE_REACH));
+        depth += edged(smoke_at(smoke, filtered, q).x);
+    }
+    return exp(-depth * SMOKE_REACH * params.smoke.z);
+}
+
+// A threshold on the density, as ink has: without it the smoke is a wash with no edge to light.
+fn edged(density: f32) -> f32 {
+    return density * smoothstep(SMOKE_EDGE.x, SMOKE_EDGE.y, density);
+}
+
 fn glow_march(origin: vec3<f32>, dir: vec3<f32>, span: vec2<f32>, jitter: f32, light_sum: ptr<function, vec3<f32>>, through: ptr<function, f32>) {
     let step = params.sphere.w;
     let sigma = params.shape.x;
@@ -158,12 +180,22 @@ fn glow_march(origin: vec3<f32>, dir: vec3<f32>, span: vec2<f32>, jitter: f32, l
 
         let l = textureSampleLevel(light, filtered, p + 0.5, 0.0);
 
-        let scatter = (l.rgb * params.shape.z + ramp(0.6, s.zw) * l.a * params.flame.z) * albedo;
+        var scatter = (l.rgb * params.shape.z + ramp(0.6, s.zw) * l.a * params.flame.z) * albedo;
+        var extinction = s.x * sigma;
+        if (params.smoke.x > 0.0) {
+            let shade = smoke_shade(p);
+            let body = ramp(SMOKE_BODY, s.zw) * params.smoke.y * (SMOKE_OPEN + (1.0 - SMOKE_OPEN) * shade);
+            scatter = scatter * params.smoke.x * shade + body * albedo;
+            extinction = edged(s.x) * sigma * params.smoke.w;
+        }
 
         let flame = max(s.y - FLAME_FLOOR, 0.0) / (1.0 - FLAME_FLOOR);
-        let emit = ramp(params.flame.y * s.y, s.zw) * pow(flame, params.flame.x) * params.shape.y;
+        var emit = ramp(params.flame.y * s.y, s.zw) * pow(flame, params.flame.x) * params.shape.y;
+        if (params.smoke.x > 0.0) {
+            // Thicker smoke would swallow its own fire, since only its outer skin gets out.
+            emit *= params.smoke.w;
+        }
 
-        let extinction = s.x * sigma;
         let source = extinction * scatter + emit;
         let passed = exp(-extinction * step);
 

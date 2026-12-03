@@ -39,11 +39,11 @@ const CIRCUIT_HUES: [f32; STOPS] = [
     30.0, 45.0, 65.0, 85.0, 110.0, 135.0, 150.0, 165.0, 185.0, 200.0, 225.0, 250.0,
 ];
 
-const NEBULA_HUES: [f32; STOPS] = [
+const FISSION_HUES: [f32; STOPS] = [
     20.0, 8.0, 355.0, 340.0, 322.0, 302.0, 282.0, 258.0, 232.0, 208.0, 190.0, 175.0,
 ];
 
-const NEBULA_CHROMA: f32 = 0.75;
+const FISSION_CHROMA: f32 = 0.75;
 
 const INK_GROUND: Vec3 = Vec3::new(0.006, 0.007, 0.011);
 
@@ -238,10 +238,13 @@ impl Look {
             Mode::Head => HEAD_HUES,
             Mode::Ink => INK_HUES,
             Mode::Circuit => CIRCUIT_HUES,
-            Mode::Nebula => NEBULA_HUES,
+            Mode::Fission | Mode::Tendrils | Mode::Storm => FISSION_HUES,
+            Mode::Reef => CIRCUIT_HUES,
+            Mode::Swarm => RIBBON_HUES,
+            Mode::Mandala => RING_HUES,
         };
-        let chroma = if mode == Mode::Nebula {
-            NEBULA_CHROMA
+        let chroma = if matches!(mode, Mode::Fission | Mode::Tendrils | Mode::Storm) {
+            FISSION_CHROMA
         } else {
             1.0
         };

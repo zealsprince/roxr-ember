@@ -17,7 +17,12 @@ pub enum Mode {
     Rings,
     Head,
     Circuit,
-    Nebula,
+    Fission,
+    Tendrils,
+    Storm,
+    Reef,
+    Swarm,
+    Mandala,
     Ink,
 }
 
@@ -36,6 +41,8 @@ pub struct Moment {
     pub axis: Vec3,
     pub head: Vec3,
     pub heading: Vec3,
+    /// The head's drawn radius, where its jets leave the skin.
+    pub head_radius: f32,
     pub strands: [Vec3; RIBBONS],
     pub strand_headings: [Vec3; RIBBONS],
     pub tips: [Vec3; MAX_EMITTERS],
@@ -54,6 +61,7 @@ impl Default for Moment {
             axis: Vec3::Y,
             head: Vec3::ZERO,
             heading: Vec3::X,
+            head_radius: HEAD_ROOT,
             strands: [Vec3::ZERO; RIBBONS],
             strand_headings: [Vec3::X; RIBBONS],
             tips: [Vec3::ZERO; MAX_EMITTERS],
@@ -74,6 +82,52 @@ pub enum View {
     Funnel,
     Inside,
     Near,
+    Fly,
+    Glide,
+    Face,
+}
+
+impl View {
+    pub const ALL: [View; 12] = [
+        View::Tumble,
+        View::Front,
+        View::Orbit,
+        View::Drift,
+        View::Follow,
+        View::Wide,
+        View::Funnel,
+        View::Inside,
+        View::Near,
+        View::Fly,
+        View::Glide,
+        View::Face,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            View::Tumble => "tumble",
+            View::Front => "front",
+            View::Orbit => "orbit",
+            View::Drift => "drift",
+            View::Follow => "follow",
+            View::Wide => "wide",
+            View::Funnel => "funnel",
+            View::Inside => "inside",
+            View::Near => "near",
+            View::Fly => "fly",
+            View::Glide => "glide",
+            View::Face => "face",
+        }
+    }
+
+    /// A view from inside a space that wraps, travelling through it.
+    pub fn flies(self) -> bool {
+        matches!(self, View::Inside | View::Fly | View::Glide)
+    }
+
+    pub(crate) fn index(self) -> usize {
+        View::ALL.iter().position(|&v| v == self).unwrap_or(0)
+    }
 }
 
 const ORB_RADIUS: f32 = 0.1;
@@ -91,7 +145,7 @@ pub const ROW_COLUMNS: usize = 12;
 pub const ROW_OUTER: f32 = ROW_HALF * (ROW_COLUMNS - 1) as f32 / ROW_COLUMNS as f32;
 pub const ROW_FLOOR: f32 = -0.27;
 
-pub const ROW_SOURCE: (f32, f32) = (0.022, 0.008);
+pub const ROW_SOURCE: (f32, f32) = (0.022, 0.016);
 
 const VORTEX_RIM: f32 = 0.33;
 const VORTEX_HEIGHT: f32 = 0.03;
@@ -112,7 +166,7 @@ const RING_LIFT: f32 = 0.05;
 
 const RING_THROW: f32 = 0.5;
 
-const HEAD_CONE: (f32, f32) = (0.22, 0.75);
+const HEAD_CONE: (f32, f32) = (0.3, 1.1);
 
 const HEAD_SPIN: f32 = 0.9;
 
@@ -120,12 +174,15 @@ const HEAD_BURST: f32 = 0.7;
 
 const HEAD_ROOT: f32 = 0.012;
 
+/// The head's jets come in two rings, a tight one behind it and a wide one off its flanks.
+const HEAD_RINGS: usize = 2;
+
 const INK_REACH: f32 = 0.33;
 
 const INK_SKEW: f32 = 1.1;
 
 impl Mode {
-    pub const ALL: [Mode; 9] = [
+    pub const ALL: [Mode; 14] = [
         Mode::Jets,
         Mode::Row,
         Mode::Vortex,
@@ -133,7 +190,12 @@ impl Mode {
         Mode::Head,
         Mode::Ribbons,
         Mode::Circuit,
-        Mode::Nebula,
+        Mode::Fission,
+        Mode::Tendrils,
+        Mode::Storm,
+        Mode::Reef,
+        Mode::Swarm,
+        Mode::Mandala,
         Mode::Ink,
     ];
 
@@ -146,14 +208,19 @@ impl Mode {
             Mode::Rings => "rings",
             Mode::Head => "head",
             Mode::Circuit => "circuit",
-            Mode::Nebula => "nebula",
+            Mode::Fission => "fission",
+            Mode::Tendrils => "tendrils",
+            Mode::Storm => "storm",
+            Mode::Reef => "reef",
+            Mode::Swarm => "swarm",
+            Mode::Mandala => "mandala",
             Mode::Ink => "ink",
         }
     }
 
     pub fn from_name(name: &str) -> Option<Mode> {
         match name {
-            "loom" | "fibres" | "blasts" => Some(Mode::Nebula),
+            "loom" | "fibres" | "blasts" | "nebula" => Some(Mode::Fission),
             _ => Mode::ALL.into_iter().find(|m| m.name() == name),
         }
     }
@@ -181,15 +248,22 @@ impl Mode {
             Mode::Rings => 6,
             Mode::Head => 8,
             Mode::Ink => 6,
-            Mode::Circuit | Mode::Nebula => 12,
+            Mode::Circuit | Mode::Fission | Mode::Tendrils | Mode::Storm | Mode::Reef => 12,
+            Mode::Swarm => crate::swarm::LEADERS,
+            Mode::Mandala => crate::mandala::LAYERS,
         }
     }
 
     pub fn emitters(self) -> usize {
         match self {
             Mode::Rings => 2 * self.jets(),
+            Mode::Head => HEAD_RINGS * self.jets(),
             Mode::Circuit => crate::circuit::SLOTS,
-            Mode::Nebula => crate::nebula::SLOTS,
+            Mode::Fission | Mode::Storm => crate::fission::SLOTS,
+            Mode::Tendrils => crate::tendrils::SLOTS,
+            Mode::Reef => crate::reef::SLOTS,
+            Mode::Swarm => crate::swarm::SLOTS,
+            Mode::Mandala => crate::mandala::SLOTS,
             _ => self.jets(),
         }
     }
@@ -204,7 +278,12 @@ impl Mode {
             | Mode::Head
             | Mode::Ink
             | Mode::Circuit
-            | Mode::Nebula => 0.0,
+            | Mode::Fission
+            | Mode::Tendrils
+            | Mode::Storm
+            | Mode::Reef
+            | Mode::Swarm
+            | Mode::Mandala => 0.0,
         }
     }
 
@@ -232,7 +311,10 @@ impl Mode {
             Mode::Rings => View::Orbit,
             Mode::Head => View::Follow,
             Mode::Circuit => View::Inside,
-            Mode::Nebula => View::Near,
+            Mode::Fission | Mode::Tendrils | Mode::Storm => View::Fly,
+            Mode::Reef => View::Glide,
+            Mode::Swarm => View::Follow,
+            Mode::Mandala => View::Face,
         }
     }
 
@@ -259,7 +341,18 @@ impl Mode {
                 Mode::Rings => ring_place(i, slices, moment),
                 Mode::Head => head_place(i, slices, moment),
                 Mode::Ink => ink_place(i, slices, moment),
-                Mode::Circuit | Mode::Nebula => tip_place(i, moment),
+                Mode::Circuit | Mode::Fission | Mode::Tendrils | Mode::Storm | Mode::Reef => {
+                    tip_place(i, moment)
+                }
+                Mode::Swarm => Place {
+                    at: (i as f32 + 0.5) / slices as f32,
+                    ..tip_place(i, moment)
+                },
+                Mode::Mandala if i < slices => Place {
+                    at: (i as f32 + 0.5) / slices as f32,
+                    ..tip_place(i, moment)
+                },
+                Mode::Mandala => tip_place(i, moment),
             })
             .collect()
     }
@@ -312,13 +405,24 @@ impl Mode {
                 };
                 let cone = place.direction.dot(back).clamp(-1.0, 1.0).acos();
                 let cone = (cone + HEAD_BURST * flare.min(1.0)).min(PI * 0.6);
+                let direction = (back * cone.cos() + out * cone.sin()).normalize();
                 Place {
-                    direction: (back * cone.cos() + out * cone.sin()).normalize(),
+                    origin: moment.head + direction * moment.head_radius,
+                    direction,
                     ..place
                 }
             }
 
-            Mode::Jets | Mode::Row | Mode::Ink | Mode::Circuit | Mode::Nebula => place,
+            Mode::Jets
+            | Mode::Row
+            | Mode::Ink
+            | Mode::Circuit
+            | Mode::Fission
+            | Mode::Tendrils
+            | Mode::Storm
+            | Mode::Reef
+            | Mode::Swarm
+            | Mode::Mandala => place,
         }
     }
 }
@@ -426,17 +530,19 @@ fn ring_place(i: usize, slices: usize, moment: &Moment) -> Place {
 }
 
 fn head_place(i: usize, slices: usize, moment: &Moment) -> Place {
-    let at = (i as f32 + 0.5) / slices as f32;
+    let (band, ring) = (i % slices, i / slices);
+    let at = (band as f32 + 0.5) / slices as f32;
     let back = -moment.heading;
     let (first, second) = across(back);
 
-    let around = TAU * i as f32 / slices as f32 + moment.clock * HEAD_SPIN;
-    let cone = HEAD_CONE.0 + (HEAD_CONE.1 - HEAD_CONE.0) * at;
+    let around = TAU * (band as f32 + 0.5 * ring as f32) / slices as f32 + moment.clock * HEAD_SPIN;
+    let wide = ring as f32 / (HEAD_RINGS - 1) as f32;
+    let cone = HEAD_CONE.0 + (HEAD_CONE.1 - HEAD_CONE.0) * (0.6 * wide + 0.4 * at);
     let out = first * around.cos() + second * around.sin();
     let direction = (back * cone.cos() + out * cone.sin()).normalize();
 
     Place {
-        origin: moment.head + direction * HEAD_ROOT,
+        origin: moment.head + direction * moment.head_radius,
         direction,
         at,
     }
@@ -621,8 +727,9 @@ mod tests {
         let mode = Mode::Head;
         let moment = moment(mode);
         for place in mode.places(&moment) {
-            assert!(place.origin.distance(moment.head) < 0.02);
-            assert!(place.direction.dot(moment.heading) < -0.5, "{place:?}");
+            let skin = place.origin.distance(moment.head);
+            assert!((skin - moment.head_radius).abs() < 1e-5, "{skin}");
+            assert!(place.direction.dot(moment.heading) < -0.4, "{place:?}");
             let burst = mode.steer(place, &moment, 0.5, 1.0);
             assert!(burst.direction.dot(moment.heading) > place.direction.dot(moment.heading));
         }
@@ -636,14 +743,14 @@ mod tests {
         assert_eq!(Mode::from_name("bars"), None);
         assert_eq!(
             Mode::names(),
-            "jets|row|vortex|rings|head|ribbons|circuit|nebula|ink"
+            "jets|row|vortex|rings|head|ribbons|circuit|fission|tendrils|storm|reef|swarm|mandala|ink"
         );
     }
 
     #[test]
-    fn a_retired_scene_saved_in_a_setting_draws_the_nebula() {
-        for name in ["loom", "fibres", "blasts"] {
-            assert_eq!(Mode::from_name(name), Some(Mode::Nebula), "{name}");
+    fn a_retired_scene_saved_in_a_setting_draws_fission() {
+        for name in ["loom", "fibres", "blasts", "nebula"] {
+            assert_eq!(Mode::from_name(name), Some(Mode::Fission), "{name}");
         }
     }
 }

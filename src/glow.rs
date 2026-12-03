@@ -16,6 +16,8 @@ pub struct Glow {
     pub speed: f32,
     pub reach: f32,
     pub ramp: f32,
+    /// Seconds for a cooled trail's floor to fade by e, or 0 to hold it for the trail's life.
+    pub fade: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

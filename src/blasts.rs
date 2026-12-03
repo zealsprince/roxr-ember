@@ -31,6 +31,8 @@ pub struct Blast {
     pub age: f32,
     pub band: usize,
     pub strength: f32,
+    /// A small one on the beat, which never holds a big one back.
+    pub beat: bool,
 }
 
 impl Blast {
@@ -131,7 +133,10 @@ impl Blasts {
         self.blasts.retain(Blast::alive);
         self.since += wall;
 
-        let busy = self.blasts.iter().any(|b| b.age < ONE_AT_A_TIME * b.burn());
+        let busy = self
+            .blasts
+            .iter()
+            .any(|b| !b.beat && b.age < ONE_AT_A_TIME * b.burn());
 
         let open = hearing.open.clamp(0.0, 1.0);
         let full = hearing
@@ -213,7 +218,16 @@ impl Blasts {
             age: 0.0,
             band,
             strength,
+            beat: false,
         });
+    }
+
+    /// Sets a small one off on the beat, at a given spot.
+    pub fn pop(&mut self, band: usize, strength: f32, at: Vec3) {
+        self.go_off(band.min(BANDS - 1), strength, Some(at));
+        if let Some(blast) = self.blasts.last_mut() {
+            blast.beat = true;
+        }
     }
 
     pub fn fresh(&self) -> f32 {
@@ -278,6 +292,7 @@ mod tests {
             age: 1.0,
             band,
             strength: 1.0,
+            beat: false,
         };
         assert!(at(0).radius() > 1.8 * at(11).radius());
         assert!(at(0).burn() > at(11).burn());

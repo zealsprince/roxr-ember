@@ -18,7 +18,7 @@
     "description": "Jets of glowing gas out of a dark sphere, a spectrum around it, simulated and drawn on the GPU and coloured from the playing track's cover. Each jet follows its own part of the music's spectrum, kicks flare the bass jets and the kit's hats and snares flare the high ones.",
     "previews": [
       { "file": "previews/jets.webp", "caption": "Jets out of a hole, the spectrum round it", "theme": "dark" },
-      { "file": "previews/nebula.webp", "caption": "Nebula: a dim web of filaments lit again along its strands where its band sounds", "theme": "dark" },
+      { "file": "previews/fission.webp", "caption": "Fission: a flight through clusters of glowing particles that burst on the beat", "theme": "dark" },
       { "file": "previews/circuit.webp", "caption": "Circuit: a dim scaffold lit again where its band sounds", "theme": "dark" },
       { "file": "previews/ink-light.webp", "caption": "Ink blooming on a light theme", "theme": "light" }
     ]
@@ -45,7 +45,12 @@
             { "value": "head", "label": "Head" },
             { "value": "ribbons", "label": "Ribbons" },
             { "value": "circuit", "label": "Circuit" },
-            { "value": "nebula", "label": "Nebula" },
+            { "value": "fission", "label": "Fission" },
+            { "value": "tendrils", "label": "Tendrils" },
+            { "value": "storm", "label": "Storm" },
+            { "value": "reef", "label": "Reef" },
+            { "value": "swarm", "label": "Swarm" },
+            { "value": "mandala", "label": "Mandala" },
             { "value": "ink", "label": "Ink" }
           ],
           "default": "auto",
@@ -152,6 +157,13 @@
           "key": "camera_drift",
           "type": "bool",
           "title": "Camera Drift",
+          "default": true,
+          "apply": "line"
+        },
+        {
+          "key": "camera_follows",
+          "type": "bool",
+          "title": "Camera Follows Music",
           "default": true,
           "apply": "line"
         },
