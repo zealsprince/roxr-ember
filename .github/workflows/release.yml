@@ -31,15 +31,9 @@ jobs:
           - key: linux-x86_64
             runner: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
-          - key: linux-aarch64
-            runner: ubuntu-22.04
-            target: aarch64-unknown-linux-gnu
           - key: macos-aarch64
             runner: macos-15
             target: aarch64-apple-darwin
-          - key: macos-x86_64
-            runner: macos-15
-            target: x86_64-apple-darwin
           # The C runtime linked in, so Windows needs no Visual C++ redistributable.
           - key: windows-x86_64
             runner: windows-2022
@@ -49,7 +43,6 @@ jobs:
     runs-on: ${{ matrix.runner }}
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
-      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
       RUSTFLAGS: ${{ matrix.rustflags }}
     steps:
       - uses: actions/checkout@v4
@@ -59,12 +52,6 @@ jobs:
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal --target ${{ matrix.target }}
           rustup default "$RUST_VERSION"
-
-      - name: Cross linker
-        if: matrix.key == 'linux-aarch64'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu
 
       - name: Build
         shell: bash
@@ -96,9 +83,7 @@ jobs:
         run: |
           cargo xtask pack --complete --tag "$GITHUB_REF_NAME" \
             linux-x86_64=builds/linux-x86_64/roxr-ember \
-            linux-aarch64=builds/linux-aarch64/roxr-ember \
             macos-aarch64=builds/macos-aarch64/roxr-ember \
-            macos-x86_64=builds/macos-x86_64/roxr-ember \
             windows-x86_64=builds/windows-x86_64/roxr-ember.exe
 
       - name: Release

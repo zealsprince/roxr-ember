@@ -29,7 +29,7 @@
       pkgsFor =
         system:
         (if system == "x86_64-darwin" then nixpkgs-x86_64-darwin else nixpkgs).legacyPackages.${system};
-      forEachSystem = f: lib.genAttrs systems (system: f (pkgsFor system));
+      forSystems = names: f: lib.genAttrs names (system: f (pkgsFor system));
 
       # wgpu dlopens the Vulkan loader on Linux, so the binary's own runpath is searched.
       runtimeLibs = pkgs: lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.vulkan-loader ];
@@ -41,7 +41,11 @@
         in
         "${if host.isDarwin then "macos" else host.parsed.kernel.name}-${host.parsed.cpu.name}";
 
-      entryFor = pkgs: (lib.importJSON ./renderer.json).entry.native.${platformKey pkgs};
+      builds = (lib.importJSON ./renderer.json).entry.native;
+      entryFor = pkgs: builds.${platformKey pkgs};
+
+      # The dev shell runs on every system. A package needs a build the manifest lists.
+      packaged = lib.filter (system: builds ? ${platformKey (pkgsFor system)}) systems;
 
       mkEmber =
         pkgs:
@@ -92,12 +96,12 @@
           meta = {
             description = "A GPU smoke and flame renderer for rox's render targets";
             mainProgram = "roxr-ember";
-            platforms = systems;
+            platforms = packaged;
           };
         };
     in
     {
-      packages = forEachSystem (
+      packages = forSystems packaged (
         pkgs:
         let
           ember = mkEmber pkgs;
@@ -108,7 +112,7 @@
         }
       );
 
-      apps = forEachSystem (pkgs: {
+      apps = forSystems packaged (pkgs: {
         default = {
           type = "app";
           program = "${mkEmber pkgs}/share/zealsprince-ember/${entryFor pkgs}";
@@ -116,7 +120,7 @@
         };
       });
 
-      devShells = forEachSystem (
+      devShells = forSystems systems (
         pkgs:
         let
           rustToolchain =
