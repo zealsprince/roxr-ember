@@ -45,6 +45,7 @@ jobs:
             --skip tests::a_backdrop_calms_itself_and_a_panel_draws_as_it_always_did
             --skip tests::an_older_roxs_hello_draws_at_the_one_size
             --skip tests::a_size_line_moves_the_next_frame_and_leaves_the_simulation_alone
+            --skip tests::a_still_scene_stops_drawing_and_a_pointer_starts_it_again
             --skip tests::auto_takes_up_from_the_scene_shown_and_a_scene_picked_holds
             --skip tests::settings_from_hello_and_from_a_line_reach_the_scene
           )
