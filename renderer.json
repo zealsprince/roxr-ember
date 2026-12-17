@@ -178,6 +178,19 @@
           "apply": "line"
         },
         {
+          "key": "detail",
+          "type": "enum",
+          "title": "Detail",
+          "choices": [
+            { "value": "auto", "label": "Auto" },
+            { "value": "high", "label": "High" },
+            { "value": "medium", "label": "Medium" },
+            { "value": "low", "label": "Low" }
+          ],
+          "default": "auto",
+          "apply": "restart"
+        },
+        {
           "key": "ground",
           "type": "enum",
           "title": "Ground",

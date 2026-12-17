@@ -16,7 +16,7 @@ use roxr_ember::mode::Mode;
 use roxr_ember::readback::Cost;
 use roxr_ember::render::Render;
 use roxr_ember::settings::{self, Chosen, DepthOfField, Settings};
-use roxr_ember::sim::Sim;
+use roxr_ember::sim::{Sim, Tuning};
 use roxr_ember::spectrum::{self, Spectrum};
 use roxr_ember::theme::Theme;
 use roxr_ember::wire::{Flow, Hello, Host, Size, Wire};
@@ -236,6 +236,9 @@ impl Ember {
         let settings = chosen.now();
         log::info!("{}", settings.describe());
 
+        let cells = settings.detail.cells(gpu.discrete());
+        log::info!("the simulation's grid is {cells} cells a side");
+
         let host = host_from_env().unwrap_or(hello.host);
         if host == Host::Backdrop {
             log::info!(
@@ -250,9 +253,9 @@ impl Ember {
             covers: None,
             spectrum: None,
             theme: Theme::new(settings.colours),
-            fields: Fields::new(gpu),
-            sim: Sim::new(gpu),
-            render: Render::new(gpu, size.0, size.1),
+            fields: Fields::sized(gpu, cells),
+            sim: Sim::sized(gpu, Tuning::default(), Mode::default(), cells),
+            render: Render::sized(gpu, size.0, size.1, cells),
             camera: Camera::new(size.0 as f32 / size.1 as f32),
             hand: Hand::default(),
             auto: Auto::new(settings.mode),
@@ -394,6 +397,12 @@ impl Ember {
         }
         if now.colours != was.colours {
             self.theme.set_colours(now.colours);
+        }
+        if now.detail != was.detail {
+            log::info!(
+                "detail is read at the start, so {} takes hold with the next session",
+                now.detail.name()
+            );
         }
         self.steer();
         log::info!("now {}", now.describe());
@@ -1039,6 +1048,30 @@ mod tests {
 
     static GPU: Mutex<()> = Mutex::new(());
 
+    #[cfg(not(target_vendor = "apple"))]
+    unsafe fn anonymous() -> i32 {
+        unsafe { libc::memfd_create(c"ember-test-frames".as_ptr(), 0) }
+    }
+
+    // macOS has no memfd, so this is what rox does there: a shared memory object, unlinked once open.
+    #[cfg(target_vendor = "apple")]
+    unsafe fn anonymous() -> i32 {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = std::ffi::CString::new(format!("/ember-test-{}-{n}", std::process::id()))
+            .expect("a name with no NUL");
+
+        unsafe {
+            let fd = libc::shm_open(
+                name.as_ptr(),
+                libc::O_RDWR | libc::O_CREAT | libc::O_EXCL,
+                0o600,
+            );
+            libc::shm_unlink(name.as_ptr());
+            fd
+        }
+    }
+
     struct Block {
         fd: i32,
         view: *const u8,
@@ -1051,8 +1084,8 @@ mod tests {
 
             // SAFETY: a new anonymous file, mapped once here, unmapped and closed in Drop.
             unsafe {
-                let fd = libc::memfd_create(c"ember-test-frames".as_ptr(), 0);
-                assert!(fd >= 0, "memfd_create");
+                let fd = anonymous();
+                assert!(fd >= 0, "no anonymous shared memory");
                 assert_eq!(libc::ftruncate(fd, layout.block_bytes() as i64), 0);
                 let view = libc::mmap(
                     std::ptr::null_mut(),

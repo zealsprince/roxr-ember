@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
 use crate::drive::Drive;
+use crate::fields::N;
 use crate::mode::Mode;
 use crate::sim::Sim;
 use crate::theme::{ColourRange, Colours, Ground, Theme, TrailColour};
@@ -48,6 +49,44 @@ impl DepthOfField {
             DepthOfField::Off => 0.0,
             DepthOfField::Soft => 1.0,
             DepthOfField::Strong => 1.8,
+        }
+    }
+}
+
+/// How fine the simulation's grid is. The cost of a step follows the cube of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Detail {
+    #[default]
+    Auto,
+    High,
+    Medium,
+    Low,
+}
+
+impl Detail {
+    pub const ALL: [Detail; 4] = [Detail::Auto, Detail::High, Detail::Medium, Detail::Low];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Detail::Auto => "auto",
+            Detail::High => "high",
+            Detail::Medium => "medium",
+            Detail::Low => "low",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Detail> {
+        Detail::ALL.into_iter().find(|d| d.name() == name)
+    }
+
+    /// The grid's cells a side. Auto takes the full grid on a discrete card and the smallest on
+    /// anything else: an M1 Pro steps and draws 160 cells at 22 frames a second and 96 at 34.
+    pub fn cells(self, discrete: bool) -> u32 {
+        match self {
+            Detail::Auto if discrete => N,
+            Detail::Auto | Detail::Low => 96,
+            Detail::Medium => 128,
+            Detail::High => N,
         }
     }
 }
@@ -125,6 +164,8 @@ pub struct Settings {
     /// The camera's drift runs at the simulation's pace, so it slows with the music and stops with it.
     pub camera_follows: bool,
     pub depth: DepthOfField,
+    /// Read once, at the start: the fields, the sim and the draw are all built to it.
+    pub detail: Detail,
 }
 
 impl Default for Settings {
@@ -145,6 +186,7 @@ impl Default for Settings {
             drift: true,
             camera_follows: true,
             depth: DepthOfField::Soft,
+            detail: Detail::Auto,
         }
     }
 }
@@ -171,7 +213,7 @@ impl Settings {
 
     pub fn describe(&self) -> String {
         format!(
-            "mode {}, colours from {} {}, ground {}, calm to wild {}, time follows music {:.0}, trail colour by {}, trail length {:.0}, beat pulse {:.0}, sparks {:.0}, emitter drift {:.0}, camera drift {}{}, depth of field {}",
+            "mode {}, colours from {} {}, ground {}, calm to wild {}, time follows music {:.0}, trail colour by {}, trail length {:.0}, beat pulse {:.0}, sparks {:.0}, emitter drift {:.0}, camera drift {}{}, depth of field {}, detail {}",
             if self.auto { "auto" } else { self.mode.name() },
             self.colours.name(),
             self.range.name(),
@@ -192,7 +234,8 @@ impl Settings {
             } else {
                 ""
             },
-            self.depth.name()
+            self.depth.name(),
+            self.detail.name()
         )
     }
 }
@@ -279,6 +322,10 @@ impl Chosen {
                     .as_str()
                     .and_then(DepthOfField::from_name)
                     .map(|depth| self.picked.depth = depth),
+                "detail" => value
+                    .as_str()
+                    .and_then(Detail::from_name)
+                    .map(|detail| self.picked.detail = detail),
                 _ => {
                     if self.said.insert(format!("key {key}")) {
                         log::info!(
@@ -359,7 +406,7 @@ mod tests {
     fn a_whole_set_reaches_every_setting() {
         let mut chosen = Chosen::default();
         chosen.take(&values(
-            r#"{"mode":"ink","colours":"own","colour_range":"wide","ground":"dark","wild":"calm","music_clock":0,"trail_colour":"band","trail_length":20,"pulse":0,"sparks":70,"emitter_drift":60,"camera_drift":false,"camera_follows":true,"depth_of_field":"strong"}"#,
+            r#"{"mode":"ink","colours":"own","colour_range":"wide","ground":"dark","wild":"calm","music_clock":0,"trail_colour":"band","trail_length":20,"pulse":0,"sparks":70,"emitter_drift":60,"camera_drift":false,"camera_follows":true,"depth_of_field":"strong","detail":"medium"}"#,
         ));
 
         assert_eq!(
@@ -380,6 +427,7 @@ mod tests {
                 drift: false,
                 camera_follows: true,
                 depth: DepthOfField::Strong,
+                detail: Detail::Medium,
             }
         );
     }
@@ -472,7 +520,7 @@ mod tests {
         assert_eq!(chosen.now(), Settings::default());
         assert!(chosen.said.is_empty(), "{:?}", chosen.said);
 
-        assert!(declared.len() <= 14, "a list past fourteen wants grouping");
+        assert!(declared.len() <= 15, "a list past fifteen wants grouping");
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 use crate::gpu::Gpu;
 
+/// The grid at full detail, in cells a side.
 pub const N: u32 = 160;
 
 pub const SPHERE_RADIUS: f32 = 0.08;
@@ -31,13 +32,13 @@ pub struct Volume {
 }
 
 impl Volume {
-    fn new(gpu: &Gpu, label: &str, format: wgpu::TextureFormat) -> Volume {
+    fn new(gpu: &Gpu, label: &str, format: wgpu::TextureFormat, n: u32) -> Volume {
         let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
             size: wgpu::Extent3d {
-                width: N,
-                height: N,
-                depth_or_array_layers: N,
+                width: n,
+                height: n,
+                depth_or_array_layers: n,
             },
             mip_level_count: 1,
             sample_count: 1,
@@ -61,11 +62,11 @@ pub struct Pair {
 }
 
 impl Pair {
-    fn new(gpu: &Gpu, label: &str, format: wgpu::TextureFormat) -> Pair {
+    fn new(gpu: &Gpu, label: &str, format: wgpu::TextureFormat, n: u32) -> Pair {
         Pair {
             volumes: [
-                Volume::new(gpu, &format!("{label} a"), format),
-                Volume::new(gpu, &format!("{label} b"), format),
+                Volume::new(gpu, &format!("{label} a"), format, n),
+                Volume::new(gpu, &format!("{label} b"), format, n),
             ],
             front: 0,
         }
@@ -85,6 +86,8 @@ impl Pair {
 }
 
 pub struct Fields {
+    /// Cells a side.
+    pub n: u32,
     pub velocity: Pair,
     pub smoke: Pair,
     pub pressure: Pair,
@@ -99,13 +102,18 @@ pub struct Fields {
 
 impl Fields {
     pub fn new(gpu: &Gpu) -> Fields {
+        Fields::sized(gpu, N)
+    }
+
+    pub fn sized(gpu: &Gpu, n: u32) -> Fields {
         Fields {
-            velocity: Pair::new(gpu, "velocity", VELOCITY),
-            smoke: Pair::new(gpu, "smoke", SMOKE),
-            pressure: Pair::new(gpu, "pressure", SCALAR),
-            divergence: Pair::new(gpu, "divergence", SCALAR),
-            advected: Volume::new(gpu, "advected", SMOKE),
-            advected_velocity: Volume::new(gpu, "advected velocity", VELOCITY),
+            n,
+            velocity: Pair::new(gpu, "velocity", VELOCITY, n),
+            smoke: Pair::new(gpu, "smoke", SMOKE, n),
+            pressure: Pair::new(gpu, "pressure", SCALAR, n),
+            divergence: Pair::new(gpu, "divergence", SCALAR, n),
+            advected: Volume::new(gpu, "advected", SMOKE, n),
+            advected_velocity: Volume::new(gpu, "advected velocity", VELOCITY, n),
             particles: gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("particles"),
                 size: u64::from(PARTICLES) * PARTICLE_BYTES,

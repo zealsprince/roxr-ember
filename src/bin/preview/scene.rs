@@ -152,6 +152,7 @@ pub fn values(settings: &Settings) -> Values {
     values.insert("camera_drift".into(), settings.drift.into());
     values.insert("camera_follows".into(), settings.camera_follows.into());
     values.insert("depth_of_field".into(), settings.depth.name().into());
+    values.insert("detail".into(), settings.detail.name().into());
     values
 }
 
@@ -189,14 +190,16 @@ impl Scene {
         let mut auto = Auto::new(setup.mode);
         auto.seed(setup.seed);
 
-        let sim = Sim::with(gpu, Tuning::from_env(), setup.mode);
-        let mut render = Render::new(gpu, width, height);
+        let mut chosen = Chosen::default();
+        chosen.take(&values(&setup.settings()));
+        let cells = chosen.now().detail.cells(gpu.discrete());
+
+        let sim = Sim::sized(gpu, Tuning::from_env(), setup.mode, cells);
+        let mut render = Render::sized(gpu, width, height, cells);
         render.set_mode(sim.mode());
         let mut camera = Camera::with_view(width as f32 / height as f32, setup.mode.view());
         camera.set_drift(setup.drift);
 
-        let mut chosen = Chosen::default();
-        chosen.take(&values(&setup.settings()));
         let mut sim = sim;
         chosen.now().steer(&mut sim, &mut theme);
         camera.set_follows(chosen.now().camera_follows);
@@ -208,7 +211,7 @@ impl Scene {
 
         Scene {
             gpu: gpu.clone(),
-            fields: Fields::new(gpu),
+            fields: Fields::sized(gpu, cells),
             sim,
             render,
             camera,
@@ -310,8 +313,9 @@ impl Scene {
     }
 
     pub fn reset(&mut self) {
-        self.fields = Fields::new(&self.gpu);
-        self.sim = Sim::with(&self.gpu, Tuning::from_env(), self.sim.mode());
+        let cells = self.fields.n;
+        self.fields = Fields::sized(&self.gpu, cells);
+        self.sim = Sim::sized(&self.gpu, Tuning::from_env(), self.sim.mode(), cells);
         self.settings.steer(&mut self.sim, &mut self.theme);
     }
 

@@ -32,7 +32,8 @@ MODE:  jets|row|vortex|rings|head|ribbons|circuit|fission|tendrils|storm|reef|sw
 KEY:   mode (auto or a MODE), colours (cover, palette, own), colour_range (faithful, wide),
        ground (theme, dark), wild (music, calm, even, wild), music_clock (0 to 100),
        trail_colour (note, band), trail_length (0 to 100), pulse (0 to 100), sparks (0 to 100),
-       emitter_drift (0 to 100), camera_drift (true or false), depth_of_field (off, soft, strong)
+       emitter_drift (0 to 100), camera_drift (true or false), depth_of_field (off, soft, strong),
+       detail (auto, high, medium, low), read at the start
 GESTURE: hover@S=X,Y  click@S=X,Y  stir@S=X,Y,X2,Y2,SECONDS  orbit@S=X,Y,X2,Y2,SECONDS
        scroll@S=LINES  reset@S  leave@S";
 

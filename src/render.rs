@@ -12,8 +12,6 @@ use crate::readback::Output;
 use crate::sim::{Emitter, Focus};
 use crate::theme::{EXPOSURE, Look};
 
-const LIGHT_N: u32 = N / 2;
-
 const BLOOM_LEVELS: usize = 5;
 
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -22,9 +20,8 @@ const FRAME: f32 = 1.0 / 60.0;
 
 const FLASH_DECAY: f32 = 0.8;
 
-const CELL: f32 = 1.0 / N as f32;
-
-const STEP: f32 = 1.5 * CELL;
+/// The march's step, in cells.
+const STEP: f32 = 1.5;
 
 const EMISSION: f32 = 3.0;
 
@@ -1025,6 +1022,7 @@ impl Targets {
 
 pub struct Render {
     gpu: Gpu,
+    cells: u32,
     params: wgpu::Buffer,
     filtered: wgpu::Sampler,
     pipes: Pipelines,
@@ -1095,8 +1093,16 @@ impl Change {
 
 impl Render {
     pub fn new(gpu: &Gpu, width: u32, height: u32) -> Render {
+        Render::sized(gpu, width, height, N)
+    }
+
+    /// `cells` has to be the size of the fields this draws.
+    pub fn sized(gpu: &Gpu, width: u32, height: u32, cells: u32) -> Render {
+        let cell = 1.0 / cells as f32;
+        let light_cells = cells / 2;
+
         let common = format!(
-            "const CELL: f32 = {CELL:?};\n{}",
+            "const CELL: f32 = {cell:?};\n{}",
             include_str!("shaders/draw_common.wgsl")
         );
         let shader = |pass: &str| format!("{common}\n{pass}");
@@ -1167,9 +1173,9 @@ impl Render {
         let light_texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("draw light"),
             size: wgpu::Extent3d {
-                width: LIGHT_N,
-                height: LIGHT_N,
-                depth_or_array_layers: LIGHT_N,
+                width: light_cells,
+                height: light_cells,
+                depth_or_array_layers: light_cells,
             },
             mip_level_count: 1,
             sample_count: 1,
@@ -1198,6 +1204,7 @@ impl Render {
 
         Render {
             gpu: gpu.clone(),
+            cells,
             timer,
             params,
             filtered,
@@ -1719,7 +1726,7 @@ impl Render {
         post_group: &'a wgpu::BindGroup,
         layered: bool,
     ) -> Vec<Step<'a>> {
-        let light = LIGHT_N.div_ceil(4);
+        let light = (self.cells / 2).div_ceil(4);
         let veil = [
             ("veil half", &self.pipes.down, &self.targets.density_half),
             (
@@ -1950,7 +1957,12 @@ impl Render {
             flash,
             spin,
             level: self.level,
-            sphere: [0.06 + 0.08 * high, 0.08 + 0.2 * flash, 0.02, STEP],
+            sphere: [
+                0.06 + 0.08 * high,
+                0.08 + 0.2 * flash,
+                0.02,
+                STEP * (1.0 / self.cells as f32),
+            ],
             shape: [
                 extinction * haze,
                 (EMISSION + FLASH_EMISSION * flash) * style.emission * calm.emission * haze,

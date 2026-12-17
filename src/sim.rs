@@ -805,6 +805,7 @@ struct Timer {
 
 pub struct Sim {
     gpu: Gpu,
+    cells: u32,
     base: Tuning,
     tuning: Tuning,
     mode: Mode,
@@ -938,6 +939,11 @@ impl Sim {
     }
 
     pub fn with(gpu: &Gpu, tuning: Tuning, mode: Mode) -> Sim {
+        Sim::sized(gpu, tuning, mode, N)
+    }
+
+    /// `cells` has to be the size of the fields this sim steps.
+    pub fn sized(gpu: &Gpu, tuning: Tuning, mode: Mode, cells: u32) -> Sim {
         let common = include_str!("shaders/sim_common.wgsl");
         let pipeline =
             |label: &str, source: &str| gpu.compute(label, &format!("{common}\n{source}"), "main");
@@ -955,7 +961,7 @@ impl Sim {
                 "sim correct velocity",
                 &format!(
                     "const LIMIT: f32 = 2.0 * {:?};\n{}",
-                    tuning.max_speed * N as f32,
+                    tuning.max_speed * cells as f32,
                     include_str!("shaders/sim_correct.wgsl")
                 ),
             ),
@@ -1001,6 +1007,7 @@ impl Sim {
 
         Sim {
             gpu: gpu.clone(),
+            cells,
             base,
             tuning,
             mode,
@@ -1586,7 +1593,8 @@ impl Sim {
         let mut pass = self.begin(encoder, slot);
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, group, &[]);
-        pass.dispatch_workgroups(N / 4, N / 4, N / 4);
+        let groups = self.cells.div_ceil(4);
+        pass.dispatch_workgroups(groups, groups, groups);
     }
 
     fn dispatch_particles(
@@ -1876,7 +1884,7 @@ impl Sim {
     }
 
     fn ribbon_seeds(&mut self) {
-        let cells = N as f32;
+        let cells = self.cells as f32;
         for k in 0..RIBBONS {
             let strand = &self.strands[k];
             let side = self.ribbon_sides[k];
@@ -1929,7 +1937,7 @@ impl Sim {
         } else {
             0.0
         };
-        let cells = N as f32;
+        let cells = self.cells as f32;
         let level = 1.0 - LEVEL_SHARE + LEVEL_SHARE * drive.level;
         let mut energy = [0.0; MAX_JETS];
         let mut note = [0.0; MAX_JETS];
@@ -2179,7 +2187,7 @@ impl Sim {
 
     /// Seeds for tips laying strands behind them, Tendrils' and Reef's.
     fn strand_seeds(&mut self, moment: &mut Moment, strands: &[Strand], lines: f32, half: f32) {
-        let cells = N as f32;
+        let cells = self.cells as f32;
         for (i, strand) in strands.iter().enumerate() {
             moment.tips[i] = strand.position;
             moment.tip_headings[i] = strand.heading;
@@ -2198,7 +2206,7 @@ impl Sim {
 
     /// Seeds for clusters of splats, Fission's and the scenes that borrow its clusters.
     fn splat_seeds(&mut self, moment: &mut Moment, splats: &[crate::fission::Splat]) {
-        let cells = N as f32;
+        let cells = self.cells as f32;
         for (i, splat) in splats.iter().enumerate() {
             moment.tips[i] = splat.centre;
             moment.tip_headings[i] = splat.axis;
@@ -2299,7 +2307,7 @@ impl Sim {
 
     fn params(&self, drive: &Drive, dt: f32) -> Params {
         let t = &self.tuning;
-        let cells = N as f32;
+        let cells = self.cells as f32;
         let swirl = self.mode.swirl();
 
         let mut origins = [[0.0; 4]; MAX_EMITTERS];
@@ -2398,7 +2406,7 @@ impl Sim {
         }
 
         Params {
-            n: N,
+            n: self.cells,
             radius: self.radius() * cells,
             dt,
             time: (self.time % 3600.0) as f32,
@@ -2831,10 +2839,11 @@ pub fn map(gpu: &Gpu, buffer: &wgpu::Buffer) -> Option<Vec<u8>> {
 }
 
 pub fn read_volume(gpu: &Gpu, volume: &Volume) -> Vec<[f32; 4]> {
-    let row = N * 8;
+    let n = volume.texture.width();
+    let row = n * 8;
     let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("sim volume readback"),
-        size: u64::from(row * N * N),
+        size: u64::from(row * n * n),
         usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
@@ -2847,13 +2856,13 @@ pub fn read_volume(gpu: &Gpu, volume: &Volume) -> Vec<[f32; 4]> {
             layout: wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(row),
-                rows_per_image: Some(N),
+                rows_per_image: Some(n),
             },
         },
         wgpu::Extent3d {
-            width: N,
-            height: N,
-            depth_or_array_layers: N,
+            width: n,
+            height: n,
+            depth_or_array_layers: n,
         },
     );
     gpu.queue.submit([encoder.finish()]);

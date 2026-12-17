@@ -45,6 +45,12 @@ impl Gpu {
         Ok((Gpu { device, queue }, name))
     }
 
+    /// A card of its own, as opposed to graphics built into the processor, a software driver or
+    /// anything the driver won't name.
+    pub fn discrete(&self) -> bool {
+        self.device.adapter_info().device_type == wgpu::DeviceType::DiscreteGpu
+    }
+
     pub fn compute(&self, label: &str, source: &str, entry: &str) -> wgpu::ComputePipeline {
         let module = self
             .device
