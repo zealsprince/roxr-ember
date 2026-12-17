@@ -126,6 +126,21 @@ pub struct TextureHello {
     pub driver_uuid: String,
 }
 
+/// The texture rox lends on Windows: a Direct3D 11 texture shared by NT handle.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct D3dTextureHello {
+    pub handle: u64,
+    pub width: u32,
+    pub height: u32,
+    pub handle_type: String,
+    pub format: i32,
+    #[serde(default)]
+    pub view_formats: Vec<i32>,
+    pub bind_flags: u32,
+    pub misc_flags: u32,
+    pub adapter_luid: String,
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 struct PaletteLine {
     #[serde(default)]
@@ -258,6 +273,7 @@ pub struct Hello {
     pub handle: u64,
     pub cover: Option<CoverHello>,
     pub texture: Option<TextureHello>,
+    pub d3d_texture: Option<D3dTextureHello>,
     pub spectrum: Option<SpectrumHello>,
     pub frames: Option<Size>,
     pub settings: Option<Values>,
@@ -948,16 +964,21 @@ impl Inbox {
             let cover = line
                 .cover
                 .and_then(|value| serde_json::from_value::<CoverHello>(value).ok());
-            // rox describes a Direct3D texture with other fields, and this can't draw into one.
+            // Linux's Vulkan texture and Windows' Direct3D one share no required key.
             let texture = line
                 .texture
-                .and_then(|value| serde_json::from_value::<TextureHello>(value).ok());
+                .as_ref()
+                .and_then(|value| serde_json::from_value::<TextureHello>(value.clone()).ok());
+            let d3d_texture = line
+                .texture
+                .and_then(|value| serde_json::from_value::<D3dTextureHello>(value).ok());
             self.hello = Some(Hello {
                 width: line.width.unwrap_or(0),
                 height: line.height.unwrap_or(0),
                 handle: line.handle.unwrap_or(0),
                 cover,
                 texture,
+                d3d_texture,
                 spectrum: line.spectrum,
                 frames: line.frames,
                 settings: line.settings,
@@ -1545,6 +1566,7 @@ mod tests {
                 height: 256
             })
         );
+        assert_eq!(hello.d3d_texture, None);
         let texture = hello.texture.unwrap();
         assert_eq!((texture.fd, texture.format, texture.usage), (5, 37, 31));
         assert_eq!(texture.view_formats, [43, 37]);
@@ -1571,6 +1593,7 @@ mod tests {
 
                 if hello.cover.is_some() {
                     assert_eq!(hello.texture.is_some(), texture, "{system}");
+                    assert_eq!(hello.d3d_texture.is_some(), system == "windows", "{system}");
                     assert_eq!(inbox.max_fps, Some(30.0), "{system}");
                 }
             }
@@ -1589,7 +1612,7 @@ mod tests {
     }
 
     #[test]
-    fn a_direct3d_texture_is_passed_over() {
+    fn a_direct3d_texture_is_read_apart_from_a_vulkan_one() {
         let inbox = mapped(&[
             r#"{"hello":1,"width":1920,"height":1080,"handle":420,"texture":{"handle":424,"width":1920,"height":1080,"handle_type":"d3d11-texture","format":27,"view_formats":[29,28],"bind_flags":168,"misc_flags":2050,"adapter_luid":"1032547601000000"}}"#,
         ]);
@@ -1597,6 +1620,12 @@ mod tests {
 
         assert_eq!((hello.width, hello.height, hello.handle), (1920, 1080, 420));
         assert_eq!(hello.texture, None);
+
+        let texture = hello.d3d_texture.unwrap();
+        assert_eq!((texture.handle, texture.format), (424, 27));
+        assert_eq!(texture.view_formats, [29, 28]);
+        assert_eq!((texture.bind_flags, texture.misc_flags), (168, 2050));
+        assert_eq!(texture.adapter_luid, "1032547601000000");
     }
 
     #[test]

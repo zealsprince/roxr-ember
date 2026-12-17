@@ -31,3 +31,6 @@ pub mod wire;
 
 #[cfg(all(unix, not(target_vendor = "apple")))]
 pub mod shared_texture;
+
+#[cfg(windows)]
+pub mod d3d_texture;

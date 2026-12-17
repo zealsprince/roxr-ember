@@ -24,10 +24,13 @@ use roxr_ember::wire::{Flow, Hello, Host, Size, Wire};
 #[cfg(all(unix, not(target_vendor = "apple")))]
 use roxr_ember::shared_texture::Lent;
 
-#[cfg(not(all(unix, not(target_vendor = "apple"))))]
+#[cfg(windows)]
+use roxr_ember::d3d_texture::Lent;
+
+#[cfg(not(any(windows, all(unix, not(target_vendor = "apple")))))]
 enum Lent {}
 
-#[cfg(not(all(unix, not(target_vendor = "apple"))))]
+#[cfg(not(any(windows, all(unix, not(target_vendor = "apple")))))]
 impl Lent {
     fn acquire(&self, _: &Gpu) -> Result<wgpu::CommandBuffer, String> {
         match *self {}
@@ -353,13 +356,13 @@ impl Ember {
         settings::response(self.wild()) * calm
     }
 
-    #[cfg(all(unix, not(target_vendor = "apple")))]
+    #[cfg(any(windows, all(unix, not(target_vendor = "apple"))))]
     fn lend(&mut self, lent: Lent) {
         self.render.lend(&lent.view);
         self.lent = Some(lent);
     }
 
-    #[cfg(not(all(unix, not(target_vendor = "apple"))))]
+    #[cfg(not(any(windows, all(unix, not(target_vendor = "apple")))))]
     fn lend(&mut self, lent: Lent) {
         match lent {}
     }
@@ -721,7 +724,7 @@ fn freeze_at() -> Option<u64> {
     Some((seconds.max(0.0) * f64::from(RATE)) as u64)
 }
 
-#[cfg(all(unix, not(target_vendor = "apple")))]
+#[cfg(any(windows, all(unix, not(target_vendor = "apple"))))]
 fn texture_refused() -> bool {
     std::env::var_os("EMBER_NO_TEXTURE").is_some_and(|value| value == "1")
 }
@@ -735,7 +738,10 @@ fn open(hello: &Hello, width: u32, height: u32) -> Result<(Gpu, String, Option<L
     };
 
     let Some(texture) = &hello.texture else {
-        return slots("rox lent no GPU texture".into());
+        return slots(match &hello.d3d_texture {
+            Some(texture) => format!("the texture's handle is {}", texture.handle_type),
+            None => "rox lent no GPU texture".into(),
+        });
     };
     if texture_refused() {
         return slots("EMBER_NO_TEXTURE is set".into());
@@ -764,7 +770,48 @@ fn open(hello: &Hello, width: u32, height: u32) -> Result<(Gpu, String, Option<L
     }
 }
 
-#[cfg(not(all(unix, not(target_vendor = "apple"))))]
+#[cfg(windows)]
+fn open(hello: &Hello, width: u32, height: u32) -> Result<(Gpu, String, Option<Lent>), String> {
+    let slots = |why: String| -> Result<(Gpu, String, Option<Lent>), String> {
+        log::info!("{why}, drawing into the shared memory slots");
+        let (gpu, name) = Gpu::new()?;
+        Ok((gpu, name, None))
+    };
+
+    let Some(texture) = &hello.d3d_texture else {
+        return slots(match &hello.texture {
+            Some(texture) => format!("the texture's handle is {}", texture.handle_type),
+            None => "rox lent no GPU texture".into(),
+        });
+    };
+    if texture_refused() {
+        return slots("EMBER_NO_TEXTURE is set".into());
+    }
+
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::DX12,
+        ..wgpu::InstanceDescriptor::new_without_display_handle_from_env()
+    });
+    let adapter = match roxr_ember::d3d_texture::adapter(&instance, texture) {
+        Ok(adapter) => adapter,
+        Err(why) => return slots(why),
+    };
+
+    let (gpu, name) = Gpu::from_adapter(&adapter)?;
+    match roxr_ember::d3d_texture::import(&gpu, texture, width, height) {
+        Ok(lent) => {
+            log::info!("drawing into rox's GPU texture");
+            Ok((gpu, name, Some(lent)))
+        }
+
+        Err(why) => {
+            log::info!("{why}, drawing into the shared memory slots");
+            Ok((gpu, name, None))
+        }
+    }
+}
+
+#[cfg(not(any(windows, all(unix, not(target_vendor = "apple")))))]
 fn open(hello: &Hello, _: u32, _: u32) -> Result<(Gpu, String, Option<Lent>), String> {
     if hello.texture.is_some() {
         log::info!("this build can't draw into a GPU texture, drawing into the slots");
@@ -993,7 +1040,7 @@ impl log::Log for Logger {
     fn flush(&self) {}
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use roxr_ember::wire::SpectrumHello;
