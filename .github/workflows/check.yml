@@ -55,3 +55,20 @@ jobs:
       - run: cargo fmt --check --manifest-path xtask/Cargo.toml
       - run: cargo clippy --locked --manifest-path xtask/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --locked --manifest-path xtask/Cargo.toml
+
+  # Apple silicon is the one system where a shared block is longer than what was asked for,
+  # and where the binary's tests make theirs with shm_open. The runner has Metal, so
+  # nothing is skipped.
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy
+          rustup default "$RUST_VERSION"
+
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --release --locked
+      - run: cargo build --release --locked --bin roxr-ember
