@@ -1,8 +1,11 @@
 name: Release
 
+# A run started by hand builds and packs the same way and stops short of the release, with the
+# package left on the run as an artifact.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -18,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
-      - run: cargo xtask version --tag "$GITHUB_REF_NAME"
+      - run: cargo xtask version ${{ github.ref_type == 'tag' && format('--tag {0}', github.ref_name) || '' }}
 
   build:
     needs: version
@@ -81,12 +84,19 @@ jobs:
 
       - name: Pack
         run: |
-          cargo xtask pack --complete --tag "$GITHUB_REF_NAME" \
+          cargo xtask pack --complete ${{ github.ref_type == 'tag' && format('--tag {0}', github.ref_name) || '' }} \
             linux-x86_64=builds/linux-x86_64/roxr-ember \
             macos-aarch64=builds/macos-aarch64/roxr-ember \
             windows-x86_64=builds/windows-x86_64/roxr-ember.exe
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package
+          path: dist/
+          if-no-files-found: error
+
       - name: Release
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
