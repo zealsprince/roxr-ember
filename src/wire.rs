@@ -26,7 +26,7 @@ struct Line {
     /// `null` means something here, so a key that's there is told from one that isn't.
     #[serde(default, deserialize_with = "present")]
     cover: Option<serde_json::Value>,
-    texture: Option<TextureHello>,
+    texture: Option<serde_json::Value>,
     spectrum: Option<SpectrumHello>,
     palette: Option<PaletteLine>,
     frames: Option<Size>,
@@ -945,12 +945,16 @@ impl Inbox {
             let cover = line
                 .cover
                 .and_then(|value| serde_json::from_value::<CoverHello>(value).ok());
+            // rox describes a Direct3D texture with other fields, and this can't draw into one.
+            let texture = line
+                .texture
+                .and_then(|value| serde_json::from_value::<TextureHello>(value).ok());
             self.hello = Some(Hello {
                 width: line.width.unwrap_or(0),
                 height: line.height.unwrap_or(0),
                 handle: line.handle.unwrap_or(0),
                 cover,
-                texture: line.texture,
+                texture,
                 spectrum: line.spectrum,
                 frames: line.frames,
                 settings: line.settings,
@@ -1531,6 +1535,17 @@ mod tests {
         assert_eq!((texture.fd, texture.format, texture.usage), (5, 37, 31));
         assert_eq!(texture.view_formats, [43, 37]);
         assert_eq!(texture.allocation_size, 8_847_360);
+    }
+
+    #[test]
+    fn a_direct3d_texture_is_passed_over() {
+        let inbox = mapped(&[
+            r#"{"hello":1,"width":1920,"height":1080,"handle":420,"texture":{"handle":424,"width":1920,"height":1080,"handle_type":"d3d11-texture","format":27,"view_formats":[29,28],"bind_flags":168,"misc_flags":2050,"adapter_luid":"1032547601000000"}}"#,
+        ]);
+        let hello = inbox.hello.unwrap();
+
+        assert_eq!((hello.width, hello.height, hello.handle), (1920, 1080, 420));
+        assert_eq!(hello.texture, None);
     }
 
     #[test]
