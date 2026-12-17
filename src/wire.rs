@@ -23,6 +23,8 @@ struct Line {
     playing: Option<bool>,
     pointer: Option<Pointer>,
     pause: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
+    max_fps: Option<serde_json::Value>,
     /// `null` means something here, so a key that's there is told from one that isn't.
     #[serde(default, deserialize_with = "present")]
     cover: Option<serde_json::Value>,
@@ -929,6 +931,7 @@ struct Inbox {
     size: Option<Size>,
     settings: Option<Values>,
     paused: bool,
+    max_fps: Option<f32>,
     closed: bool,
     pointers: PointerTally,
     palette_said: String,
@@ -1004,6 +1007,12 @@ impl Inbox {
         }
         if let Some(paused) = line.pause {
             self.paused = paused;
+        }
+        if let Some(limit) = line.max_fps {
+            self.max_fps = limit
+                .as_f64()
+                .map(|fps| fps as f32)
+                .filter(|fps| fps.is_finite() && *fps > 0.0);
         }
     }
 }
@@ -1081,6 +1090,11 @@ impl Wire {
             }
             inbox = wake.wait_timeout(inbox, until - now).unwrap().0;
         }
+    }
+
+    /// The most frames a second rox will show, or None when nothing holds it.
+    pub fn max_fps(&self) -> Option<f32> {
+        self.shared.0.lock().unwrap().max_fps
     }
 
     pub fn take(&self, dt: f32) -> Drive {
@@ -1535,6 +1549,43 @@ mod tests {
         assert_eq!((texture.fd, texture.format, texture.usage), (5, 37, 31));
         assert_eq!(texture.view_formats, [43, 37]);
         assert_eq!(texture.allocation_size, 8_847_360);
+    }
+
+    /// Copied from rox's examples/renderers/hello, which rox holds its own code to.
+    #[test]
+    fn hello_reads_as_each_system_writes_it() {
+        for (system, lines, texture) in [
+            ("linux", include_str!("../tests/hello/linux.jsonl"), true),
+            ("macos", include_str!("../tests/hello/macos.jsonl"), false),
+            (
+                "windows",
+                include_str!("../tests/hello/windows.jsonl"),
+                false,
+            ),
+            ("later", include_str!("../tests/hello/later.jsonl"), false),
+        ] {
+            for line in lines.lines() {
+                let inbox = mapped(&[line]);
+                let hello = inbox.hello.unwrap_or_else(|| panic!("{system}: {line}"));
+                assert!(hello.width > 0 && hello.height > 0, "{system}");
+
+                if hello.cover.is_some() {
+                    assert_eq!(hello.texture.is_some(), texture, "{system}");
+                    assert_eq!(inbox.max_fps, Some(30.0), "{system}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_limit_comes_in_hello_and_moves_after_it() {
+        let hello = r#"{"hello":1,"width":640,"height":360,"handle":0,"max_fps":30}"#;
+
+        assert_eq!(mapped(&[hello]).max_fps, Some(30.0));
+        assert_eq!(mapped(&[hello, r#"{"max_fps":15}"#]).max_fps, Some(15.0));
+        assert_eq!(mapped(&[hello, r#"{"max_fps":null}"#]).max_fps, None);
+        assert_eq!(mapped(&[hello, r#"{"max_fps":"a"}"#]).max_fps, None);
+        assert_eq!(mapped(&[hello, r#"{"pause":true}"#]).max_fps, Some(30.0));
     }
 
     #[test]

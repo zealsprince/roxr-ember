@@ -102,6 +102,7 @@ fn run() -> Result<(), String> {
     let frame_time = Duration::from_secs(1) / RATE;
     let mut stdout = std::io::stdout().lock();
     let mut due = Instant::now();
+    let mut shown = Pace::default();
 
     loop {
         let (flow, was_paused) = ember.wire.wait(due);
@@ -116,14 +117,17 @@ fn run() -> Result<(), String> {
             ember.tally = Tally::new();
         }
 
-        if let Some(line) = ember.frame()? {
+        let draw = shown.due(now, ember.wire.max_fps(), frame_time);
+        let line = ember.frame(draw)?;
+        let drew = line.is_some();
+        if let Some(line) = line {
             stdout
                 .write_all(line.as_bytes())
                 .and_then(|_| stdout.flush())
                 .map_err(|e| format!("stdout: {e}"))?;
         }
 
-        if ember.n == 1 {
+        if drew && ember.n == 1 {
             let ms = |d: Duration| d.as_secs_f64() * 1e3;
             log::info!(
                 "first frame {:.0} ms after the start: hello at {:.0} ms, the device at {:.0} ms, the scene built at {:.0} ms",
@@ -135,6 +139,31 @@ fn run() -> Result<(), String> {
         }
 
         due = (due + frame_time).max(now);
+    }
+}
+
+/// Which steps are drawn. The simulation always steps at `RATE`, so a limit from rox takes frames
+/// away and leaves the motion its speed.
+#[derive(Default)]
+struct Pace {
+    next: Option<Instant>,
+}
+
+impl Pace {
+    fn due(&mut self, now: Instant, max_fps: Option<f32>, step: Duration) -> bool {
+        let Some(limit) = max_fps.filter(|fps| *fps < RATE as f32) else {
+            self.next = None;
+            return true;
+        };
+
+        // Half a step early counts, or a step a hair short of its time would cost a whole one.
+        let next = self.next.unwrap_or(now);
+        if now + step / 2 < next {
+            return false;
+        }
+
+        self.next = Some((next + Duration::from_secs_f32(1.0 / limit)).max(now));
+        true
     }
 }
 
@@ -170,6 +199,8 @@ struct Ember {
     kept: Option<(std::path::PathBuf, Kept)>,
     since_kept: f32,
     still: u32,
+    /// rox sent something to show since the last frame drawn.
+    told_since: bool,
     drawn: Option<(glam::Mat4, roxr_ember::theme::Look)>,
 
     freeze: Option<u64>,
@@ -242,6 +273,7 @@ impl Ember {
             kept: None,
             since_kept: 0.0,
             still: 0,
+            told_since: false,
             drawn: None,
             freeze: freeze_at(),
             n: 0,
@@ -420,8 +452,8 @@ impl Ember {
         );
     }
 
-    /// The line announcing this step's frame, or none when nothing has moved for a while and rox can keep showing the last.
-    fn frame(&mut self) -> Result<Option<String>, String> {
+    /// The line announcing this step's frame. None for a step that isn't drawn, or when nothing has moved for a while and rox can keep showing the last.
+    fn frame(&mut self, draw: bool) -> Result<Option<String>, String> {
         let dt = 1.0 / RATE as f32;
         let mut told = false;
 
@@ -525,6 +557,12 @@ impl Ember {
             }
             self.keep_camera(dt);
         }
+
+        self.told_since |= told;
+        if !draw {
+            return Ok(None);
+        }
+        let told = std::mem::take(&mut self.told_since);
 
         let view = self.camera.view_projection();
         let unchanged = self
@@ -951,6 +989,27 @@ mod tests {
     use super::*;
     use roxr_ember::wire::SpectrumHello;
 
+    /// How many of two seconds of steps a limit draws.
+    fn drawn(max_fps: Option<f32>) -> usize {
+        let step = Duration::from_secs(1) / RATE;
+        let start = Instant::now();
+        let mut pace = Pace::default();
+
+        (0..2 * RATE)
+            .filter(|n| pace.due(start + step * *n, max_fps, step))
+            .count()
+    }
+
+    #[test]
+    fn a_limit_draws_that_many_of_the_steps() {
+        assert_eq!(drawn(None), 120);
+        assert_eq!(drawn(Some(60.0)), 120);
+        assert_eq!(drawn(Some(144.0)), 120);
+        assert_eq!(drawn(Some(30.0)), 60);
+        assert_eq!(drawn(Some(15.0)), 30);
+        assert!((89..=91).contains(&drawn(Some(45.0))));
+    }
+
     #[test]
     fn with_no_spectrum_lent_the_jets_fall_back_to_the_bands() {
         assert!(open_spectrum(&Hello::default(), Mode::Jets).is_none());
@@ -1108,7 +1167,7 @@ mod tests {
                     ember.wire.line(br#"{"size":{"width":480,"height":272}}"#);
                 }
 
-                let line = ember.frame().expect("a frame");
+                let line = ember.frame(true).expect("a frame");
                 let slot = (n % 2) as u32;
                 assert_eq!(line, Some(format!("f {n} {slot}\n")));
 
@@ -1158,12 +1217,12 @@ mod tests {
         assert_eq!(ember.sim.mode(), Mode::Ink);
         assert_eq!(ember.camera.view(), Mode::Ink.view());
         assert_eq!(ember.settings.colours, Colours::Own);
-        ember.frame().expect("a frame");
+        ember.frame(true).expect("a frame");
 
         ember.wire.line(
             br#"{"settings":{"mode":"row","colours":"palette","wild":90.0,"camera_drift":false,"sparkle":1}}"#,
         );
-        ember.frame().expect("a frame");
+        ember.frame(true).expect("a frame");
         assert_eq!(ember.sim.mode(), Mode::Row);
         assert_eq!(ember.camera.view(), Mode::Row.view());
         assert_eq!(ember.settings.colours, Colours::Palette);
@@ -1176,7 +1235,7 @@ mod tests {
         ember
             .wire
             .line(br#"{"settings":{"mode":"plaid","colours":"own"}}"#);
-        ember.frame().expect("a frame");
+        ember.frame(true).expect("a frame");
         assert_eq!(ember.sim.mode(), Mode::Row);
         assert_eq!(ember.settings.colours, Colours::Own);
     }
@@ -1192,16 +1251,16 @@ mod tests {
         let mut ember = ember(&gpu, &block, &hello);
         assert!(ember.settings.auto);
         assert_eq!(ember.sim.mode(), Mode::Jets);
-        ember.frame().expect("a frame");
+        ember.frame(true).expect("a frame");
 
         ember.wire.line(br#"{"settings":{"mode":"fission"}}"#);
-        ember.frame().expect("a frame");
+        ember.frame(true).expect("a frame");
         assert_eq!(
             (ember.settings.auto, ember.sim.mode()),
             (false, Mode::Fission)
         );
         ember.wire.line(br#"{"settings":{"mode":"auto"}}"#);
-        ember.frame().expect("a frame");
+        ember.frame(true).expect("a frame");
         assert_eq!(
             (ember.settings.auto, ember.sim.mode()),
             (true, Mode::Fission)
@@ -1209,7 +1268,7 @@ mod tests {
         assert_eq!(ember.camera.view(), Mode::Fission.view());
 
         for _ in 0..60 * 60 {
-            ember.frame().expect("a frame");
+            ember.frame(true).expect("a frame");
         }
         assert_eq!(ember.sim.mode(), Mode::Fission);
     }
@@ -1237,7 +1296,7 @@ mod tests {
         backdrop
             .wire
             .line(br#"{"settings":{"mode":"ribbons","wild":100}}"#);
-        backdrop.frame().expect("a frame");
+        backdrop.frame(true).expect("a frame");
         assert_eq!(backdrop.sim.mode(), Mode::Ribbons);
         assert_eq!(backdrop.wild(), 100.0);
         assert_eq!(
@@ -1264,7 +1323,7 @@ mod tests {
         ember.wire.line(br#"{"size":{"width":64,"height":32}}"#);
         for n in 0..3u64 {
             assert_eq!(
-                ember.frame().expect("a frame"),
+                ember.frame(true).expect("a frame"),
                 Some(format!("f {n} {}\n", n % 2))
             );
             assert_eq!(block.slot((n % 2) as u32), (2 * n + 2, 128, 64));
@@ -1285,7 +1344,7 @@ mod tests {
         let mut drawn = 0;
         let mut quiet = 0;
         for _ in 0..600 {
-            match ember.frame().expect("a frame") {
+            match ember.frame(true).expect("a frame") {
                 Some(_) => drawn += 1,
                 None => quiet += 1,
             }
@@ -1296,6 +1355,6 @@ mod tests {
         ember
             .wire
             .line(br#"{"pointer":{"kind":"move","x":0.5,"y":0.5}}"#);
-        assert!(ember.frame().expect("a frame").is_some());
+        assert!(ember.frame(true).expect("a frame").is_some());
     }
 }
