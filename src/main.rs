@@ -236,7 +236,7 @@ impl Ember {
         let settings = chosen.now();
         log::info!("{}", settings.describe());
 
-        let cells = settings.detail.cells(gpu.discrete());
+        let cells = settings.detail.cells(gpu.class());
         log::info!("the simulation's grid is {cells} cells a side");
 
         let host = host_from_env().unwrap_or(hello.host);

@@ -192,7 +192,7 @@ impl Scene {
 
         let mut chosen = Chosen::default();
         chosen.take(&values(&setup.settings()));
-        let cells = chosen.now().detail.cells(gpu.discrete());
+        let cells = chosen.now().detail.cells(gpu.class());
 
         let sim = Sim::sized(gpu, Tuning::from_env(), setup.mode, cells);
         let mut render = Render::sized(gpu, width, height, cells);

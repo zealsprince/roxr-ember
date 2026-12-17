@@ -6,6 +6,16 @@ pub struct Gpu {
     pub queue: wgpu::Queue,
 }
 
+/// How strong the graphics are, as far as the driver says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Class {
+    /// A card of its own.
+    Discrete,
+    AppleSilicon,
+    /// Graphics built into the processor, a software driver or anything the driver won't name.
+    Other,
+}
+
 impl Gpu {
     pub fn new() -> Result<(Gpu, String), String> {
         let instance =
@@ -45,10 +55,20 @@ impl Gpu {
         Ok((Gpu { device, queue }, name))
     }
 
-    /// A card of its own, as opposed to graphics built into the processor, a software driver or
-    /// anything the driver won't name.
-    pub fn discrete(&self) -> bool {
-        self.device.adapter_info().device_type == wgpu::DeviceType::DiscreteGpu
+    /// What Auto goes by. Every Apple silicon Mac reports as integrated, a Max chip included, and
+    /// they outrun the integrated graphics Low is there for.
+    pub fn class(&self) -> Class {
+        match self.device.adapter_info().device_type {
+            wgpu::DeviceType::DiscreteGpu => Class::Discrete,
+
+            wgpu::DeviceType::IntegratedGpu
+                if cfg!(all(target_os = "macos", target_arch = "aarch64")) =>
+            {
+                Class::AppleSilicon
+            }
+
+            _ => Class::Other,
+        }
     }
 
     pub fn compute(&self, label: &str, source: &str, entry: &str) -> wgpu::ComputePipeline {

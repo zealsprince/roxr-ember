@@ -2,6 +2,7 @@ use std::collections::HashSet;
 
 use crate::drive::Drive;
 use crate::fields::N;
+use crate::gpu::Class;
 use crate::mode::Mode;
 use crate::sim::Sim;
 use crate::theme::{ColourRange, Colours, Ground, Theme, TrailColour};
@@ -79,14 +80,14 @@ impl Detail {
         Detail::ALL.into_iter().find(|d| d.name() == name)
     }
 
-    /// The grid's cells a side. Auto takes the full grid on a discrete card and the smallest on
-    /// anything else: an M1 Pro steps and draws 160 cells at 22 frames a second and 96 at 34.
-    pub fn cells(self, discrete: bool) -> u32 {
-        match self {
-            Detail::Auto if discrete => N,
-            Detail::Auto | Detail::Low => 96,
-            Detail::Medium => 128,
-            Detail::High => N,
+    /// The grid's cells a side. Auto takes the full grid on a discrete card, the middle one on
+    /// Apple silicon and the smallest on anything else. An M1 Pro draws Jets at 1792x848 at 24
+    /// frames a second with 160 cells, 36 with 128 and 47 with 96.
+    pub fn cells(self, class: Class) -> u32 {
+        match (self, class) {
+            (Detail::High, _) | (Detail::Auto, Class::Discrete) => N,
+            (Detail::Medium, _) | (Detail::Auto, Class::AppleSilicon) => 128,
+            (Detail::Low, _) | (Detail::Auto, Class::Other) => 96,
         }
     }
 }
@@ -498,6 +499,17 @@ mod tests {
         let mut chosen = Chosen::default();
         chosen.take(&values(r#"{"mode":"rings"}"#));
         assert_eq!(chosen.now().mode, Mode::Rings);
+    }
+
+    #[test]
+    fn auto_goes_by_the_graphics() {
+        assert_eq!(Detail::Auto.cells(Class::Discrete), N);
+        assert_eq!(Detail::Auto.cells(Class::AppleSilicon), 128);
+        assert_eq!(Detail::Auto.cells(Class::Other), 96);
+
+        // A level picked by hand holds whatever the graphics are.
+        assert_eq!(Detail::High.cells(Class::Other), N);
+        assert_eq!(Detail::Low.cells(Class::Discrete), 96);
     }
 
     #[test]

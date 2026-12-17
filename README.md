@@ -13,7 +13,7 @@ Ember is a renderer for [rox](https://github.com/zealsprince/rox), the desktop m
 
 Linux on x86-64, macOS on Apple silicon or Windows on x86-64, and a GPU whose driver can bind `R16Float` 3D textures for storage, through Vulkan on Linux, Metal on macOS or Direct3D 12 on Windows. Linux builds need glibc 2.35 or later and the Vulkan loader, `libvulkan.so.1`. On NixOS, build from source.
 
-The Detail setting on Ember's target sets how fine the simulation's grid is: 160 cells a side at High, 128 at Medium and 96 at Low. Auto takes High on a discrete graphics card and Low on anything else.
+The Detail setting on Ember's target sets how fine the simulation's grid is: 160 cells a side at High, 128 at Medium and 96 at Low. Auto takes High on a discrete graphics card, Medium on Apple silicon and Low on anything else.
 
 ## Installing it into rox
 
