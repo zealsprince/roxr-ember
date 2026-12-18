@@ -1,12 +1,19 @@
 # roxr-ember
 
-Ember is a renderer for [rox](https://github.com/zealsprince/rox), the desktop music player. It draws glowing gas on the GPU, driven by the music and coloured from the track's cover or rox's theme, in fourteen scenes it moves between as the music changes.
+Pyroclastic horizons for your music. Ember is a renderer for [rox](https://github.com/zealsprince/rox), the desktop music player. It simulates glowing gas on the GPU, moves it with the playing track's spectrum and beat, and colours it from the track's cover or rox's theme, in fourteen scenes it moves between as the music changes.
 
 <p>
-  <img src="previews/jets.webp" width="49%" alt="Jets">
-  <img src="previews/fission.webp" width="49%" alt="Fission">
-  <img src="previews/circuit.webp" width="49%" alt="Circuit">
-  <img src="previews/ink-light.webp" width="49%" alt="Ink on a light theme">
+  <img src="previews/rings.webp" width="100%" alt="Rings">
+</p>
+<p>
+  <img src="previews/jets.webp" width="32%" alt="Jets">
+  <img src="previews/reef.webp" width="32%" alt="Reef">
+  <img src="previews/ink-light.webp" width="32%" alt="Ink on a light theme">
+</p>
+<p>
+  <img src="previews/fission.webp" width="32%" alt="Fission">
+  <img src="previews/storm.webp" width="32%" alt="Storm">
+  <img src="previews/mandala.webp" width="32%" alt="Mandala">
 </p>
 
 ## Requirements

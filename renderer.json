@@ -1,7 +1,7 @@
 {
   "id": "zealsprince-ember",
   "name": "Ember",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "api": 1,
   "entry": {
     "native": {
@@ -13,12 +13,14 @@
   "meta": {
     "author": "zealsprince",
     "license": "MIT OR Apache-2.0",
-    "description": "Jets of glowing gas out of a dark sphere, a spectrum around it, simulated and drawn on the GPU and coloured from the playing track's cover. Each jet follows its own part of the music's spectrum, kicks flare the bass jets and the kit's hats and snares flare the high ones.",
+    "description": "Pyroclastic horizons for your music. Ember simulates glowing gas on the GPU, moves it with the playing track's spectrum and beat, and colours it from the cover. Fourteen scenes, from jets out of a dark sphere and a ringed sphere to a storm, a reef, a mandala and ink in water. Auto moves between them as the music changes.",
     "previews": [
-      { "file": "previews/jets.webp", "caption": "Jets out of a hole, the spectrum round it", "theme": "dark" },
-      { "file": "previews/fission.webp", "caption": "Fission: a flight through clusters of glowing particles that burst on the beat", "theme": "dark" },
-      { "file": "previews/circuit.webp", "caption": "Circuit: a dim scaffold lit again where its band sounds", "theme": "dark" },
-      { "file": "previews/ink-light.webp", "caption": "Ink blooming on a light theme", "theme": "light" }
+      { "file": "previews/rings.webp", "caption": "Rings: gas wound round a glowing sphere", "theme": "dark" },
+      { "file": "previews/jets.webp", "caption": "Jets of glowing gas out of a dark sphere", "theme": "dark" },
+      { "file": "previews/reef.webp", "caption": "Reef: strands swaying under shafts of light", "theme": "dark" },
+      { "file": "previews/ink-light.webp", "caption": "Ink blooming on a light theme", "theme": "light" },
+      { "file": "previews/storm.webp", "caption": "Storm: lightning through cloud and rain", "theme": "dark" },
+      { "file": "previews/mandala.webp", "caption": "Mandala: petals of particles turning round a centre", "theme": "dark" }
     ]
   },
   "capabilities": {
