@@ -46,6 +46,10 @@ const RATE: u32 = 60;
 /// Seconds between looks at whether the camera moved, so a drag isn't written every frame.
 const KEEP_EVERY: f32 = 1.0;
 
+/// Seconds between writes of the heard tempo. A restart checks the track's position against
+/// the clock with more slack than this.
+const KEEP_TEMPO_EVERY: f32 = 2.0;
+
 /// Steps of nothing moving before drawing stops, so flashes and focus pulls finish easing first.
 const STILL_AFTER: u32 = 90;
 
@@ -201,6 +205,10 @@ struct Ember {
     host: Host,
     kept: Option<(std::path::PathBuf, Kept)>,
     since_kept: f32,
+    /// The tempo an Ember before this one heard, until the first playing frame takes or drops it.
+    remembered: Option<keep::Heard>,
+    tempo_path: Option<std::path::PathBuf>,
+    since_tempo: f32,
     still: u32,
     /// rox sent something to show since the last frame drawn.
     told_since: bool,
@@ -278,6 +286,9 @@ impl Ember {
             host,
             kept: None,
             since_kept: 0.0,
+            remembered: None,
+            tempo_path: None,
+            since_tempo: 0.0,
             still: 0,
             told_since: false,
             drawn: None,
@@ -296,6 +307,10 @@ impl Ember {
             let kept = keep::load(&path);
             ember.camera.restore(&kept.poses());
             ember.kept = Some((path, kept));
+        }
+        if let Some(path) = keep::tempo_path(host) {
+            ember.remembered = keep::load_tempo(&path);
+            ember.tempo_path = Some(path);
         }
         ember.set_mode(ember.scene());
         ember.steer();
@@ -411,6 +426,27 @@ impl Ember {
         log::info!("now {}", now.describe());
     }
 
+    fn keep_tempo(&mut self, playing: bool, dt: f32) {
+        self.since_tempo += dt;
+        if self.since_tempo < KEEP_TEMPO_EVERY || !playing {
+            return;
+        }
+        self.since_tempo = 0.0;
+
+        let (Some(path), Some(bpm)) = (&self.tempo_path, self.tempo.bpm()) else {
+            return;
+        };
+        let heard = keep::Heard {
+            bpm,
+            position: self.position,
+            at: keep::now(),
+        };
+        if let Err(why) = keep::save_tempo(path, &heard) {
+            log::info!("couldn't keep the tempo: {why}");
+            self.tempo_path = None;
+        }
+    }
+
     fn take_tempo(&mut self, told: Option<f32>) {
         match told {
             Some(bpm) => log::info!(
@@ -518,6 +554,19 @@ impl Ember {
         }
         if new_track {
             self.tempo = Tempo::default();
+            self.remembered = None;
+        }
+        // A position of zero is rox not having said where the track is yet.
+        if playing
+            && heard.time > 0.0
+            && let Some(kept) = self.remembered.take()
+            && kept.same_track(heard.time, keep::now())
+        {
+            log::info!(
+                "tempo: starting from the {:.1} heard before this start",
+                kept.bpm
+            );
+            self.tempo = Tempo::starting_from(kept.bpm);
         }
 
         if let Some(told) = self.wire.tempo() {
@@ -527,6 +576,7 @@ impl Ember {
         let since = self.heard_at.replace(Instant::now());
         let real = since.map_or(dt, |at| at.elapsed().as_secs_f32().clamp(dt * 0.5, 0.25));
         self.tempo.hear(&heard.heard, playing, real);
+        self.keep_tempo(playing, dt);
         let bpm = self.bpm();
         self.feel
             .step(&heard.heard, self.tempo.flux(), playing, bpm, dt);

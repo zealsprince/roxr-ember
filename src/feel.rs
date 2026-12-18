@@ -61,6 +61,15 @@ impl Default for Tempo {
 }
 
 impl Tempo {
+    /// A tempo heard before a restart. Estimates at it or an octave from it follow it, and
+    /// one that isn't kin still takes over as a rival does.
+    pub fn starting_from(bpm: f32) -> Tempo {
+        Tempo {
+            bpm: Some(bpm),
+            ..Tempo::default()
+        }
+    }
+
     pub fn bpm(&self) -> Option<f32> {
         self.bpm
     }
@@ -366,6 +375,25 @@ mod tests {
                 tempo.bpm()
             })
             .collect()
+    }
+
+    #[test]
+    fn a_tempo_from_before_a_restart_keeps_its_octave() {
+        let mut tempo = Tempo::starting_from(176.0);
+        assert_eq!(tempo.bpm(), Some(176.0));
+
+        for _ in 0..40 {
+            tempo.settle(88.5);
+        }
+        let held = tempo.bpm().unwrap();
+        assert!((held - 177.0).abs() < 0.5, "{held}");
+
+        // Another track's tempo isn't kin, and wins once it has held as long as any rival.
+        let steps = (RIVAL_HOLDS / (EVERY as f32 / STEPS_A_SECOND)).ceil() as usize;
+        for _ in 0..steps {
+            tempo.settle(120.0);
+        }
+        assert_eq!(tempo.bpm(), Some(120.0));
     }
 
     #[test]
