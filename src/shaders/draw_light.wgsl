@@ -41,10 +41,14 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 
     if (params.bolt_from.w > 0.0) {
         // A bolt lights the smoke round its whole length, not only where it struck.
+        // The bolt is as long as the world is tall and the world repeats, so each cell is
+        // measured from its copy nearest the bolt's middle.
         let a = params.bolt_from.xyz;
         let span = params.bolt_to.xyz - a;
-        let t = clamp(dot(p - a, span) / max(dot(span, span), 1e-6), 0.0, 1.0);
-        let d = distance(p, a + span * t) / BOLT_REACH;
+        let middle = a + 0.5 * span;
+        let q = middle + (p - middle) - round(p - middle);
+        let t = clamp(dot(q - a, span) / max(dot(span, span), 1e-6), 0.0, 1.0);
+        let d = distance(q, a + span * t) / BOLT_REACH;
         vent += BOLT_TINT * (params.bolt_from.w * BOLT_LIGHT / (1.0 + d * d));
     }
 

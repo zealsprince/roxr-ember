@@ -550,23 +550,23 @@ pub fn tuning_for(mode: Mode, base: Tuning) -> Tuning {
         },
 
         Mode::Ink => Tuning {
-            jet_width: 0.05,
+            jet_width: 0.034,
             jet_depth: 0.06,
             jet_speed: 0.012,
-            band_speed: 0.2,
-            flare_speed: 0.25,
+            band_speed: 0.07,
+            flare_speed: 0.1,
             expansion: 12.0,
-            jet_smoke: 0.5,
-            density_decay: 0.07,
+            jet_smoke: 0.7,
+            density_decay: 0.03,
             cooling: 1.5,
             swirl_speed: 0.014,
             mid_swirl: 0.014,
             kick_swirl: 0.015,
             swirl_radius: 0.35,
-            turbulence: 0.75,
+            turbulence: 1.1,
             high_turbulence: 0.35,
             kick_turbulence: 0.6,
-            confinement: 2.5,
+            confinement: 3.5,
             high_confinement: 1.2,
             turbulence_scale: 0.22,
             turbulence_rate: 0.15,
@@ -2512,6 +2512,7 @@ impl Sim {
                 Mode::Reef => [2.0, REEF_HAIR * cells, 0.0, 0.0],
                 Mode::Swarm => [4.0, 0.0, 0.0, 0.0],
                 Mode::Mandala => [3.0, 0.0, 0.0, 0.0],
+                Mode::Ink => [0.0, INK_LUMPS, 0.0, 0.0],
                 _ => [0.0; 4],
             },
             flow: match self.mode {
@@ -2671,14 +2672,17 @@ const TENDRIL_GLOW: Glow = Glow {
     fade: 25.0,
 };
 
-/// Sparks a bolt of lightning is drawn with, before the Sparkle setting scales them (never below half).
 /// On rox's loudness scale, peak dB from -66 up: the camera stands still at the first and runs flat out at the second.
 const VOLUME: (f32, f32) = (0.5, 0.95);
 const VOLUME_EASE: f32 = 0.06;
 
 const SWARM_SHARE: f32 = 0.15;
 
-const STORM_BOLT: f32 = 1800.0;
+/// How ragged the edge of one of Ink's puffs is: the share of its size the lumps add and take.
+const INK_LUMPS: f32 = 0.6;
+
+/// Sparks a bolt of lightning is drawn with, before the Sparkle setting scales them (never below half).
+const STORM_BOLT: f32 = 9000.0;
 
 /// A bolt's sparks hang still where they're laid for about a third of a second, then fade.
 const STORM_SPARKS: [f32; 4] = [2.8, 4.5, 0.0, 2.0];

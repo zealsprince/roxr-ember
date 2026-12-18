@@ -60,7 +60,7 @@ const COLONY_TIPS: usize = 5;
 const AHEAD: (f32, f32) = (0.43, 0.48);
 
 /// Colonies root this far below the camera, and a tip stops once it climbs to `CEILING` below its eye line.
-const ROOT_DEPTH: f32 = 0.2;
+pub const ROOT_DEPTH: f32 = 0.2;
 const CEILING: f32 = 0.05;
 const AHEAD_WIDE: f32 = 0.22;
 const EDGE: f32 = 0.42;

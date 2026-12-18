@@ -20,6 +20,20 @@ const BLAST_SMOKE: f32 = 0.5;
 
 const BLAST_LUMP: f32 = 4.0;
 
+// A puff's smoke: how big its lumps are in cells, how fast they drift, and how big the smoke
+// is beside the jet's push before the lumps.
+const PUFF_LUMP: f32 = 3.0;
+const PUFF_DRIFT: f32 = 0.14;
+const PUFF_SIZE: f32 = 0.8;
+// A puff's push is wider than its smoke and wanders off its line, so the smoke rolls out as a
+// plume. A push as narrow as the smoke throws it in a straight column.
+const PUFF_PUSH: f32 = 0.3;
+const PUFF_WANDER: f32 = 1.3;
+const PUFF_WANDER_GRAIN: f32 = 5.0;
+const PUFF_WANDER_RATE: f32 = 0.11;
+// How fast a puff's smoke fills in, a second. Set at once, a beat's smoke pops into view.
+const PUFF_FILL: f32 = 2.2;
+
 const CLOUD_REACH: f32 = 0.3;
 const CLOUD_LUMPS: f32 = 2.5;
 const CLOUD_LUMPY: f32 = 0.2;
@@ -126,9 +140,30 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let dir = params.directions[e].xyz;
         let speed = params.directions[e].w * w;
         heat = max(heat, params.jet_heat * energy * params.extras[e].y * w);
-        density = max(density, params.jet_smoke * min(0.25 + energy, 1.5) * w);
-        colour = mix(colour, params.colours[e].xy, min(w * (0.3 + 2.0 * energy), 1.0));
-        v += dir * max(speed - dot(v, dir), 0.0);
+
+        // A puff's smoke goes in through noise that drifts, so its edge is lumps that come and
+        // go and the source never shows as a shape of its own.
+        var smoky = w;
+        if (puffs()) {
+            let at = p / (8.0 * PUFF_LUMP) + vec3<f32>(0.31 * f32(e), 0.0, 0.17 * f32(e));
+            let slow = textureSampleLevel(curl_noise, repeat, at + vec3<f32>(0.0, PUFF_DRIFT * params.time, 0.0), 0.0).x;
+            let fine = textureSampleLevel(curl_noise, repeat, at * 2.3 - vec3<f32>(PUFF_DRIFT * params.time, 0.0, 0.0), 0.0).y;
+            let size = max(PUFF_SIZE + params.seed.y * (slow + 0.5 * fine), 0.2);
+            smoky = pow(w, 1.0 / (size * size));
+        }
+        let smoke = params.jet_smoke * min(0.25 + energy, 1.5) * smoky;
+        if (puffs()) {
+            density += max(smoke - density, 0.0) * (1.0 - exp(-PUFF_FILL * dt));
+
+            let grain = p / (8.0 * PUFF_WANDER_GRAIN) + vec3<f32>(0.19 * f32(e), PUFF_WANDER_RATE * params.time, 0.23 * f32(e));
+            let wander = textureSampleLevel(curl_noise, repeat, grain, 0.0).xyz;
+            let aim = normalize(dir + PUFF_WANDER * wander);
+            v += aim * max(params.directions[e].w * pow(w, PUFF_PUSH) - dot(v, aim), 0.0);
+        } else {
+            density = max(density, smoke);
+            v += dir * max(speed - dot(v, dir), 0.0);
+        }
+        colour = mix(colour, params.colours[e].xy, min(smoky * (0.3 + 2.0 * energy), 1.0));
         near_root = max(near_root, w);
     }
 

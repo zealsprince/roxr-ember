@@ -37,16 +37,27 @@ fn flaring(u: f32) -> u32 {
 
 const BURST_START: f32 = 0.01;
 
-const BOLT_JOINTS: f32 = 28.0;
-const BOLT_WANDER: f32 = 0.16;
-const BOLT_WANDER_EVERY: f32 = 7.0;
-const BOLT_JAG: f32 = 0.03;
-const BOLT_FORK: f32 = 0.3;
+// A bolt's trunk is this many straight pieces, and a fork has a share of them by its length.
+const BOLT_JOINTS: f32 = 64.0;
+const BOLT_WANDER: f32 = 0.07;
+const BOLT_WANDER_EVERY: f32 = 11.0;
+const BOLT_JAG: f32 = 0.012;
 
-// Where a bolt's joint k sits off its straight line, as a share of its length: a slow wander
-// and a fine jitter on top, both fading to nothing at the ends.
-fn joint(k: f32, salt: u32) -> vec2<f32> {
-    if (k <= 0.0 || k >= BOLT_JOINTS) {
+// A spark on a bolt is drawn as a stroke along the bolt, this fast so the strokes overlap
+// into a line. The draw turns speed into length.
+const BOLT_STROKE: f32 = 0.1;
+
+// The share of a bolt's sparks that go on its forks, and how many forks there are.
+const BOLT_FORK: f32 = 0.42;
+
+// How far along its line a spark looks to find the way the line runs there.
+const BOLT_AHEAD: f32 = 0.002;
+const BOLT_FORKS: f32 = 5.0;
+
+// Where joint k of `joints` sits off the straight line, as a share of the trunk's length: a
+// slow wander and a fine jitter on top, both fading to nothing at the ends.
+fn joint(k: f32, joints: f32, salt: u32) -> vec2<f32> {
+    if (k <= 0.0 || k >= joints) {
         return vec2<f32>(0.0);
     }
     let slow = k / BOLT_WANDER_EVERY;
@@ -55,32 +66,12 @@ fn joint(k: f32, salt: u32) -> vec2<f32> {
     let f = fract(slow);
     let wander = mix(s0, s1, f * f * (3.0 - 2.0 * f)) * 2.0 * BOLT_WANDER;
     let jag = (random3(vec3<u32>(u32(k), params.frame, salt)).xy - 0.5) * 2.0 * BOLT_JAG;
-    return (wander + jag) * sin(3.141593 * k / BOLT_JOINTS);
+    return (wander + jag) * sin(3.141593 * k / joints);
 }
 
-// A spark on a bolt of lightning from the burst's centre to `bolt`, or on a fork off it.
-fn bolt(i: u32) -> Particle {
-    var q: Particle;
-    let n = f32(params.n);
-    let r = random3(vec3<u32>(i, params.frame, 0xb017u));
-    let origin = params.burst.xyz / n;
-    let main = params.bolt.xyz / n - origin;
-    let reach = max(length(main), 1e-4);
-    let way = main / reach;
-
-    var a = origin;
-    var b = origin + main;
-    var salt = 0xa11u;
-    if (r.z < BOLT_FORK) {
-        let fork = random3(vec3<u32>(params.frame, 1u, 0xf0cu));
-        let side = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(way.y) > 0.9);
-        let t1 = normalize(cross(way, side));
-        let t2 = cross(way, t1);
-        a = origin + main * (0.25 + 0.4 * fork.x);
-        b = a + normalize(way + (t1 * (fork.y - 0.5) + t2 * (fork.z - 0.5)) * 2.0) * reach * 0.45;
-        salt = 0xb22u;
-    }
-
+// The point a share `t` along a jagged line from a to b. `scale` is the trunk's length, which
+// sizes the jags, so a fork is as ragged as the trunk it leaves.
+fn jagged(a: vec3<f32>, b: vec3<f32>, t: f32, scale: f32, salt: u32) -> vec3<f32> {
     let span = b - a;
     let along = max(length(span), 1e-4);
     let dir = span / along;
@@ -88,12 +79,48 @@ fn bolt(i: u32) -> Particle {
     let t1 = normalize(cross(dir, side));
     let t2 = cross(dir, t1);
 
-    let at = r.x * BOLT_JOINTS;
+    let joints = max(ceil(BOLT_JOINTS * along / scale), 3.0);
+    let at = t * joints;
     let k = floor(at);
-    let off = mix(joint(k, salt), joint(k + 1.0, salt), at - k) * along;
-    q.position = mix(a, b, r.x) + t1 * off.x + t2 * off.y;
-    q.velocity = (random3(vec3<u32>(i, params.frame, 0x7e1u)) - 0.5) * 0.02;
-    q.energy = 1.2 + 0.4 * r.y;
+    let off = mix(joint(k, joints, salt), joint(k + 1.0, joints, salt), at - k) * scale;
+    return a + span * t + t1 * off.x + t2 * off.y;
+}
+
+// A spark on a bolt of lightning from the burst's centre to `bolt`, or on one of the forks
+// that leave it.
+fn bolt(i: u32) -> Particle {
+    var q: Particle;
+    let n = f32(params.n);
+    let r = random3(vec3<u32>(i, params.frame, 0xb017u));
+    let origin = params.burst.xyz / n;
+    let end = params.bolt.xyz / n;
+    let main = end - origin;
+    let reach = max(length(main), 1e-4);
+    let way = main / reach;
+
+    var position = jagged(origin, end, r.x, reach, 0xa11u);
+    var ahead = jagged(origin, end, r.x + BOLT_AHEAD, reach, 0xa11u);
+    var energy = 1.3 + 0.4 * r.y;
+    if (r.z < BOLT_FORK) {
+        let which = u32(floor(r.z / BOLT_FORK * BOLT_FORKS));
+        let fork = random3(vec3<u32>(params.frame, which, 0xf0cu));
+        let lean = random3(vec3<u32>(params.frame, which, 0x1eau));
+        let side = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(way.y) > 0.9);
+        let t1 = normalize(cross(way, side));
+        let t2 = cross(way, t1);
+
+        // A fork leaves the trunk where the trunk is, keeps falling, and dies out sooner.
+        let a = jagged(origin, end, 0.12 + 0.68 * fork.x, reach, 0xa11u);
+        let b = a + normalize(way + (t1 * (lean.x - 0.5) + t2 * (lean.y - 0.5)) * 1.7) * reach * (0.1 + 0.22 * fork.y);
+        position = jagged(a, b, r.x, reach, 0xb22u + which);
+        ahead = jagged(a, b, r.x + BOLT_AHEAD, reach, 0xb22u + which);
+        energy = (0.95 + 0.3 * r.y) * (1.0 - 0.6 * r.x);
+    }
+
+    let heading = ahead - position;
+    q.position = position;
+    q.velocity = heading / max(length(heading), 1e-6) * BOLT_STROKE;
+    q.energy = energy;
     let newest = max(u32(params.tempo.z), 1u) - 1u;
     q.colour = pack2x16float(params.blast_fire[newest].zw * 0.3);
     return q;
@@ -193,10 +220,12 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let gas = textureSampleLevel(velocity_in, trilinear, q.position + 0.5, 0.0).xyz / n;
     var v = mix(q.velocity, gas, 1.0 - exp(-SPARK_GRIP * dt)) * exp(-SPARK_DRAG * dt);
-    if (params.spark_shape.w > 1.5) {
-        v = vec3<f32>(0.0);
-    }
     var position = q.position + v * dt;
+    if (params.spark_shape.w > 1.5) {
+        // A spark that hangs where it's laid keeps its velocity as the way its streak points.
+        v = q.velocity;
+        position = q.position;
+    }
     if (params.flow_shape.w > 0.5) {
         position = wrapped(position);
     }

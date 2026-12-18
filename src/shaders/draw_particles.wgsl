@@ -138,6 +138,9 @@ fn depth_weight(p: vec3<f32>) -> f32 {
     return near * far * DEPTH_AT / max(z, 0.25 * DEPTH_AT);
 }
 
+// How much brighter a strand is in the middle of a shaft.
+const CAUSTIC: f32 = 1.6;
+
 const SHIMMER_GRAIN: f32 = 70.0;
 const SHIMMER_RATE: f32 = 3.0;
 
@@ -195,6 +198,16 @@ fn vs(@builtin(vertex_index) vertex: u32) -> Out {
 
     var w = q.energy * fade_at(q.position) * params.particle.x * (1.0 - 0.6 * tail) * (1.0 + ROOT_GLOW * heat) * start * head.w;
     w *= depth_weight(at.xyz) * through_smoke(at.xyz);
+
+    if (params.water.y > 0.0) {
+        let floor = params.eye.y - params.water.x;
+        w *= smoothstep(floor, floor + params.water.y, at.y);
+    }
+
+    // The shafts fall on what they cross: a strand inside one is lit by it.
+    if (params.water.z > 0.0) {
+        w *= 1.0 + CAUSTIC * params.water.z * shaft_light(at.xyz);
+    }
 
     if (params.change.y > 0.0 && age_at(vertex / 2u) > params.change.x) {
         w *= max(1.0 - params.change.x / params.change.y, 0.0);

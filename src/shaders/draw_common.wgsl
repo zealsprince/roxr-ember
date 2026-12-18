@@ -49,6 +49,7 @@ struct Params {
     smoke_light: vec4<f32>,
     bolt_from: vec4<f32>,
     bolt_to: vec4<f32>,
+    water: vec4<f32>,
 }
 
 const KNEE: f32 = 0.6;
@@ -203,7 +204,7 @@ fn vents(n: vec3<f32>, sharpness: f32) -> vec4<f32> {
     return sum;
 }
 
-const INK_EDGE: vec2<f32> = vec2<f32>(0.14, 0.3);
+const INK_EDGE: vec2<f32> = vec2<f32>(0.09, 0.3);
 
 fn ink_density(density: f32) -> f32 {
     return density * smoothstep(INK_EDGE.x, INK_EDGE.y, density);
@@ -264,4 +265,31 @@ fn noise(p: vec3<f32>) -> f32 {
 
 fn fbm(p: vec3<f32>) -> f32 {
     return 0.55 * noise(p) + 0.3 * noise(p * 2.03 + 11.7) + 0.15 * noise(p * 4.11 - 5.3);
+}
+
+// How far the water's top is above the camera, and how fast the light dies on the way down.
+const RAY_TOP: f32 = 0.22;
+const RAY_SINK: f32 = 6.5;
+
+// How bright the shafts are at p. They lean a quarter of the way over for each unit they
+// fall, and every wave is a whole number of turns across the world, a multiple of four for
+// the lean's sake, so the pattern meets itself where the world repeats. The waves cross at
+// different speeds, so a shaft swells, thins and goes out the way light under a swell does.
+fn shaft_at(p: vec3<f32>) -> f32 {
+    let t = params.eye.w;
+    let a = 6.2831853 * (p.x + 0.25 * p.y);
+    let b = 6.2831853 * (p.z - 0.25 * p.y);
+    let waves = sin(8.0 * a + 1.6 * sin(0.9 * t) + 0.35 * t)
+        + 0.7 * sin(4.0 * a + 8.0 * b - 0.6 * t + 2.0)
+        + 0.6 * sin(12.0 * b + 0.8 * t + 1.1 * sin(0.37 * t))
+        + 0.4 * sin(16.0 * a - 8.0 * b + 1.3 * t);
+    let lit = clamp(0.5 + waves / 5.4, 0.0, 1.0);
+    let narrow = lit * lit * lit;
+    return narrow * narrow;
+}
+
+// The shafts at p with the water's depth taken off.
+fn shaft_light(p: vec3<f32>) -> f32 {
+    let sunk = max(params.eye.y + RAY_TOP - p.y, 0.0);
+    return shaft_at(p) * exp(-RAY_SINK * sunk);
 }

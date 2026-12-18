@@ -133,7 +133,13 @@ pub const STORM: Flavour = Flavour {
     clear: 0.24,
 };
 
-const BOLT: (f32, f32) = (0.12, 0.26);
+/// How far above and below the camera a bolt runs. The world repeats every 1.0, so this is
+/// nearly all the height there is, and the bolt crosses the frame however far the view is
+/// pulled back.
+const BOLT_SPAN: f32 = 0.46;
+
+/// How far off straight down a bolt leans at the most, sideways for each unit it falls.
+const BOLT_LEAN: f32 = 0.32;
 
 #[derive(Clone, Copy, Debug)]
 struct Cluster {
@@ -354,14 +360,30 @@ impl Fission {
         cluster.flash = cluster.flash.max(strength);
     }
 
-    /// A bolt out of `from`, leaning down, for a flavour that throws them.
-    fn strike(&mut self, from: Vec3) {
+    /// A bolt through `through`, from above the camera's view to below it, for a flavour that
+    /// throws them.
+    fn strike(&mut self, through: Vec3) {
         if !self.flavour.bolts {
             return;
         }
-        let way = (unit(&mut self.luck) + Vec3::NEG_Y * 0.8).normalize_or(Vec3::NEG_Y);
-        let reach = BOLT.0 + (BOLT.1 - BOLT.0) * (0.5 + 0.5 * signed(&mut self.luck));
-        self.bolt = Some((from, from + way * reach));
+
+        // The copy of the point nearest the camera, since the world repeats.
+        let (at, level) = match self.eye {
+            Some((eye, _)) => {
+                let off = through - eye;
+                (eye + off - off.round(), eye.y)
+            }
+            None => (through, through.y),
+        };
+
+        let fall = Vec3::new(
+            BOLT_LEAN * signed(&mut self.luck),
+            -1.0,
+            BOLT_LEAN * signed(&mut self.luck),
+        );
+        let above = (level + BOLT_SPAN - at.y).max(0.0);
+        let below = (at.y - level + BOLT_SPAN).max(0.0);
+        self.bolt = Some((at - fall * above, at + fall * below));
     }
 
     /// This step's bolt of lightning, from where to where, if one was thrown.

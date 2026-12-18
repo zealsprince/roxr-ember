@@ -79,6 +79,11 @@ const INK_FORWARD: f32 = 0.35;
 
 const INK_LIGHT: [f32; 3] = [-0.8, 0.55, 0.3];
 
+/// How far up from the reef's floor a growth comes out of the dark.
+const REEF_FOOT: f32 = 0.12;
+
+const REEF_RAYS: f32 = 1.0;
+
 const SPARK_WEIGHT: f32 = 0.7;
 
 const SPARK_STREAK: f32 = 2.5;
@@ -218,6 +223,11 @@ struct Style {
     tip: (f32, f32),
     depth: Option<Depth>,
     smoke: Option<Smoke>,
+    /// Water with a floor this far below the camera: what's drawn fades to nothing over the
+    /// second number's height above it, so a growth's foot is lost in the dark.
+    floor: Option<(f32, f32)>,
+    /// How bright the shafts of light falling through the water are.
+    rays: f32,
 }
 
 /// Smoke shaded like ink's: lit through itself from `from`, so a billow has a lit side and a dark one.
@@ -293,6 +303,8 @@ impl Style {
             tip: (0.0, 0.1),
             depth: None,
             smoke: None,
+            floor: None,
+            rays: 0.0,
         };
 
         match mode {
@@ -493,6 +505,8 @@ impl Style {
                     bleed: 0.2,
                     ..Print::SHARED
                 },
+                floor: Some((crate::reef::ROOT_DEPTH, REEF_FOOT)),
+                rays: REEF_RAYS,
                 ..shared
             },
             Mode::Tendrils => Style {
@@ -553,7 +567,8 @@ impl Style {
             Mode::Ink => Style {
                 lit: true,
                 roots: Roots::None,
-                particles: 0.8,
+                particles: 0.0,
+                motes: (0.0, MOTE_STREAK),
                 bloom: 0.0,
                 vignette: 0.15,
                 fade: (0.42, 0.49),
@@ -617,6 +632,7 @@ struct Params {
     smoke_light: [f32; 4],
     bolt_from: [f32; 4],
     bolt_to: [f32; 4],
+    water: [f32; 4],
 }
 
 struct Image {
@@ -2103,6 +2119,10 @@ impl Render {
             },
             bolt_from,
             bolt_to,
+            water: match style.floor {
+                Some((depth, foot)) => [depth, foot, style.rays, 0.0],
+                None => [0.0, 0.0, style.rays, 0.0],
+            },
             smoke_light: style
                 .smoke
                 .map_or(Vec3::NEG_Y, |smoke| smoke.from.normalize_or(Vec3::NEG_Y))

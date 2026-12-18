@@ -110,9 +110,19 @@ fn clamped(id: vec3<i32>) -> vec3<i32> {
     return clamp(id, vec3<i32>(0), vec3<i32>(i32(params.n) - 1));
 }
 
+// Whether a jet is a round puff of smoke with a ragged edge, as Ink's are, and not a nozzle.
+fn puffs() -> bool {
+    return params.seed.x < 0.5 && params.seed.y > 0.0;
+}
+
 fn jet(e: u32, p: vec3<f32>) -> f32 {
     let d = p - params.origins[e].xyz;
     let dir = params.directions[e].xyz;
+    if (puffs()) {
+        let r = length(d - dir * (0.5 * params.jet_depth)) / params.jet_width;
+        return exp(-r * r);
+    }
+
     let along = dot(d, dir);
     if (along < -1.5 || along > params.jet_depth) {
         return 0.0;

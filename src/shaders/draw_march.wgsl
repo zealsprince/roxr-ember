@@ -297,6 +297,38 @@ fn core(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     return (hot * ball * CORE_HOT + params.glow.rgb * halo) * params.scene.w;
 }
 
+// Smoke between these densities is on an edge, where the grid's cells show as facets.
+const SOFT_BAND: vec3<f32> = vec3<f32>(0.03, 0.5, 0.9);
+
+// The smoke's density through a cubic curve across four cells each way, in eight samples. The
+// sampler's own straight lines between cells show the grid on an edge as sharp as ink's.
+fn soft_density(p: vec3<f32>) -> f32 {
+    let size = vec3<f32>(textureDimensions(smoke));
+    let at = (p + 0.5) * size - 0.5;
+    let i = floor(at);
+    let f = at - i;
+
+    let w0 = (1.0 - f) * (1.0 - f) * (1.0 - f) / 6.0;
+    let w1 = (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0;
+    let w2 = (1.0 + 3.0 * f + 3.0 * f * f - 3.0 * f * f * f) / 6.0;
+    let w3 = f * f * f / 6.0;
+    let g0 = w0 + w1;
+    let g1 = w2 + w3;
+    let a = (i + 0.5 + w1 / g0 - 1.0) / size;
+    let b = (i + 0.5 + w3 / g1 + 1.0) / size;
+
+    let near = (textureSampleLevel(smoke, filtered, vec3<f32>(a.x, a.y, a.z), 0.0).r * g0.x
+        + textureSampleLevel(smoke, filtered, vec3<f32>(b.x, a.y, a.z), 0.0).r * g1.x) * g0.y
+        + (textureSampleLevel(smoke, filtered, vec3<f32>(a.x, b.y, a.z), 0.0).r * g0.x
+        + textureSampleLevel(smoke, filtered, vec3<f32>(b.x, b.y, a.z), 0.0).r * g1.x) * g1.y;
+    let far = (textureSampleLevel(smoke, filtered, vec3<f32>(a.x, a.y, b.z), 0.0).r * g0.x
+        + textureSampleLevel(smoke, filtered, vec3<f32>(b.x, a.y, b.z), 0.0).r * g1.x) * g0.y
+        + (textureSampleLevel(smoke, filtered, vec3<f32>(a.x, b.y, b.z), 0.0).r * g0.x
+        + textureSampleLevel(smoke, filtered, vec3<f32>(b.x, b.y, b.z), 0.0).r * g1.x) * g1.y;
+
+    return pow(max(near * g0.z + far * g1.z, 0.0), 0.7) * fade_at(p);
+}
+
 fn lit_march(origin: vec3<f32>, dir: vec3<f32>, span: vec2<f32>, jitter: f32) -> vec4<f32> {
     let step = params.sphere.w;
     let sigma = params.shape.x;
@@ -311,7 +343,12 @@ fn lit_march(origin: vec3<f32>, dir: vec3<f32>, span: vec2<f32>, jitter: f32) ->
         }
         let p = origin + dir * t;
         let s = smoke_at(smoke, filtered, p);
-        let density = ink_density(s.x);
+        var body = s.x;
+        if (params.radius <= 0.0 && body > SOFT_BAND.x && body < SOFT_BAND.z) {
+            // Faded out toward the top of the band: a switch there shows as a crease.
+            body = mix(soft_density(p), body, smoothstep(SOFT_BAND.y, SOFT_BAND.z, body));
+        }
+        let density = ink_density(body);
         if (density < 1e-4) {
             continue;
         }
@@ -326,6 +363,26 @@ fn lit_march(origin: vec3<f32>, dir: vec3<f32>, span: vec2<f32>, jitter: f32) ->
         }
     }
     return vec4<f32>(gathered, through);
+}
+
+const RAY_STEPS: u32 = 20u;
+const RAY_TINT: vec3<f32> = vec3<f32>(0.5, 0.8, 0.9);
+const RAY_GAIN: f32 = 0.9;
+
+// Shafts of light falling through the water, gathered along the view out to the scene's sight.
+fn shafts(origin: vec3<f32>, dir: vec3<f32>, jitter: f32) -> vec3<f32> {
+    let sight = params.space.y;
+    let step = sight / f32(RAY_STEPS);
+
+    var sum = 0.0;
+    for (var i = 0u; i < RAY_STEPS; i++) {
+        // A third of a step of jitter: a whole one shows as grain, and none as bands.
+        let t = (f32(i) + 0.35 + 0.3 * jitter) * step;
+        let p = origin + dir * t;
+        let far = 1.0 - smoothstep(0.45 * sight, sight, t);
+        sum += shaft_light(p) * far;
+    }
+    return RAY_TINT * (sum * step / sight * RAY_GAIN * params.water.z);
 }
 
 fn tent(pixel: vec2<i32>) -> vec4<f32> {
@@ -385,6 +442,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     var light_sum = vec3<f32>(0.0);
     var through = 1.0;
     let lit = params.scene.y > 0.5;
+    let grain = white(id.xy, params.frame);
     if (lit && span.y > span.x) {
         let ink = lit_march(origin, dir, span, white(id.xy, params.frame));
         light_sum = ink.rgb;
@@ -441,6 +499,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             particles += defocused * params.resolve.x;
         }
         colour = light_sum + through * behind + particles;
+        if (params.water.z > 0.0 && params.space.y > 0.0) {
+            colour += shafts(origin, dir, grain);
+        }
         if (params.scene.w > 0.0) {
             colour += core(origin, dir);
         }
