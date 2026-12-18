@@ -1,7 +1,7 @@
 {
   "id": "zealsprince-ember",
   "name": "Ember",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "api": 1,
   "entry": {
     "native": {
@@ -13,7 +13,7 @@
   "meta": {
     "author": "zealsprince",
     "license": "MIT OR Apache-2.0",
-    "description": "Pyroclastic horizons for your music. Ember simulates glowing gas on the GPU, moves it with the playing track's spectrum and beat, and colours it from the cover. Fourteen scenes, from jets out of a dark sphere and a ringed sphere to a storm, a reef, a mandala and ink in water. Auto moves between them as the music changes.",
+    "description": "Ember simulates glowing gas on the GPU, moves it with the playing track's spectrum and beat, and colours it from the cover. Fourteen scenes, from jets out of a dark sphere and a ringed sphere to a storm, a reef, a mandala and ink in water. Auto moves between them as the music changes.",
     "previews": [
       { "file": "previews/rings.webp", "caption": "Rings: gas wound round a glowing sphere", "theme": "dark" },
       { "file": "previews/jets.webp", "caption": "Jets of glowing gas out of a dark sphere", "theme": "dark" },
